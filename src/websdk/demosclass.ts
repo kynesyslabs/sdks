@@ -74,6 +74,7 @@ import { OS_PER_DEM, demToOs, parseOsString } from "@/denomination"
 import { assertValidNonce, resolveNonce } from "@/utils"
 import { serializeTransactionContent } from "@/denomination/serializerGate"
 import {
+    NetworkInfoUnavailableError,
     SubDemPrecisionError,
     isNftValidatorGatingActive,
     type ForkStatus,
@@ -1025,8 +1026,8 @@ export class Demos {
         // P4 commit 3: route hashing through the dual-format serializerGate
         // with the cached fork status. The first `sign()` call after
         // `connect()` triggers `getNetworkInfo`; subsequent signs reuse
-        // the cached result. On RPC failure the cache stays in
-        // "assume pre-fork" mode for the instance's lifetime.
+        // the cached result. A node that never answered throws
+        // NetworkInfoUnavailableError here, before anything is signed.
         const isPostFork = await this._isPostForkCached()
         const serialized = serializeTransactionContent(
             raw_tx.content,
@@ -2543,9 +2544,10 @@ export class Demos {
      *
      * On RPC failure (404, malformed response, network error), this method
      * returns the last answer it got from the same node, if any, and retries
-     * after the failure TTL. Only a node that never answered yields `null`,
-     * in which case the SDK assumes the pre-fork wire format. Each case
-     * emits a `console.warn` once per `Demos` instance.
+     * after the failure TTL. Only a node that never answered yields `null`;
+     * signing then throws `NetworkInfoUnavailableError` instead of guessing
+     * the node's rules. Each case emits a `console.warn` once per `Demos`
+     * instance.
      *
      * @returns The fork-status payload, the last one from this node when a
      * refresh failed, or `null` if the node never answered.
@@ -2635,7 +2637,7 @@ export class Demos {
         if (!this._cachedNetworkInfoWarned) {
             this._cachedNetworkInfoWarned = true
             console.warn(
-                "getNetworkInfo unavailable on target node — assuming pre-fork wire format. Upgrade the node to a post-fork-aware version (>= the version that ships with forkHandlers). This fallback path is deprecated and will be removed in v4.",
+                "getNetworkInfo unavailable on target node (down, rate-limited, or not a Demos node); signing will fail with NetworkInfoUnavailableError until it answers.",
             )
         }
         return null
@@ -2676,7 +2678,8 @@ export class Demos {
      */
     private async _isPostForkCached(): Promise<boolean> {
         const info = await this.getNetworkInfo()
-        return Boolean(info?.forks?.osDenomination?.activated)
+        if (!info) throw new NetworkInfoUnavailableError(this.rpc_url ?? null)
+        return Boolean(info.forks?.osDenomination?.activated)
     }
 
     /**
@@ -2688,7 +2691,8 @@ export class Demos {
      */
     private async _isSignatureDomainActiveCached(): Promise<boolean> {
         const info = await this.getNetworkInfo()
-        return Boolean(info?.forks?.signatureDomain?.activated)
+        if (!info) throw new NetworkInfoUnavailableError(this.rpc_url ?? null)
+        return Boolean(info.forks?.signatureDomain?.activated)
     }
 
     /**

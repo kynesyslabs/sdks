@@ -2,6 +2,7 @@ import { Demos } from "@/websdk"
 import { ContractDeployer } from "@/contracts/ContractDeployer"
 import { ContractInteractor } from "@/contracts/ContractInteractor"
 import { DemosTokens } from "@/websdk/DemosTokens"
+import { useLegacyNetwork } from "./legacyNetwork"
 
 /**
  * Contract and token transactions have to carry the next nonce, like
@@ -16,6 +17,7 @@ const CONFIRMED = 5
 
 async function buildingDemos(): Promise<{ demos: Demos; built: any[] }> {
     const demos = new Demos()
+    useLegacyNetwork(demos)
     ;(demos as any).nodeCall = async (message: string) =>
         message === "getLastBlockNumber"
             ? 100
@@ -88,6 +90,7 @@ describe("contract builders use the next nonce", () => {
 describe("token builders use the next nonce", () => {
     async function tokenDemos(): Promise<Demos> {
         const demos = new Demos()
+        useLegacyNetwork(demos)
         ;(demos as any).nodeCall = async (message: string) =>
             message === "getLastBlockNumber"
                 ? 100
@@ -134,6 +137,7 @@ describe("token builders use the next nonce", () => {
 
     it("looks up the ed25519 account's nonce under a falcon signing key", async () => {
         const demos = new Demos()
+        useLegacyNetwork(demos)
         // Like the node: only an ed25519 address has a nonce, anything
         // else gets the catch-all error reply.
         ;(demos as any).nodeCall = async (message: string, args: any) =>
