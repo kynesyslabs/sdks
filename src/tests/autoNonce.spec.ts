@@ -1,4 +1,5 @@
 import { Demos } from "@/websdk"
+import { LEGACY_NETWORK_INFO } from "./legacyNetwork"
 
 const ADDR = "0x" + "aa".repeat(32)
 
@@ -11,6 +12,7 @@ function stubNode(demos: Demos, state: { confirmed: number }) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ;(demos as any).nodeCall = async (method: string) => {
         if (method === "getAddressNonce") return state.confirmed
+        if (method === "getNetworkInfo") return LEGACY_NETWORK_INFO
         throw new Error("unexpected nodeCall: " + method)
     }
 }

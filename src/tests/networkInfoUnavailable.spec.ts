@@ -58,4 +58,28 @@ describe("network info unavailable", () => {
         ;(demos as any)._cachedNetworkInfo = { ...postFork, forks: { ...postFork.forks, signatureDomain: { activationHeight: 99, activated: false, currentHeight: 10 } } }
         expect(await (demos as any)._isPostForkCached()).toBe(true)
     })
+
+    test("auto-nonce does not spend a nonce on a send the node's silence refused", async () => {
+        let answer: NetworkInfo | null = null
+        const demos = new Demos()
+        ;(demos as any).rpc_url = "http://node-a"
+        ;(demos as any).nodeCall = async (message: string) =>
+            message === "getNetworkInfo"
+                ? answer
+                : message === "getLastBlockNumber"
+                  ? 100
+                  : message === "getAddressNonce"
+                    ? 3
+                    : null
+        await demos.connectWallet(demos.newMnemonic())
+        demos.enableAutoNonce()
+
+        await expect(demos.pay("0x" + "ab".repeat(32), 1_000_000_000n)).rejects.toBeInstanceOf(
+            NetworkInfoUnavailableError,
+        )
+        answer = postFork
+        ;(demos as any)._cachedNetworkInfoFailedAt = Date.now() - 60_000
+        const tx = await demos.pay("0x" + "ab".repeat(32), 1_000_000_000n)
+        expect(tx.content.nonce).toBe(4)
+    })
 })

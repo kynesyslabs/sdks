@@ -2406,11 +2406,16 @@ export class Demos {
         if (!this._autoNonce) {
             return undefined
         }
-        return () =>
-            this._nonceManager.reserve(
+        return async () => {
+            // Read the rules first: sign() refuses a node that never reported
+            // them, and a nonce reserved before that refusal would be skipped
+            // by the retry.
+            await this._isPostForkCached()
+            return this._nonceManager.reserve(
                 address,
                 async () => (await this.getAddressNonce(address)) + 1,
             )
+        }
     }
 
     /**
@@ -2426,11 +2431,13 @@ export class Demos {
         if (!this._autoNonce) {
             return undefined
         }
-        return () =>
-            this._nonceManager.reserve(
+        return async () => {
+            await this._isPostForkCached()
+            return this._nonceManager.reserve(
                 l2psNonceKey(address, l2psUid),
                 async () => (await this.getL2PSNonce(address, l2psUid)) + 1,
             )
+        }
     }
 
     /**
