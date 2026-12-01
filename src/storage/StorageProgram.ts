@@ -834,7 +834,7 @@ export class StorageProgram {
                 url.toString(),
             )
             if (data?.success !== true || data.storageAddress !== storageAddress) {
-                return null
+                throw new Error("Demos storage read returned an invalid program")
             }
             return data
         } catch (error) {
@@ -928,17 +928,16 @@ export class StorageProgram {
         if (options?.identity !== undefined) {
             throw new Error("StorageProgram.searchByName supports only public searches without an identity")
         }
-        try {
-            const url = this.publicStorageUrl(rpcUrl, "search")
-            url.searchParams.set("q", nameQuery)
-            if (options?.exactMatch !== undefined) url.searchParams.set("exact", String(options.exactMatch))
-            if (options?.limit !== undefined) url.searchParams.set("limit", String(options.limit))
-            if (options?.offset !== undefined) url.searchParams.set("offset", String(options.offset))
-            const { data } = await axios.get<StorageProgramsListResponse>(url.toString())
-            return data?.success === true && Array.isArray(data.programs) ? data.programs : []
-        } catch (error) {
-            return []
+        const url = this.publicStorageUrl(rpcUrl, "search")
+        url.searchParams.set("q", nameQuery)
+        if (options?.exactMatch !== undefined) url.searchParams.set("exact", String(options.exactMatch))
+        if (options?.limit !== undefined) url.searchParams.set("limit", String(options.limit))
+        if (options?.offset !== undefined) url.searchParams.set("offset", String(options.offset))
+        const { data } = await axios.get<StorageProgramsListResponse>(url.toString())
+        if (data?.success !== true || !Array.isArray(data.programs)) {
+            throw new Error("Demos storage search returned an invalid program list")
         }
+        return data.programs
     }
 
     // ========================================================================

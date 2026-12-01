@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Breaking
+
+- Public Storage Program lookups now distinguish missing data from failed
+  requests. `StorageProgram.getByAddress()` returns `null` for HTTP 404.
+  `StorageProgram.searchByName()` returns an empty array for a successful
+  search with no matches. Callers should handle rejected promises for access
+  denials, transport failures and malformed node responses. Both static
+  methods reject an explicit identity. For authenticated reads, connect a
+  wallet and call `demos.storagePrograms.read(address)`.
 - Signed reference block. `sign()` reads the chain height from the connected
   node and writes it to `content.reference_block` before hashing, so it is
   covered by the transaction hash and signature. A node that enforces it
