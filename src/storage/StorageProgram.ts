@@ -795,12 +795,18 @@ export class StorageProgram {
         return response.data
     }
 
+    private static publicStorageUrl(rpcUrl: string, path: string): URL {
+        const url = new URL(rpcUrl)
+        url.pathname = url.pathname.replace(/\/$/, "") + "/storage-program/" + path
+        return url
+    }
+
     /**
-     * Get a storage program by address
+     * Get a public storage program by address
      *
      * @param rpcUrl - The RPC endpoint URL (e.g., "https://node.demos.sh")
      * @param storageAddress - The storage program address (stor-{hash})
-     * @param identity - Optional requester identity for ACL-protected programs
+     * @param _identity - Legacy parameter. For authenticated reads, use demos.storagePrograms.read().
      * @returns Storage program data or null if not found
      *
      * @example
@@ -817,20 +823,17 @@ export class StorageProgram {
     static async getByAddress(
         rpcUrl: string,
         storageAddress: string,
-        identity?: string,
+        _identity?: string,
     ): Promise<StorageProgramData | null> {
         try {
-            const result = await this.nodeCall<StorageProgramData | null>(
-                rpcUrl,
-                "getStorageProgram",
-                { storageAddress, requesterAddress: identity },
+            const url = this.publicStorageUrl(rpcUrl, encodeURIComponent(storageAddress))
+            const { data } = await axios.get<StorageProgramData & { success: boolean }>(
+                url.toString(),
             )
-
-            if (result.result !== 200 || !result.response) {
+            if (data?.success !== true || data.storageAddress !== storageAddress) {
                 return null
             }
-
-            return result.response
+            return data
         } catch (error) {
             if (axios.isAxiosError(error) && error.response?.status === 404) {
                 return null
@@ -879,11 +882,11 @@ export class StorageProgram {
     }
 
     /**
-     * Search storage programs by name (supports partial matching)
+     * Search public storage programs by name (supports partial matching)
      *
      * @param rpcUrl - The RPC endpoint URL
      * @param nameQuery - The name or partial name to search for
-     * @param options - Search options (exactMatch, limit, offset, identity)
+     * @param options - Search options (exactMatch, limit, offset). The legacy identity option does not authenticate this query.
      * @returns Array of storage program list items
      *
      * @example
@@ -920,25 +923,13 @@ export class StorageProgram {
         },
     ): Promise<StorageProgramListItem[]> {
         try {
-            const result = await this.nodeCall<StorageProgramListItem[]>(
-                rpcUrl,
-                "searchStoragePrograms",
-                {
-                    query: nameQuery,
-                    options: {
-                        limit: options?.limit,
-                        offset: options?.offset,
-                        exactMatch: options?.exactMatch,
-                    },
-                    requesterAddress: options?.identity,
-                },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return []
-            }
-
-            return result.response
+            const url = this.publicStorageUrl(rpcUrl, "search")
+            url.searchParams.set("q", nameQuery)
+            if (options?.exactMatch !== undefined) url.searchParams.set("exact", String(options.exactMatch))
+            if (options?.limit !== undefined) url.searchParams.set("limit", String(options.limit))
+            if (options?.offset !== undefined) url.searchParams.set("offset", String(options.offset))
+            const { data } = await axios.get<StorageProgramsListResponse>(url.toString())
+            return data?.success === true && Array.isArray(data.programs) ? data.programs : []
         } catch (error) {
             return []
         }
