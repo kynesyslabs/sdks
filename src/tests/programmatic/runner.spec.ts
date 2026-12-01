@@ -253,6 +253,31 @@ describe("runProgrammaticTx — auto mode & fee cap", () => {
         expect(broadcastAndWait).not.toHaveBeenCalled()
     })
 
+    test("a partial gas fee cannot establish the total under a finite cap", async () => {
+        const vd = withoutConfirmedFee()
+        Object.assign(vd.response.data, { gas_operation: { fees: { network_fee: 0 } } })
+        const { demos, broadcast } = makeMockDemos(vd)
+        await expect(runProgrammaticTx(demos, vd, { maxFee: 0 })).rejects.toThrow(/did not report a fee/)
+        expect(broadcast).not.toHaveBeenCalled()
+    })
+
+    test("an empty gas fee container allows the complete transaction fee fallback", async () => {
+        const vd = withoutConfirmedFee()
+        Object.assign(vd.response.data, {
+            gas_operation: { fees: {} },
+            transaction: {
+                ...fakeTransaction,
+                content: { ...fakeTransaction.content, transaction_fee: {
+                    network_fee: "1", rpc_fee: "2", additional_fee: "0",
+                } },
+            },
+        })
+        const { demos, broadcast } = makeMockDemos(vd)
+        const result = await runProgrammaticTx(demos, vd, { maxFee: 1 })
+        expect(result.feeOs).toBe(3n)
+        expect(broadcast).toHaveBeenCalledTimes(1)
+    })
+
     test("a reported zero fee passes a zero cap", async () => {
         const vd = fakeValidityData({
             network_fee: 0,

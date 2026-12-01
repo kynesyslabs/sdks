@@ -142,13 +142,15 @@ function confirmedFeeOs(
     const data = validityData?.response?.data
     const quoted = quotedFeeOs(data)
     if (quoted !== null) return quoted
-    const fees = (data?.gas_operation?.fees ??
-        data?.transaction?.content?.transaction_fee) as TxFee | undefined
+    const gasFees = data?.gas_operation?.fees
+    const hasGasFee = gasFees?.network_fee != null ||
+        gasFees?.rpc_fee != null || gasFees?.additional_fee != null
+    const fees = hasGasFee ? gasFees : data?.transaction?.content?.transaction_fee
+    // A partial authoritative breakdown cannot establish the total charge.
     if (
-        !fees ||
-        (fees.network_fee == null &&
-            fees.rpc_fee == null &&
-            fees.additional_fee == null)
+        fees?.network_fee == null ||
+        fees.rpc_fee == null ||
+        fees.additional_fee == null
     ) return null
     return (
         feeFieldToOs(fees.network_fee) +

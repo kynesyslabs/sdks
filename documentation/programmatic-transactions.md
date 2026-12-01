@@ -133,7 +133,9 @@ response (`network_fee + rpc_fee + additional_fee`, from `gas_operation.fees`,
 else the transaction's `transaction_fee`). Transaction types that the node
 charges for beyond these (for example the storage burn on a storage
 transaction) can cost more than `maxFee`. If the confirm response carries
-neither, automatic mode refuses to broadcast under a finite cap. A confirmation
+neither, or the reported breakdown omits a fee component, automatic mode
+refuses to broadcast under a finite cap. An empty gas fee container permits
+the transaction fee fallback. A confirmation
 callback receives `withinFeeCap: false` in that case. Setting `maxFee` to
 `null` or `Infinity` disables the check. Check the node's
 charges for the transaction type yourself before relying on the cap.
