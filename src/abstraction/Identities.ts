@@ -107,6 +107,31 @@ async function assertWeb2ProofPathOpen(demos: Demos, context: string): Promise<v
     }
 }
 
+/**
+ * GitHub login allowlist: one alphanumeric, then up to 38 more characters
+ * that are alphanumeric or `-`, and a login longer than one character must
+ * end alphanumeric. 39 characters at most.
+ */
+const GITHUB_USERNAME = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/
+
+/** Deadline for the api.github.com user lookup. axios treats `0` as no timeout. */
+const GITHUB_USER_LOOKUP_TIMEOUT_MS = 10_000
+
+/**
+ * The GitHub login named by a proof URL (`https://<host>/<login>/...`).
+ * Rejects anything outside the login allowlist so the segment cannot change
+ * the user-lookup request when it is placed in the path.
+ */
+function githubUsernameFromProof(proof: string): string {
+    const username = proof.split("/")[3]
+    if (!username || !GITHUB_USERNAME.test(username)) {
+        throw new Error(
+            "Invalid GitHub username in proof URL: expected 1-39 alphanumeric characters, with hyphens only in the middle",
+        )
+    }
+    return username
+}
+
 export class Identities {
     formats = {
         web2: {
@@ -309,9 +334,13 @@ export class Identities {
         const address = uint8ArrayToHex(ed25519.publicKey as Uint8Array)
         // Use the address' current nonce (+1) like every other native tx in
         // this SDK — hardcoding nonce:1 only validated for a fresh account and
-        // broke the second identity op (e.g. remove after add).
-        const nonce = await resolveNonce(options?.nonce, () =>
-            demos.getAddressNonce(address),
+        // broke the second identity op (e.g. remove after add). With
+        // auto-nonce on, the reserver hands out the next local nonce instead
+        // of re-reading the lagging confirmed value.
+        const nonce = await resolveNonce(
+            options?.nonce,
+            () => demos.getAddressNonce(address),
+            demos._nonceReserver(address),
         )
 
         tx.content = {
@@ -354,9 +383,13 @@ export class Identities {
         const address = uint8ArrayToHex(ed25519.publicKey as Uint8Array)
         // Use the address' current nonce (+1) like every other native tx in
         // this SDK — hardcoding nonce:1 broke removing an identity once the
-        // account had already done one identity op (e.g. the add).
-        const nonce = await resolveNonce(options?.nonce, () =>
-            demos.getAddressNonce(address),
+        // account had already done one identity op (e.g. the add). With
+        // auto-nonce on, the reserver hands out the next local nonce instead
+        // of re-reading the lagging confirmed value.
+        const nonce = await resolveNonce(
+            options?.nonce,
+            () => demos.getAddressNonce(address),
+            demos._nonceReserver(address),
         )
 
         tx.content = {
@@ -475,9 +508,13 @@ export class Identities {
         // Before the platform lookup, so the caller sees why the link is
         // refused rather than a lookup error.
         await assertWeb2ProofPathOpen(demos, "github")
-        const username = payload.split("/")[3]
+        // The username is one path segment of a caller-supplied proof URL.
+        // Allowlist it before it is placed in the GitHub API URL: a `?`, `#`,
+        // or other reserved character would otherwise change the request.
+        const username = githubUsernameFromProof(payload)
         const ghUser = await axios.get(
-            `https://api.github.com/users/${username}`,
+            `https://api.github.com/users/${encodeURIComponent(username)}`,
+            { timeout: GITHUB_USER_LOOKUP_TIMEOUT_MS },
         )
 
         if (!ghUser.data.login) {
