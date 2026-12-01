@@ -118,7 +118,8 @@
         "test:offline": "jest --config jest.offline.config.ts --ci",
         "test:dacs-native": "npm --prefix packages/demos-native run verify:release",
         "test:messaging-export": "node scripts/verify-messaging-export.mjs",
-        "test:package-esm": "node scripts/test-packed-esm.mjs"
+        "test:package-esm": "node scripts/test-packed-esm.mjs",
+        "test:smoke-exports": "node scripts/smoke-package-exports.mjs"
     },
     "dependencies": {
         "@aptos-labs/ts-sdk": "^1.39.0",
