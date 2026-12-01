@@ -698,6 +698,52 @@ describe("ChannelSession — restart recovery (checkpoint/restore/close)", () =>
         expect(a.checkpoint().transcript).toHaveLength(1)
     })
 
+    it("keeps received activity uncommitted until its persistence callback succeeds", async () => {
+        const members = [alice.claim, bob.claim]
+        const sender = new ChannelSession({
+            channelId: CHANNEL, members, me: alice.claim, demos: alice.demos,
+        })
+        let now = 100
+        let started!: () => void
+        const persisting = new Promise<void>(resolve => { started = resolve })
+        let rejectSave!: (error: Error) => void
+        const save = new Promise<void>((_, reject) => { rejectSave = reject })
+        const persist = jest.fn().mockImplementationOnce(() => {
+            started()
+            return save
+        })
+        const receiver = new ChannelSession({
+            channelId: CHANNEL, members, me: bob.claim, demos: bob.demos,
+            now: () => now, persist,
+        })
+        await sender.open()
+        await receiver.open()
+        const before = receiver.checkpoint()
+        const message = await sender.sendOutgoing({ type: "offer", body: 1 })
+
+        now = 200
+        const receiving = receiver.receiveIncoming(message)
+        await persisting
+        const pendingCheckpoint = () => receiver.checkpoint()
+        try {
+            expect(pendingCheckpoint).toThrow(/receive is in flight/)
+            expect(receiver.messages()).toEqual([])
+            expect(receiver.highestSequence).toBe(0)
+            expect(receiver.liveness().msSinceLastActivity).toBe(100)
+        } finally {
+            rejectSave(new Error("save failed"))
+            await expect(receiving).rejects.toThrow("save failed")
+        }
+        expect(receiver.checkpoint()).toEqual(before)
+
+        now = 300
+        await receiver.receiveIncoming(message)
+        expect(receiver.checkpoint()).toEqual({
+            ...before, highestSeen: message.sequence, transcript: [message], lastActivityAt: 300,
+        })
+        expect(persist).toHaveBeenLastCalledWith(receiver.checkpoint())
+    })
+
     it("refuses to checkpoint a session that was never opened", () => {
         const a = new ChannelSession({
             channelId: CHANNEL,

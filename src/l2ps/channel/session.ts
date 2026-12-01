@@ -122,6 +122,7 @@ export class ChannelSession {
      * non-final (the sequence is reserved but the signed message not yet
      * recorded), so `checkpoint()` refuses while this is non-zero. */
     private pendingSends = 0
+    private pendingReceives = 0
     /** Serializes every state mutation (send and receive) so the write-ahead
      * snapshot each one persists is internally consistent — the floor never
      * runs ahead of the transcript the same snapshot carries — and two sends
@@ -183,7 +184,7 @@ export class ChannelSession {
     /**
      * Build a plain-JSON snapshot of the current state. `append`, when given,
      * is included in the transcript the snapshot carries (the write-ahead case:
-     * a just-signed message not yet pushed); `lastActivityAt` overrides the
+     * an outgoing or incoming message not yet committed); `lastActivityAt` overrides the
      * recorded local time. The transcript is copied so later messages don't
      * mutate an already-persisted snapshot.
      */
@@ -195,7 +196,7 @@ export class ChannelSession {
             channelId: this.channelId,
             members: [...this.members],
             me: this.me,
-            highestSeen: this.highestSeen,
+            highestSeen: opts?.append?.sequence ?? this.highestSeen,
             transcript: opts?.append
                 ? [...this.transcript, opts.append]
                 : [...this.transcript],
@@ -229,6 +230,10 @@ export class ChannelSession {
         if (this.pendingSends > 0)
             throw new Error(
                 "ChannelSession: cannot checkpoint while a send is in flight",
+            )
+        if (this.pendingReceives > 0)
+            throw new Error(
+                "ChannelSession: cannot checkpoint while a receive is in flight",
             )
         return this.buildSnapshot()
     }
@@ -431,11 +436,11 @@ export class ChannelSession {
      *
      * Serialized against sends and other receives; with a `persist` hook the
      * raised floor is written durably before the call resolves, and a failed
-     * persist rolls the application back so the in-memory floor never runs
-     * ahead of what was recorded.
+     * persist leaves the floor, transcript, and activity timestamp unchanged.
      */
     async receiveIncoming(msg: ChannelMessage): Promise<void> {
         this.assertOpened()
+        this.pendingReceives++
         return this.runSerial(async () => {
             this.assertOpened()
             if (msg.channelId !== this.channelId)
@@ -458,22 +463,16 @@ export class ChannelSession {
                 throw new Error(
                     "ChannelSession: signature verification failed",
                 )
-            const previousHighest = this.highestSeen
-            const previousLength = this.transcript.length
+            const now = this.clock()
+            if (this.persist)
+                await this.persist(
+                    this.buildSnapshot({ append: msg, lastActivityAt: now }),
+                )
             this.highestSeen = msg.sequence
             this.transcript.push(msg)
-            this.lastActivityAt = this.clock()
-            if (this.persist) {
-                try {
-                    await this.persist(this.buildSnapshot())
-                } catch (err) {
-                    // Durable record failed: undo so the floor never runs ahead
-                    // of the store. The caller treats the throw as channel-fatal.
-                    this.highestSeen = previousHighest
-                    this.transcript.length = previousLength
-                    throw err
-                }
-            }
+            this.lastActivityAt = now
+        }).finally(() => {
+            this.pendingReceives--
         })
     }
 
