@@ -52,6 +52,12 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
     return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
+function errorDetail(error: unknown): string {
+    if (error instanceof Error) return error.message;
+    if (typeof error === "string") return error;
+    return "unknown error";
+}
+
 function isAbortError(error: unknown, signal?: AbortSignal | null): boolean {
     if (signal?.aborted) return true;
     if (!error || typeof error !== "object") return false;
@@ -224,79 +230,101 @@ export class KeyServerClient {
             }
         }
 
-        // Step 4: Poll for result
+        return this.pollUntilDone(
+            initResult.state,
+            walletBinding,
+            timeout,
+            pollInterval,
+            options?.onPoll,
+        );
+    }
+
+    private async pollUntilDone(
+        state: string,
+        walletBinding: WalletBinding | undefined,
+        timeout: number,
+        pollInterval: number,
+        onPoll?: (attempt: number, status: OAuthStatus) => void,
+    ): Promise<OAuthVerificationResult> {
         const startTime = Date.now();
         let attempt = 0;
 
         while (Date.now() - startTime < timeout) {
             attempt++;
+            const remaining = await this.waitForNextPoll(
+                attempt,
+                startTime,
+                timeout,
+                pollInterval,
+            );
+            if (remaining === null) break;
 
-            const remainingBeforeWait = timeout - (Date.now() - startTime);
-            if (remainingBeforeWait <= 0) break;
-
-            // Wait before polling (except first attempt), but never past the deadline
-            // and never with a delay setTimeout cannot represent.
-            if (attempt > 1) {
-                await this.sleep(Math.min(pollInterval, remainingBeforeWait));
-            }
-
-            const remaining = timeout - (Date.now() - startTime);
-            if (remaining <= 0) break;
-
-            const deadline = startDeadline(remaining);
-            let pollResult: OAuthPollResult;
-            try {
-                pollResult = await this.pollOAuth(
-                    initResult.state,
-                    walletBinding,
-                    deadline.signal,
-                );
-            } finally {
-                deadline.cancel();
-            }
-
-            // Notify dApp of poll status
-            if (options?.onPoll) {
-                options.onPoll(attempt, pollResult.status);
-            }
-
-            // Check for terminal states
-            switch (pollResult.status) {
-                case "completed":
-                    if (!pollResult.result || !pollResult.attestation) {
-                        throw new OAuthError(
-                            "INTERNAL_ERROR",
-                            "Completed but missing result or attestation",
-                        );
-                    }
-                    return {
-                        success: true,
-                        user: pollResult.result,
-                        attestation: pollResult.attestation,
-                    };
-
-                case "failed":
-                    throw OAuthError.fromResponse(
-                        pollResult.error || { code: "OAUTH_PROVIDER_ERROR", message: "Verification failed" },
-                    );
-
-                case "expired":
-                    throw new OAuthError(
-                        "OAUTH_EXPIRED",
-                        "OAuth flow expired",
-                    );
-
-                case "pending":
-                    // Continue polling
-                    break;
-            }
+            const pollResult = await this.pollWithin(state, walletBinding, remaining);
+            onPoll?.(attempt, pollResult.status);
+            const settled = this.settledVerification(pollResult);
+            if (settled) return settled;
         }
 
-        // Timeout reached
         throw new OAuthError(
             "OAUTH_TIMEOUT",
             `OAuth verification timed out after ${timeout}ms`,
         );
+    }
+
+    /** Returns the time left for this poll, or null when the deadline has passed. */
+    private async waitForNextPoll(
+        attempt: number,
+        startTime: number,
+        timeout: number,
+        pollInterval: number,
+    ): Promise<number | null> {
+        const beforeWait = timeout - (Date.now() - startTime);
+        if (beforeWait <= 0) return null;
+        if (attempt > 1) {
+            await this.sleep(Math.min(pollInterval, beforeWait));
+        }
+        const remaining = timeout - (Date.now() - startTime);
+        return remaining > 0 ? remaining : null;
+    }
+
+    private async pollWithin(
+        state: string,
+        walletBinding: WalletBinding | undefined,
+        remaining: number,
+    ): Promise<OAuthPollResult> {
+        const deadline = startDeadline(remaining);
+        try {
+            return await this.pollOAuth(state, walletBinding, deadline.signal);
+        } finally {
+            deadline.cancel();
+        }
+    }
+
+    private settledVerification(
+        pollResult: OAuthPollResult,
+    ): OAuthVerificationResult | undefined {
+        switch (pollResult.status) {
+            case "completed":
+                if (!pollResult.result || !pollResult.attestation) {
+                    throw new OAuthError(
+                        "INTERNAL_ERROR",
+                        "Completed but missing result or attestation",
+                    );
+                }
+                return {
+                    success: true,
+                    user: pollResult.result,
+                    attestation: pollResult.attestation,
+                };
+            case "failed":
+                throw OAuthError.fromResponse(
+                    pollResult.error || { code: "OAUTH_PROVIDER_ERROR", message: "Verification failed" },
+                );
+            case "expired":
+                throw new OAuthError("OAUTH_EXPIRED", "OAuth flow expired");
+            case "pending":
+                return undefined;
+        }
     }
 
     /**
@@ -332,7 +360,7 @@ export class KeyServerClient {
                 throw new OAuthError(
                     "INTERNAL_ERROR",
                     "Key Server returned invalid JSON",
-                    { url, originalError: String(error) },
+                    { url, originalError: errorDetail(error) },
                 );
             }
 
@@ -360,8 +388,8 @@ export class KeyServerClient {
 
             throw new OAuthError(
                 "NETWORK_ERROR",
-                `Failed to connect to Key Server: ${(error as Error).message}`,
-                { url, originalError: String(error) },
+                `Failed to connect to Key Server: ${errorDetail(error)}`,
+                { url, originalError: errorDetail(error) },
             );
         }
     }

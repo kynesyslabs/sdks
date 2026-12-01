@@ -782,7 +782,7 @@ export class MessagingPeer {
      */
     private handleMessage(message: Message): void {
         switch (message.type) {
-            case "message":
+            case "message": {
                 console.log(
                     "[IM @ " +
                         this.config.clientId +
@@ -861,6 +861,7 @@ export class MessagingPeer {
                     })
 
                 break
+            }
             case "register":
                 // Handle registration response
                 console.log(

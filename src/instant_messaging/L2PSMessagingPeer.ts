@@ -591,7 +591,7 @@ export class L2PSMessagingPeer {
         if (frame.requestId && this.pendingResponses.has(frame.requestId)) {
             const pending = this.pendingResponses.get(frame.requestId)!
             const meta = pending._meta
-            if (meta && meta.types.includes(frame.type as ServerMessageType)) {
+            if (meta?.types.includes(frame.type as ServerMessageType)) {
                 clearTimeout(pending.timer)
                 this.pendingResponses.delete(frame.requestId)
                 pending.resolve(frame.payload)
