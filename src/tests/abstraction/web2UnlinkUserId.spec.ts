@@ -3,6 +3,7 @@ import { Identities } from "@/abstraction"
 import { GCRGeneration } from "@/websdk/GCRGeneration"
 import { Hashing } from "@/encryption"
 import { createAttestNamespace } from "@/websdk/programmatic/attest"
+import { useLegacyNetwork } from "../legacyNetwork"
 
 /**
  * Web2 and TLSN unlinks may name the platform account by `userId`, since a
@@ -12,8 +13,11 @@ import { createAttestNamespace } from "@/websdk/programmatic/attest"
  */
 async function signingDemos(): Promise<{ demos: Demos; signed: any[] }> {
     const demos = new Demos()
+    useLegacyNetwork(demos)
     ;(demos as any).nodeCall = async (message: string) =>
-        message === "getAddressNonce" ? 3 : null
+        message === "getLastBlockNumber"
+            ? 100
+            : message === "getAddressNonce" ? 3 : null
     await demos.connectWallet(demos.newMnemonic())
 
     const signed: any[] = []
