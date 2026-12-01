@@ -52,6 +52,19 @@ export interface D402ServerConfig {
     rpcUrl: string
     /** Payment cache TTL in seconds (default: 300 = 5 minutes) */
     cacheTTL?: number
+    /**
+     * Most verified payments kept in memory (default: 1000). Expired
+     * entries are dropped first; the oldest remaining entry is dropped
+     * when a new one would exceed this.
+     */
+    maxCacheEntries?: number
+    /**
+     * Deadline for the `getTxByHash` verification request, in milliseconds
+     * (default: 10000). Must be a finite delay from 1 through 2^31-1.
+     */
+    fetchTimeoutMs?: number
+    /** Largest verification response body accepted, in bytes (default: 1 MiB). */
+    maxResponseBytes?: number
 }
 
 /**

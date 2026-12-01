@@ -1,5 +1,25 @@
+/**
+ * Largest delay Node's timers accept. A larger value, or a non-finite one,
+ * is stored as a signed 32-bit integer and the timer fires in about 1 ms.
+ */
+export const MAX_TIMER_DELAY_MS = 2_147_483_647
+
+/**
+ * A delay `setTimeout` will wait out. Rejects `NaN`, anything below 1 ms,
+ * `Infinity`, and anything past {@link MAX_TIMER_DELAY_MS}.
+ */
+export function assertTimerDelay(time: number, label = "delay"): number {
+    if (!Number.isFinite(time) || time < 1 || time > MAX_TIMER_DELAY_MS) {
+        throw new RangeError(
+            `${label} must be a finite number of milliseconds from 1 to ${MAX_TIMER_DELAY_MS}, got ${time}`,
+        )
+    }
+    return time
+}
+
 export async function sleep(time: number) {
-    return new Promise(resolve => setTimeout(resolve, time))
+    const delay = assertTimerDelay(time)
+    return new Promise(resolve => setTimeout(resolve, delay))
 }
 
 /**
