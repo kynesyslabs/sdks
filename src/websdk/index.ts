@@ -2,7 +2,7 @@
 export { demos } from "./demos"
 export { Demos } from "./demosclass"
 export { DemosTransactions } from "./DemosTransactions"
-export { TransportError } from "./TransportError"
+export { BroadcastOutcomeUnknownError, TransportError } from "./TransportError"
 export { BroadcastTimeoutError } from "./BroadcastTimeoutError"
 export { BroadcastFailedError } from "./BroadcastFailedError"
 
@@ -12,6 +12,12 @@ export { DemosWebAuth } from "./DemosWebAuth"
 // Programmatic transaction system (demos.run.*): runner, options/result
 // types, FeeCapExceededError, and the facade factory.
 export * from "./programmatic"
+export type {
+    ContractABI,
+    ContractCallOptions,
+    ContractCallResult,
+    ContractDeployOptions,
+} from "../contracts/types/ContractABI"
 
 export {
     XMTransactions,
