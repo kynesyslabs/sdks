@@ -1,5 +1,6 @@
 import { Demos } from "@/websdk"
 import { Identities } from "@/abstraction"
+import { LEGACY_NETWORK_INFO } from "../legacyNetwork"
 
 /**
  * Without tlsnVerified a node checks only the shape of a TLSN presentation,
@@ -34,7 +35,7 @@ async function signingDemos(
             : message === "getAddressNonce"
             ? 3
             : message === "getNetworkInfo"
-              ? (networkInfo ?? null)
+              ? (networkInfo ?? LEGACY_NETWORK_INFO)
               : null
     await demos.connectWallet(demos.newMnemonic())
 
