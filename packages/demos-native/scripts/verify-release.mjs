@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
-import { verifyConsumerSboms } from "./verify-consumer-sboms.mjs";
+import { assertAllowedDependency, verifyConsumerSboms } from "./verify-consumer-sboms.mjs";
 
 const packageRoot = new URL("../", import.meta.url);
 const npmCli = process.env.npm_execpath;
@@ -32,25 +32,9 @@ function recordEvidence(filename, report) {
 }
 
 const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url)));
-const forbidden = [
-  /^@aptos-labs\//,
-  /^@cosmjs\//,
-  /^@solana\//,
-  /^@metaplex-foundation\//,
-  /^@multiversx\//,
-  /^@ton\//,
-  /^near-api-js$/,
-  /^tronweb$/,
-  /^xrpl$/,
-  /^rubic-sdk$/,
-  /^tlsn-js$/,
-];
 for (const [location, metadata] of Object.entries(lock.packages ?? {})) {
   const name = metadata.name ?? location.split("node_modules/").at(-1) ?? "";
-  assert.ok(
-    !forbidden.some((pattern) => pattern.test(name)),
-    `forbidden dependency ${name} at ${location}`,
-  );
+  assertAllowedDependency(name, location);
   for (const value of Object.values(metadata.dependencies ?? {})) {
     assert.doesNotMatch(
       String(value),
