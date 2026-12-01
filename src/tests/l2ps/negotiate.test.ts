@@ -459,6 +459,52 @@ describe("RfqSession — restart recovery (checkpoint/restore/close)", () => {
         expect(snapshots[1].pending).toBeUndefined()
     })
 
+    it.each([false, true])("allows settled observers to checkpoint and start the next action (persistence %s)", async persist => {
+        const saved: RfqSessionSnapshot[] = []
+        const observed: RfqSessionSnapshot[] = []
+        let next!: Promise<ChannelMessage>
+        const session = new RfqSession({
+            me: A,
+            send: recordingSend(A),
+            persist: persist ? snapshot => { saved.push(snapshot) } : undefined,
+            onProposal: () => {
+                observed.push(session.checkpoint())
+                next = session.abort()
+            },
+            onStateChange: () => { observed.push(session.checkpoint()) },
+        })
+        await session.offer({ sku: "X" })
+        await next
+        expect(observed.map(s => s.state)).toEqual(["open", "aborted"])
+        expect(observed[0].standing?.sequence).toBe(101)
+        if (persist) expect(saved.filter(s => !s.pending)).toEqual(observed)
+    })
+
+    it("preserves a peer abort received during the write-ahead persist", async () => {
+        let release!: () => void
+        const gate = new Promise<void>(resolve => { release = resolve })
+        const saved: RfqSessionSnapshot[] = []
+        const send = jest.fn(recordingSend(B))
+        const session = new RfqSession({
+            me: B,
+            send,
+            persist: snapshot => {
+                saved.push(snapshot)
+                return snapshot.pending ? gate : undefined
+            },
+        })
+        const sending = session.reject("local")
+        session.onIncoming({ ...offerFromA(), type: "abort", body: { reason: "peer" } })
+        release()
+        await expect(sending).rejects.toThrow(/negotiation is aborted/)
+        expect(send).not.toHaveBeenCalled()
+        expect(saved).toHaveLength(2)
+        expect(saved[0].pending?.type).toBe("reject")
+        expect(saved[1]).toEqual(session.checkpoint())
+        expect(saved[1].outcome).toEqual({ state: "aborted", reason: "peer" })
+        expect(saved[1].pending).toBeUndefined()
+    })
+
     it.each(["offer", "accept"] as const)(
         "persists the settled %s before a throwing observer runs",
         async action => {

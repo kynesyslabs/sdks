@@ -596,23 +596,26 @@ export class RfqSession {
         if (this._pending)
             throw new Error("RfqSession: another send is in flight")
         this._pending = true
+        let msg: ChannelMessage
+        let value: T
         try {
             if (this.persist) {
                 await this.persist(this.snapshotData({ type: opts.type }))
-                if (this._closed) {
-                    // Shutdown preceded delivery, so the marker can be cleared.
+                if (this._closed || this._state !== "open") {
+                    // No delivery started. Save the closure or peer's terminal
+                    // outcome and clear the pending marker for this action.
                     await this.persistSettled()
-                    throw new Error("RfqSession: cannot send — session is closed")
+                    this.assertOpen("send")
                 }
             }
-            const msg = await this.sendFn(opts)
-            const value = apply(msg)
+            msg = await this.sendFn(opts)
+            value = apply(msg)
             if (this.persist) await this.persistSettled()
-            observer?.call(this, value)
-            return msg
         } finally {
             this._pending = false
         }
+        observer?.call(this, value)
+        return msg
     }
 
     private assertOpen(action: string): void {
