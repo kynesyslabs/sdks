@@ -7,6 +7,7 @@ import {
 } from "@/websdk/utils/txSignaturePreimage"
 import { Cryptography } from "@/encryption"
 import { hexToUint8Array } from "@/encryption/unifiedCrypto"
+import { NetworkInfoUnavailableError } from "@/denomination"
 
 const HASH = "7c".repeat(32)
 
@@ -86,13 +87,12 @@ describe("what the signer commits to", () => {
         )
     })
 
-    it("keeps signing legacy bytes when the node cannot be reached", async () => {
-        // getNetworkInfo returning null is the unreachable/pre-fork node
-        // case: signing the new preimage there would produce transactions the
-        // node rejects, so the fallback has to be the legacy shape.
-        const { hash, seen } = await signedBytesFor(null)
-
-        expect(new TextDecoder().decode(seen[0])).toBe(hash)
+    it("signs nothing when the node cannot be reached", async () => {
+        // Guessing either preimage for a node that never answered produces a
+        // transaction it may reject; the caller gets a clear error instead.
+        await expect(signedBytesFor(null)).rejects.toBeInstanceOf(
+            NetworkInfoUnavailableError,
+        )
     })
 })
 
