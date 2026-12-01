@@ -3,6 +3,7 @@ import { TransportError } from "@/websdk/TransportError"
 import { Web2Proxy } from "@/websdk/Web2Calls"
 import { resolveNonce } from "@/utils"
 import axios from "axios"
+import { useLegacyNetwork } from "./legacyNetwork"
 
 /**
  * The node returns the CONFIRMED nonce. Once its `nonceEnforcement` upgrade is
@@ -231,6 +232,7 @@ describe("getNextNonce", () => {
  */
 function demosRunningDahr(confirmed: number) {
     const demos = new Demos()
+    useLegacyNetwork(demos)
     const signed: any[] = []
     jest.spyOn(demos, "nodeCall").mockResolvedValue(confirmed as any)
     jest.spyOn(demos, "getEd25519Address").mockResolvedValue(ADDRESS)

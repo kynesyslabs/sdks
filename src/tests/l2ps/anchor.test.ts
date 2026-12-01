@@ -15,6 +15,7 @@ import {
     type ChannelMessage,
     type ChannelTranscript,
 } from "@/l2ps/channel"
+import { useLegacyNetwork } from "../legacyNetwork"
 
 const CHANNEL = "ch-7f9a"
 
@@ -25,6 +26,7 @@ async function newConnectedDemos(): Promise<{
     const auth = new DemosWebAuth()
     await auth.create()
     const demos = new Demos()
+    useLegacyNetwork(demos)
     await demos.connectWallet(auth.keypair.privateKey as Uint8Array)
     return {
         demos,

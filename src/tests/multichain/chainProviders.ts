@@ -43,12 +43,12 @@ export default {
         devnet: clusterApiUrl("devnet"),
     },
     ton: {
-        mainnet: getHttpEndpoint({
-            network: "mainnet",
-        }),
-        testnet: getHttpEndpoint({
-            network: "testnet",
-        }),
+        get mainnet() {
+            return getHttpEndpoint({ network: "mainnet" })
+        },
+        get testnet() {
+            return getHttpEndpoint({ network: "testnet" })
+        },
     },
     near: {
         mainnet: "https://rpc.near.org",
