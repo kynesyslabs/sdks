@@ -80,9 +80,10 @@ encryption format.
 
 The `channel-codec` subpath implements the proposed DACS-3 v0.6 current wire
 from DACS-Standard PR #367 at commit
-`10e1b3d697747b82c9372693a2a6e8383e7b2c87`. It is provisional until that
-Standard change is adopted; do not claim current DACS-3 conformance before
-then.
+`10e1b3d697747b82c9372693a2a6e8383e7b2c87`. The adopted revision contains 55 current/dispatch
+vectors. This provisional implementation is tested against the 42 vectors
+in the earlier revision. Compatibility with the 13 additional vectors is
+pending verification.
 
 ```ts
 import {
