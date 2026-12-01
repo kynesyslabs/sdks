@@ -9,8 +9,8 @@ KyneSys Labs: https://www.kynesys.xyz/
 
 */
 
-import { pki } from "node-forge"
 import { EncryptedTransaction } from "@/types/blockchain/encryptedTransaction"
+import { BlockProposer } from "@/types/keyMaterial"
 import { IPeer } from "@/types/peers/Peer"
 import { StandardGenesis } from "@/types/blockchain/genesisTypes"
 
@@ -51,8 +51,8 @@ export interface Block {
     hash: string
     content: BlockContent
     status: "derived" | "confirmed"
-    proposer: pki.PublicKey | pki.ed25519.BinaryBuffer
-    next_proposer?: pki.PublicKey | pki.ed25519.BinaryBuffer
+    proposer: BlockProposer
+    next_proposer?: BlockProposer
     validation_data: any
 }
 

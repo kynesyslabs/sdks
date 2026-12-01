@@ -9,7 +9,7 @@ KyneSys Labs: https://www.kynesys.xyz/
 
 */
 
-import forge from "node-forge"
+import { Ed25519Material } from "@/types/keyMaterial"
 
 /**
  * Indexer-style state change record. Wire-format compatibility (P4):
@@ -50,8 +50,8 @@ interface NFTTransfer {
 
 export interface StateChange {
     // Structure for state change
-    sender: forge.pki.ed25519.BinaryBuffer
-    receiver: forge.pki.ed25519.BinaryBuffer
+    sender: Ed25519Material
+    receiver: Ed25519Material
     nativeAmount: number | string
     tx_hash: string
     token: TokenTransfer
