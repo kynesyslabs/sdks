@@ -82,6 +82,12 @@ The SDK provides multiple entry points:
 - `@kynesyslabs/demosdk/utils` - Common utilities
 - `@kynesyslabs/demosdk/types` - TypeScript type definitions
 - `@kynesyslabs/demosdk/l2ps` - Layer 2 payment solutions
+- `@kynesyslabs/demosdk/d402` - HTTP 402 payments
+- `@kynesyslabs/demosdk/keyserver` - Key server OAuth verification
+- `@kynesyslabs/demosdk/tlsnotary` - TLSNotary attestations
+- `@kynesyslabs/demosdk/identity` - Identity modules
+- `@kynesyslabs/demosdk/storage` - Storage programs
+- `@kynesyslabs/demosdk/instant-messaging` - Instant messaging
 
 ## Quick Start
 
@@ -252,7 +258,7 @@ bun test:demoswork    # DemosWork operations
 bun test:native       # Native payment transactions
 bun test:identities   # Identity management
 bun test:web2         # Web2 proxy functionality
-bun test:bridge       # Bridge service tests
+bun run test:rubic-service  # Bridge service tests
 bun test:btc          # Bitcoin-specific tests
 bun test:evm          # EVM chain tests
 bun test:pqc          # Post-quantum cryptography
@@ -291,7 +297,7 @@ Release commits pushed to any other branch start no workflow and publish nothing
 Example:
 ```sh
 git checkout main
-git commit -m "release v2.3.25"
+git commit -m "release v4.0.25"
 git push origin main
 ```
 
@@ -315,8 +321,8 @@ We welcome contributions to the Demos SDK. Please ensure:
 
 ## Support
 
-- **Issues**: [GitHub Issues](https://github.com/kynesyslabs/demosdk/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/kynesyslabs/demosdk/discussions)
+- **Issues**: [GitHub Issues](https://github.com/kynesyslabs/sdks/issues)
+- **Discussions**: [GitHub Discussions](https://github.com/kynesyslabs/sdks/discussions)
 - **Security**: For security issues, please email security@kynesys.xyz
 
 ## License
