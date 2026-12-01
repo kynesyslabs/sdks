@@ -326,6 +326,25 @@ class FailablePeer implements L2PSMessagingPeerLike {
 }
 
 describe("L2PSChannelTransport — idempotent resend", () => {
+    it("retries an explicit failed status while preserving queued confirmations", async () => {
+        const send = jest.fn<Promise<unknown>, Parameters<L2PSMessagingPeerLike["send"]>>()
+        send.mockResolvedValueOnce({ status: "queued", messageHash: "0xsig1" })
+            .mockResolvedValueOnce({ l2psStatus: "failed", messageHash: "0xsig1" })
+            .mockResolvedValueOnce({ l2psStatus: "submitted", messageHash: "0xsig1" })
+        const transport = new L2PSChannelTransport({
+            session: new FakeSession(),
+            peer: { send, onMessage: () => {} },
+            sharedKey: KEY,
+            recipients: ["0xA", "0xB"],
+        })
+        await expect(transport.send({ type: "offer", body: {} })).rejects.toThrow(/failed/)
+        expect(transport.hasPendingSend).toBe(true)
+        expect((await transport.resendPending())?.sequence).toBe(1)
+        expect(send.mock.calls.map(([to]) => to)).toEqual(["0xA", "0xB", "0xB"])
+        expect(send.mock.calls[2]).toEqual(send.mock.calls[1])
+        expect(transport.hasPendingSend).toBe(false)
+    })
+
     it("retains a failed send and resends the exact same envelope", async () => {
         const session = new FakeSession()
         const peer = new FailablePeer()

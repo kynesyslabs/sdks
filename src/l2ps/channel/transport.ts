@@ -238,13 +238,22 @@ export class L2PSChannelTransport {
         }
         for (const to of this.recipients) {
             if (pending.deliveredTo.has(to)) continue
-            await this.peer.send(to, pending.encrypted, pending.messageHash)
+            const reply = await this.peer.send(to, pending.encrypted, pending.messageHash)
+            if (reply !== null && typeof reply === "object" &&
+                "l2psStatus" in reply && reply.l2psStatus === "failed") {
+                throw new Error(`L2PSChannelTransport: send to ${to} failed`)
+            }
             pending.deliveredTo.add(to)
         }
         // Fully delivered: advance the shared per-channel counter so we expect
         // the peer's reply at appliedSeq + 1, and clear the slot.
         if (pending.signed.sequence > this.appliedSeq) {
             this.appliedSeq = pending.signed.sequence
+            if (this.buffer.has(this.appliedSeq + 1)) {
+                this.draining = this.draining
+                    .then(() => this.drain())
+                    .catch(err => this.onError?.(err as Error))
+            }
         }
         this.pending = null
         return pending.signed
