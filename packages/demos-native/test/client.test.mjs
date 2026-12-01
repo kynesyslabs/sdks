@@ -503,6 +503,64 @@ test("ends an RPC request at the deadline", { timeout: 10_000 }, async (t) => {
   );
 });
 
+test("static storage reads distinguish missing programs and empty searches from failed requests", async (t) => {
+  const address = `stor-${"a".repeat(40)}`;
+  const program = { success: true, storageAddress: address, data: { value: 1 } };
+  let status = 200;
+  let body = program;
+  let latest;
+  const base = await listen(t, (request, response) => {
+    response.setHeader("Connection", "close");
+    latest = {
+      url: new URL(request.url, "http://localhost"),
+      method: request.method,
+      identity: request.headers.identity,
+    };
+    send(response, status, body);
+  });
+  const rpc = base + "/prefix/?key=test";
+  await assert.rejects(
+    StorageProgram.getByAddress(rpc, address, EXPECTED_ADDRESS),
+    /authenticated reads.*demos\.storagePrograms\.read/,
+  );
+  await assert.rejects(
+    StorageProgram.searchByName(rpc, "a & b", { identity: EXPECTED_ADDRESS }),
+    /Identity-scoped storage search is unsupported/,
+  );
+  assert.equal(latest, undefined);
+  const lookup = () => StorageProgram.getByAddress(rpc, address);
+  assert.deepEqual(await lookup(), program);
+  assert.equal(latest.url.pathname, "/prefix/storage-program/" + address);
+  assert.equal(latest.url.searchParams.get("key"), "test");
+  assert.equal(latest.method, "GET");
+  assert.equal(latest.identity, undefined);
+  status = 404;
+  assert.equal(await lookup(), null);
+  status = 403;
+  await assert.rejects(lookup(), /HTTP 403/);
+
+  const search = () => StorageProgram.searchByName(rpc, "a & b", {
+    exactMatch: true, limit: 2, offset: 1,
+  });
+  status = 200;
+  const items = [{ storageAddress: address, programName: "a & b" }];
+  body = { success: true, programs: items, count: 1 };
+  assert.deepEqual(await search(), items);
+  assert.equal(latest.url.pathname, "/prefix/storage-program/search");
+  assert.deepEqual(Object.fromEntries(latest.url.searchParams), {
+    key: "test", q: "a & b", exact: "true", limit: "2", offset: "1",
+  });
+  assert.equal(latest.identity, undefined);
+  body = { success: true, programs: [], count: 0 };
+  assert.deepEqual(await search(), []);
+  body = { result: 200, response: "unknown message" };
+  await assert.rejects(search(), /invalid program list/);
+  await assert.rejects(lookup(), /invalid program/);
+  status = 500;
+  await assert.rejects(search(), /HTTP 500/);
+  await assert.rejects(lookup(), /HTTP 500/);
+});
+
 test("ends a static Storage Program read at the default deadline", { timeout: 10_000 }, async (t) => {
   let arrived;
   const received = new Promise((resolve) => { arrived = resolve; });
@@ -512,11 +570,12 @@ test("ends a static Storage Program read at the default deadline", { timeout: 10
   });
   t.mock.timers.enable({ apis: ["setTimeout"] });
 
-  const read = StorageProgram.getByAddress(base, `stor-${"c".repeat(40)}`);
+  const address = `stor-${"c".repeat(40)}`;
+  const read = StorageProgram.getByAddress(base, address);
   await received;
   t.mock.timers.tick(120_000);
   await assert.rejects(read, {
-    message: `Demos RPC request to ${base}/ exceeded the 120000 ms deadline`,
+    message: `Demos RPC request to ${base}/storage-program/${address} exceeded the 120000 ms deadline`,
   });
 });
 

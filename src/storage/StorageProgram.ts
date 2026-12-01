@@ -136,6 +136,29 @@ export interface StorageProgramFieldTypeResponse {
     type: StorageFieldType
 }
 
+function needsWholeProgram(field: string): boolean {
+    // The field routes cannot distinguish an empty or dot segment after URL normalization.
+    return field === "" || field === "." || field === ".."
+}
+
+function getFieldObject(program: StorageProgramData): Record<string, unknown> | null {
+    const { data } = program
+    return program.encoding === "json" && data && typeof data === "object" && !Array.isArray(data)
+        ? data
+        : null
+}
+
+function storageValueType(value: unknown): StorageFieldType {
+    const type = value === null ? "null" : Array.isArray(value) ? "array" : typeof value
+    if (!isStorageFieldType(type)) throw new Error("Invalid storage field value")
+    return type
+}
+
+function isStorageFieldType(value: unknown): value is StorageFieldType {
+    return value === "string" || value === "number" || value === "boolean"
+        || value === "array" || value === "object" || value === "null" || value === "undefined"
+}
+
 // REVIEW: Unified Storage Program class for both JSON and Binary storage with robust ACL
 
 /**
@@ -770,37 +793,21 @@ export class StorageProgram {
     }
 
     // ========================================================================
-    // Query Methods (RPC calls via nodeCall - no authentication required)
+    // Public storage queries
     // ========================================================================
 
-    /**
-     * Internal helper to make nodeCall RPC calls
-     * nodeCall is used for public endpoints that don't require authentication
-     */
-    private static async nodeCall<T>(
-        rpcUrl: string,
-        message: string,
-        data: Record<string, unknown>,
-    ): Promise<{ result: number; response: T; extra?: unknown }> {
-        const response = await axios.post<{ result: number; response: T; extra?: unknown }>(
-            rpcUrl,
-            {
-                method: "nodeCall",
-                params: [{ message, data, muid: `storage-${Date.now()}` }],
-            },
-            {
-                headers: { "Content-Type": "application/json" },
-            },
-        )
-        return response.data
+    private static publicStorageUrl(rpcUrl: string, path: string): URL {
+        const url = new URL(rpcUrl)
+        url.pathname = url.pathname.replace(/\/$/, "") + "/storage-program/" + path
+        return url
     }
 
     /**
-     * Get a storage program by address
+     * Get a public storage program by address
      *
      * @param rpcUrl - The RPC endpoint URL (e.g., "https://node.demos.sh")
      * @param storageAddress - The storage program address (stor-{hash})
-     * @param identity - Optional requester identity for ACL-protected programs
+     * @param identity - Deprecated. Use demos.storagePrograms.read() with a connected wallet for authenticated reads.
      * @returns Storage program data or null if not found
      *
      * @example
@@ -819,18 +826,28 @@ export class StorageProgram {
         storageAddress: string,
         identity?: string,
     ): Promise<StorageProgramData | null> {
+        return this.readPublicProgram<StorageProgramData>(rpcUrl, storageAddress, "", identity)
+    }
+
+    private static async readPublicProgram<T>(
+        rpcUrl: string,
+        storageAddress: string,
+        suffix: string,
+        identity?: string,
+    ): Promise<T | null> {
+        if (identity !== undefined) {
+            throw new Error("For an authenticated Storage Program read, use demos.storagePrograms.read() with a connected wallet")
+        }
+        if (!storageAddress || storageAddress === "." || storageAddress === "..") {
+            throw new TypeError("Invalid storage address")
+        }
         try {
-            const result = await this.nodeCall<StorageProgramData | null>(
-                rpcUrl,
-                "getStorageProgram",
-                { storageAddress, requesterAddress: identity },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return null
+            const url = this.publicStorageUrl(rpcUrl, encodeURIComponent(storageAddress) + suffix)
+            const { data } = await axios.get<T & { success: boolean; storageAddress: string }>(url.toString())
+            if (data?.success !== true || data.storageAddress !== storageAddress) {
+                throw new Error("Demos storage read returned an invalid program")
             }
-
-            return result.response
+            return data
         } catch (error) {
             if (axios.isAxiosError(error) && error.response?.status === 404) {
                 return null
@@ -840,11 +857,11 @@ export class StorageProgram {
     }
 
     /**
-     * Get all storage programs owned by an address
+     * Get public storage program metadata for an owner
      *
      * @param rpcUrl - The RPC endpoint URL
      * @param owner - The owner's address
-     * @param identity - Optional requester identity for ACL filtering
+     * @param identity - Deprecated. Omit this argument for a public owner listing.
      * @returns Array of storage program list items
      *
      * @example
@@ -861,29 +878,44 @@ export class StorageProgram {
         owner: string,
         identity?: string,
     ): Promise<StorageProgramListItem[]> {
-        try {
-            const result = await this.nodeCall<StorageProgramListItem[]>(
-                rpcUrl,
-                "getStorageProgramsByOwner",
-                { owner, requesterAddress: identity },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return []
-            }
-
-            return result.response
-        } catch (error) {
-            return []
+        if (identity !== undefined) {
+            throw new Error("StorageProgram.getByOwner supports only public listings without an identity")
         }
+        const { data } = await axios.post<{ result: number; response: unknown }>(
+            rpcUrl,
+            {
+                method: "gcr_routine",
+                params: [{ method: "getStorageProgramsByOwner", params: [owner] }],
+            },
+        )
+        if (data?.result !== 200 || !Array.isArray(data.response)) {
+            throw new Error("Demos storage owner query returned an invalid program list")
+        }
+
+        return data.response.map(item => {
+            if (
+                !item ||
+                typeof item.storageAddress !== "string" ||
+                typeof item.programName !== "string" ||
+                (item.encoding !== "json" && item.encoding !== "binary") ||
+                !Number.isSafeInteger(item.sizeBytes) || item.sizeBytes < 0 ||
+                typeof item.storageLocation !== "string" ||
+                typeof item.createdAt !== "string" ||
+                typeof item.updatedAt !== "string"
+            ) {
+                throw new Error("Demos storage owner query returned invalid program metadata")
+            }
+            const { storageAddress, programName, encoding, sizeBytes, storageLocation, createdAt, updatedAt } = item
+            return { storageAddress, programName, encoding, sizeBytes, storageLocation, createdAt, updatedAt }
+        })
     }
 
     /**
-     * Search storage programs by name (supports partial matching)
+     * Search public storage programs by name (supports partial matching)
      *
      * @param rpcUrl - The RPC endpoint URL
      * @param nameQuery - The name or partial name to search for
-     * @param options - Search options (exactMatch, limit, offset, identity)
+     * @param options - Search options (exactMatch, limit, offset). Providing an identity rejects the request because this method only supports public search.
      * @returns Array of storage program list items
      *
      * @example
@@ -919,33 +951,23 @@ export class StorageProgram {
             identity?: string
         },
     ): Promise<StorageProgramListItem[]> {
-        try {
-            const result = await this.nodeCall<StorageProgramListItem[]>(
-                rpcUrl,
-                "searchStoragePrograms",
-                {
-                    query: nameQuery,
-                    options: {
-                        limit: options?.limit,
-                        offset: options?.offset,
-                        exactMatch: options?.exactMatch,
-                    },
-                    requesterAddress: options?.identity,
-                },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return []
-            }
-
-            return result.response
-        } catch (error) {
-            return []
+        if (options?.identity !== undefined) {
+            throw new Error("StorageProgram.searchByName supports only public searches without an identity")
         }
+        const url = this.publicStorageUrl(rpcUrl, "search")
+        url.searchParams.set("q", nameQuery)
+        if (options?.exactMatch !== undefined) url.searchParams.set("exact", String(options.exactMatch))
+        if (options?.limit !== undefined) url.searchParams.set("limit", String(options.limit))
+        if (options?.offset !== undefined) url.searchParams.set("offset", String(options.offset))
+        const { data } = await axios.get<StorageProgramsListResponse>(url.toString())
+        if (data?.success !== true || !Array.isArray(data.programs)) {
+            throw new Error("Demos storage search returned an invalid program list")
+        }
+        return data.programs
     }
 
     // ========================================================================
-    // Granular Read Methods (RPC calls via nodeCall)
+    // Granular public Storage Program reads
     // ========================================================================
 
     /**
@@ -953,7 +975,7 @@ export class StorageProgram {
      *
      * @param rpcUrl - The RPC endpoint URL
      * @param storageAddress - The storage program address
-     * @param identity - Optional requester identity for ACL-protected programs
+     * @param identity - Deprecated. Use a connected wallet for authenticated reads.
      * @returns Object with field names array and count
      *
      * @example
@@ -962,7 +984,7 @@ export class StorageProgram {
      *   'https://node.demos.sh',
      *   'stor-7a8b9c...'
      * )
-     * console.log(`Fields: ${result.fields.join(', ')}`)
+     * if (result) console.log(`Fields: ${result.fields.join(', ')}`)
      * // Fields: name, settings, users
      * ```
      */
@@ -971,21 +993,12 @@ export class StorageProgram {
         storageAddress: string,
         identity?: string,
     ): Promise<StorageProgramFieldsResponse | null> {
-        try {
-            const result = await this.nodeCall<StorageProgramFieldsResponse>(
-                rpcUrl,
-                "getStorageProgramFields",
-                { storageAddress, requesterAddress: identity },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return null
-            }
-
-            return result.response
-        } catch (error) {
-            return null
+        const result = await this.readPublicProgram<{ fields: unknown }>(rpcUrl, storageAddress, "/fields", identity)
+        if (!result) return null
+        if (!Array.isArray(result.fields) || !result.fields.every(field => typeof field === "string")) {
+            throw new Error("Invalid storage fields response")
         }
+        return { fields: result.fields, count: result.fields.length }
     }
 
     /**
@@ -994,7 +1007,7 @@ export class StorageProgram {
      * @param rpcUrl - The RPC endpoint URL
      * @param storageAddress - The storage program address
      * @param field - The field name to retrieve
-     * @param identity - Optional requester identity for ACL-protected programs
+     * @param identity - Deprecated. Use a connected wallet for authenticated reads.
      * @returns Object with field name, value, and type
      *
      * @example
@@ -1015,21 +1028,23 @@ export class StorageProgram {
         field: string,
         identity?: string,
     ): Promise<StorageProgramValueResponse<T> | null> {
-        try {
-            const result = await this.nodeCall<StorageProgramValueResponse<T>>(
-                rpcUrl,
-                "getStorageProgramValue",
-                { storageAddress, field, requesterAddress: identity },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return null
-            }
-
-            return result.response
-        } catch (error) {
-            return null
+        if (needsWholeProgram(field)) {
+            const program = await this.getByAddress(rpcUrl, storageAddress, identity)
+            if (!program) return null
+            const data = getFieldObject(program)
+            if (!data) throw new TypeError("Field operations require JSON object data")
+            if (!Object.prototype.hasOwnProperty.call(data, field)) return null
+            const value = data[field] as T
+            return { field, value, type: storageValueType(value) }
         }
+        const result = await this.readPublicProgram<StorageProgramValueResponse<T>>(
+            rpcUrl, storageAddress, "/field/" + encodeURIComponent(field), identity,
+        )
+        if (!result) return null
+        if (result.field !== field || result.type !== storageValueType(result.value)) {
+            throw new Error("Invalid storage field value response")
+        }
+        return { field, value: result.value, type: result.type }
     }
 
     /**
@@ -1039,7 +1054,7 @@ export class StorageProgram {
      * @param storageAddress - The storage program address
      * @param field - The array field name
      * @param index - The array index (0-based, supports negative indexing)
-     * @param identity - Optional requester identity for ACL-protected programs
+     * @param identity - Deprecated. Use a connected wallet for authenticated reads.
      * @returns Object with field name, index, value, and array length
      *
      * @example
@@ -1068,21 +1083,16 @@ export class StorageProgram {
         index: number,
         identity?: string,
     ): Promise<StorageProgramItemResponse<T> | null> {
-        try {
-            const result = await this.nodeCall<StorageProgramItemResponse<T>>(
-                rpcUrl,
-                "getStorageProgramItem",
-                { storageAddress, field, index, requesterAddress: identity },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return null
-            }
-
-            return result.response
-        } catch (error) {
-            return null
-        }
+        if (!Number.isSafeInteger(index)) throw new RangeError("Array index must be a safe integer")
+        // The item route omits arrayLength. Reading the array once keeps the
+        // returned value, negative-index calculation and length on one version.
+        const result = await this.getValue<T[]>(rpcUrl, storageAddress, field, identity)
+        if (!result) return null
+        if (!Array.isArray(result.value)) throw new TypeError("Storage field is not an array")
+        const arrayLength = result.value.length
+        const resolvedIndex = index < 0 ? arrayLength + index : index
+        if (resolvedIndex < 0 || resolvedIndex >= arrayLength) return null
+        return { field, index: resolvedIndex, value: result.value[resolvedIndex], arrayLength }
     }
 
     /**
@@ -1091,7 +1101,7 @@ export class StorageProgram {
      * @param rpcUrl - The RPC endpoint URL
      * @param storageAddress - The storage program address
      * @param field - The field name to check
-     * @param identity - Optional requester identity for ACL-protected programs
+     * @param identity - Deprecated. Use a connected wallet for authenticated reads.
      * @returns Object with field name and exists boolean
      *
      * @example
@@ -1112,21 +1122,20 @@ export class StorageProgram {
         field: string,
         identity?: string,
     ): Promise<StorageProgramHasFieldResponse | null> {
-        try {
-            const result = await this.nodeCall<StorageProgramHasFieldResponse>(
-                rpcUrl,
-                "hasStorageProgramField",
-                { storageAddress, field, requesterAddress: identity },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return null
-            }
-
-            return result.response
-        } catch (error) {
-            return null
+        if (needsWholeProgram(field)) {
+            const program = await this.getByAddress(rpcUrl, storageAddress, identity)
+            if (!program) return null
+            const data = getFieldObject(program)
+            return { field, exists: data !== null && Object.prototype.hasOwnProperty.call(data, field) }
         }
+        const result = await this.readPublicProgram<StorageProgramHasFieldResponse>(
+            rpcUrl, storageAddress, "/has/" + encodeURIComponent(field), identity,
+        )
+        if (!result) return null
+        if (result.field !== field || typeof result.exists !== "boolean") {
+            throw new Error("Invalid storage field existence response")
+        }
+        return { field, exists: result.exists }
     }
 
     /**
@@ -1135,7 +1144,7 @@ export class StorageProgram {
      * @param rpcUrl - The RPC endpoint URL
      * @param storageAddress - The storage program address
      * @param field - The field name
-     * @param identity - Optional requester identity for ACL-protected programs
+     * @param identity - Deprecated. Use a connected wallet for authenticated reads.
      * @returns Object with field name and type
      *
      * @example
@@ -1156,21 +1165,18 @@ export class StorageProgram {
         field: string,
         identity?: string,
     ): Promise<StorageProgramFieldTypeResponse | null> {
-        try {
-            const result = await this.nodeCall<StorageProgramFieldTypeResponse>(
-                rpcUrl,
-                "getStorageProgramFieldType",
-                { storageAddress, field, requesterAddress: identity },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return null
-            }
-
-            return result.response
-        } catch (error) {
-            return null
+        if (needsWholeProgram(field)) {
+            const result = await this.getValue(rpcUrl, storageAddress, field, identity)
+            return result && { field, type: result.type }
         }
+        const result = await this.readPublicProgram<StorageProgramFieldTypeResponse>(
+            rpcUrl, storageAddress, "/type/" + encodeURIComponent(field), identity,
+        )
+        if (!result) return null
+        if (result.field !== field || !isStorageFieldType(result.type)) {
+            throw new Error("Invalid storage field type response")
+        }
+        return { field, type: result.type }
     }
 
     /**
@@ -1178,7 +1184,7 @@ export class StorageProgram {
      *
      * @param rpcUrl - The RPC endpoint URL
      * @param storageAddress - The storage program address
-     * @param identity - Optional requester identity for ACL-protected programs
+     * @param identity - Deprecated. Use a connected wallet for authenticated reads.
      * @returns Full storage program data or null if not found
      *
      * @example
@@ -1197,21 +1203,7 @@ export class StorageProgram {
         storageAddress: string,
         identity?: string,
     ): Promise<StorageProgramData | null> {
-        try {
-            const result = await this.nodeCall<StorageProgramData>(
-                rpcUrl,
-                "getStorageProgramAll",
-                { storageAddress, requesterAddress: identity },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return null
-            }
-
-            return result.response
-        } catch (error) {
-            return null
-        }
+        return this.getByAddress(rpcUrl, storageAddress, identity)
     }
 
     // ========================================================================

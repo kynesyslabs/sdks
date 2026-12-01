@@ -51,30 +51,21 @@ export const STORAGE_PROGRAM_CONSTANTS = Object.freeze({
   MAX_JSON_NESTING_DEPTH: 64,
 });
 
-/** Send a public Storage Program node call and preserve its result envelope. */
-async function nodeCall<T>(
-  rpcUrl: string,
-  message: string,
-  data: Record<string, unknown>,
-): Promise<{ result: number; response: T; extra?: unknown }> {
-  const { response, text } = await fetchBounded(
-    rpcUrl,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        method: "nodeCall",
-        params: [{ message, data, muid: `storage-${Date.now()}` }],
-      }),
-    },
+/** Build a public storage endpoint while preserving the RPC prefix and query. */
+function storageUrl(rpcUrl: string, path: string): URL {
+  const url = new URL(rpcUrl);
+  url.pathname = url.pathname.replace(/\/$/, "") + "/storage-program/" + path;
+  return url;
+}
+
+async function readStorageEndpoint(url: URL) {
+  return fetchBounded(
+    url.toString(),
+    { method: "GET" },
     true,
     DEFAULT_RPC_TIMEOUT_MS,
     DEFAULT_RPC_MAX_RESPONSE_BYTES,
   );
-  if (!response.ok) {
-    throw new Error(`Demos storage RPC failed with HTTP ${response.status}`);
-  }
-  return JSON.parse(text) as { result: number; response: T; extra?: unknown };
 }
 
 // REVIEW: Keep this builder byte-compatible with the node and established SDK;
@@ -168,12 +159,23 @@ export class StorageProgram {
     storageAddress: string,
     identity?: string,
   ): Promise<StorageProgramResponse | null> {
-    const result = await nodeCall<StorageProgramResponse | null>(
-      rpcUrl,
-      "getStorageProgram",
-      { storageAddress, requesterAddress: identity },
+    if (identity !== undefined) {
+      throw new TypeError(
+        "Static storage lookup is public. For authenticated reads, connect a wallet and use demos.storagePrograms.read(address).",
+      );
+    }
+    const { response, text } = await readStorageEndpoint(
+      storageUrl(rpcUrl, encodeURIComponent(storageAddress)),
     );
-    return result.result === 200 ? result.response : null;
+    if (response.status === 404) return null;
+    if (!response.ok) {
+      throw new Error(`Demos storage read failed with HTTP ${response.status}`);
+    }
+    const program = JSON.parse(text);
+    if (program?.success !== true || program.storageAddress !== storageAddress) {
+      throw new Error("Demos storage read returned an invalid program");
+    }
+    return program;
   }
 
   /** Search public Storage Program metadata by name. */
@@ -187,22 +189,27 @@ export class StorageProgram {
       identity?: string;
     },
   ): Promise<StorageProgramListItem[]> {
-    const result = await nodeCall<StorageProgramListItem[]>(
-      rpcUrl,
-      "searchStoragePrograms",
-      {
-        query: nameQuery,
-        options: {
-          limit: options?.limit,
-          offset: options?.offset,
-          exactMatch: options?.exactMatch,
-        },
-        requesterAddress: options?.identity,
-      },
-    );
-    return result.result === 200 && Array.isArray(result.response)
-      ? result.response
-      : [];
+    if (options?.identity !== undefined) {
+      throw new TypeError(
+        "Identity-scoped storage search is unsupported. Omit identity to search public programs.",
+      );
+    }
+    const url = storageUrl(rpcUrl, "search");
+    url.searchParams.set("q", nameQuery);
+    if (options?.exactMatch !== undefined) {
+      url.searchParams.set("exact", String(options.exactMatch));
+    }
+    if (options?.limit !== undefined) url.searchParams.set("limit", String(options.limit));
+    if (options?.offset !== undefined) url.searchParams.set("offset", String(options.offset));
+    const { response, text } = await readStorageEndpoint(url);
+    if (!response.ok) {
+      throw new Error(`Demos storage search failed with HTTP ${response.status}`);
+    }
+    const result = JSON.parse(text);
+    if (result?.success !== true || !Array.isArray(result.programs)) {
+      throw new Error("Demos storage search returned an invalid program list");
+    }
+    return result.programs;
   }
 }
 

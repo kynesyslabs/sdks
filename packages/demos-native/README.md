@@ -50,6 +50,14 @@ string or hash). Set them for a `Demos` client with
 300 000 ms, because Node's `fetch` already fails a request after 300 s without
 response headers. The static `StorageProgram` reads always use the defaults.
 
+Static storage reads use the node's public HTTP endpoints and read anonymously.
+Both static methods reject a supplied identity before sending a request.
+Omit the legacy identity argument for public reads. To read a known program
+with wallet authentication, use `demos.storagePrograms.read(address)` on a
+wallet-connected client. The native package supports public searches only.
+Static address lookup returns `null` on HTTP 404, and a successful search
+with no matches returns an empty array. Other HTTP failures reject the request.
+
 Amounts passed to `transfer()` are OS `bigint` values (1 DEM = 10^9 OS).
 Transactions retain the current pre-/post-denomination-fork wire serializer and
 property ordering. Callers remain responsible for durable nonce/effect
