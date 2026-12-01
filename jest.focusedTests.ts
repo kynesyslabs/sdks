@@ -199,7 +199,11 @@ export function offlineSpecPaths(root = join(__dirname)): string[] {
 		.flatMap(dir => specFiles(join(root, dir)))
 		.map(path => relative(root, path).split('\\').join('/'))
 		.filter(path => !denied.has(path))
-		.sort();
+		.sort((left, right) => {
+			if (left < right) return -1;
+			if (left > right) return 1;
+			return 0;
+		});
 }
 
 export interface FocusedViolation extends FocusedMarker {
