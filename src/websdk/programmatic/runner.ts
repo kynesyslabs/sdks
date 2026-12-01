@@ -343,6 +343,11 @@ export async function runProgrammaticTx(
         ? await demos.broadcastAndWait(validityData, opts.waitOptions)
         : await demos.broadcast(validityData)
 
+    // `broadcast` returns transport failures and node refusals. Only a
+    // confirmed 200 is a send. `broadcastAndWait` already throws unless it
+    // observed a terminal on-chain state, so its resolution is the 200.
+    if (!opts.wait) assertBroadcastAccepted(broadcast, hash)
+
     return {
         broadcasted: true,
         transaction,
@@ -352,4 +357,18 @@ export async function runProgrammaticTx(
         feeOs,
         feeDem,
     }
+}
+
+function assertBroadcastAccepted(
+    broadcast: { result?: unknown; response?: unknown },
+    hash: string,
+): void {
+    if (broadcast?.result === 200) return
+    const body = broadcast?.response
+    if (body instanceof Error) throw body
+    const detail =
+        typeof body === "string" ? body : JSON.stringify(body ?? null)
+    throw new Error(
+        `[programmatic-tx] broadcast was not accepted (${String(broadcast?.result)}) for ${hash}: ${detail}`,
+    )
 }
