@@ -1424,6 +1424,15 @@ export class Demos {
                     .post<T>(url, request, {
                         headers,
                         signal: controller.signal,
+                        ...(broadcast && {
+                            maxRedirects: 0,
+                            fetchOptions: { redirect: "error" as const },
+                            // XHR follows 307/308 with another POST and cannot
+                            // disable redirects. Use fetch for browser submissions.
+                            ...(typeof XMLHttpRequest !== "undefined" && {
+                                adapter: "fetch",
+                            }),
+                        }),
                         ...(opts.rawBody
                             ? { transformRequest: [(data: unknown) => data] }
                             : {}),
@@ -1444,6 +1453,15 @@ export class Demos {
                         },
                     })
                     .finally(() => clearTimeout(timer))
+                if (broadcast) {
+                    const reply = response.data as Partial<RPCResponse>
+                    if (
+                        !Number.isInteger(reply?.result) ||
+                        !Object.prototype.hasOwnProperty.call(reply, "response")
+                    ) {
+                        throw new Error("Invalid broadcast acknowledgement")
+                    }
+                }
                 return { data: response.data }
             } catch (caught: any) {
                 const error = stopped
@@ -1520,7 +1538,8 @@ export class Demos {
                 "ENOTFOUND",
                 "EAI_AGAIN",
             ].includes(cause?.code)
-            if (!definitelyUnsent && !(status >= 400 && status < 500)) {
+            const refused = status >= 400 && status < 500 && status !== 408
+            if (!definitelyUnsent && !refused) {
                 const hash = request.params[0].data?.response?.data?.transaction?.hash
                 throw new BroadcastOutcomeUnknownError(hash, lastError)
             }

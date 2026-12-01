@@ -336,12 +336,14 @@ describe("the default deadline on public calls", () => {
         ).resolves.toBe(7)
     }, 8_000)
 
-    it.each(["reset", "502"])("reports the original hash after a lost broadcast reply (%s)", async fault => {
+    it.each(["reset", "502", "408", "malformed"])("reports the original hash after a lost broadcast reply (%s)", async fault => {
         const node = await startNode((req, _body, res) => {
             if (fault === "reset") {
                 req.socket.destroy()
+            } else if (fault === "malformed") {
+                res.end("not an RPC acknowledgement")
             } else {
-                res.writeHead(502).end()
+                res.writeHead(Number(fault)).end()
             }
         })
         const demos = new Demos()
@@ -354,6 +356,54 @@ describe("the default deadline on public calls", () => {
         expect(node.posts).toBe(1)
         expect(result.response).toBeInstanceOf(BroadcastOutcomeUnknownError)
         expect(result.response.txHash).toBe(hash)
+    })
+
+    it.each([
+        ["http", 307],
+        ["fetch", 308],
+    ] as const)("does not follow a %s broadcast redirect (%i)", async (adapter, status) => {
+        axios.defaults.adapter = adapter
+        const destination = await startNode(answer)
+        const node = await startNode((_req, _body, res) =>
+            res.writeHead(status, { Location: destination.url }).end(),
+        )
+        const demos = new Demos()
+        ;(demos as any).rpc_url = node.url
+        const result = await demos.rpcCall({
+            method: "execute",
+            params: [{
+                extra: "broadcastTx",
+                data: { response: { data: { transaction: { hash: "test-hash" } } } },
+            }],
+        })
+        expect(node.posts).toBe(1)
+        expect(destination.posts).toBe(0)
+        expect(result.response).toBeInstanceOf(BroadcastOutcomeUnknownError)
+        expect(result.response.txHash).toBe("test-hash")
+    })
+
+    it("uses fetch for browser broadcasts even when Axios defaults to XHR", async () => {
+        const node = await startNode(answer)
+        const demos = new Demos()
+        ;(demos as any).rpc_url = node.url
+        axios.defaults.adapter = "xhr"
+        const previous = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest")
+        Object.defineProperty(globalThis, "XMLHttpRequest", {
+            configurable: true, value: class {},
+        })
+        try {
+            const result = await demos.rpcCall({
+                method: "execute", params: [{ extra: "broadcastTx" }],
+            })
+            expect(result.result).toBe(200)
+            expect(node.posts).toBe(1)
+        } finally {
+            if (previous) {
+                Object.defineProperty(globalThis, "XMLHttpRequest", previous)
+            } else {
+                Reflect.deleteProperty(globalThis, "XMLHttpRequest")
+            }
+        }
     })
 
     it("does not repeat an explicit broadcast refusal in rpcCall", async () => {
