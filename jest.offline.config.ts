@@ -15,9 +15,7 @@ import baseConfig from './jest.config';
  * checks that every entry still exists.
  */
 export const NETWORKED_SPECS: string[] = [
-	// Live Demos node. These call process.exit(0) when FUNDED_MNEMONIC is
-	// unset, which ends a `jest --runInBand` run with exit code 0 and no
-	// summary (jest.offline.setup.ts makes that a failure instead).
+	// These transaction suites require a live Demos node and FUNDED_MNEMONIC.
 	'src/tests/native.spec.ts',
 	'src/tests/storagePrograms.spec.ts',
 	'src/tests/web2.spec.ts',
