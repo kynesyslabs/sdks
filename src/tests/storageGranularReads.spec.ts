@@ -70,11 +70,28 @@ test("distinguishes missing data from HTTP failures and rejects unsigned identit
     }
 })
 
-test("rejects malformed responses and unrepresentable field paths", async () => {
-    const get = jest.spyOn(axios, "get").mockResolvedValue({ data: envelope })
-    for (const key of ["", ".", ".."]) {
-        await expect(StorageProgram.getValue(rpc, address, key)).rejects.toThrow("field name")
-    }
-    expect(get).not.toHaveBeenCalled()
+test("rejects malformed responses", async () => {
+    jest.spyOn(axios, "get").mockResolvedValue({ data: envelope })
     for (const operation of operations.slice(0, 5)) await expect(operation()).rejects.toThrow("Invalid storage")
+})
+
+test.each(["", ".", ".."])("reads literal field %j from the requested public program", async (key) => {
+    const get = jest.spyOn(axios, "get").mockResolvedValue({
+        data: { ...envelope, encoding: "json", data: { [key]: [false, null] } },
+    })
+    expect(await StorageProgram.getValue(rpc, address, key)).toEqual({ field: key, value: [false, null], type: "array" })
+    expect(await StorageProgram.hasField(rpc, address, key)).toEqual({ field: key, exists: true })
+    expect(await StorageProgram.getFieldType(rpc, address, key)).toEqual({ field: key, type: "array" })
+    expect(await StorageProgram.getItem(rpc, address, key, -1)).toEqual({ field: key, index: 1, value: null, arrayLength: 2 })
+    expect(get.mock.calls).toEqual(Array(4).fill([base + "?network=test"]))
+
+    get.mockResolvedValue({ data: { ...envelope, encoding: "json", data: Object.create({ [key]: true }) } })
+    expect(await StorageProgram.getValue(rpc, address, key)).toBeNull()
+    expect(await StorageProgram.hasField(rpc, address, key)).toEqual({ field: key, exists: false })
+    get.mockResolvedValue({ data: { ...envelope, encoding: "binary", data: "AA==" } })
+    await expect(StorageProgram.getValue(rpc, address, key)).rejects.toThrow("JSON object")
+    expect(await StorageProgram.hasField(rpc, address, key)).toEqual({ field: key, exists: false })
+    get.mockRejectedValue({ isAxiosError: true, response: { status: 404 } })
+    expect(await StorageProgram.hasField(rpc, address, key)).toBeNull()
+    expect(await StorageProgram.getFieldType(rpc, address, key)).toBeNull()
 })

@@ -136,11 +136,22 @@ export interface StorageProgramFieldTypeResponse {
     type: StorageFieldType
 }
 
-function fieldSegment(field: string): string {
-    if (!field || field === "." || field === "..") {
-        throw new TypeError("This field name cannot be represented by the storage route")
-    }
-    return encodeURIComponent(field)
+function needsWholeProgram(field: string): boolean {
+    // The field routes cannot distinguish an empty or dot segment after URL normalization.
+    return field === "" || field === "." || field === ".."
+}
+
+function getFieldObject(program: StorageProgramData): Record<string, unknown> | null {
+    const { data } = program
+    return program.encoding === "json" && data && typeof data === "object" && !Array.isArray(data)
+        ? data
+        : null
+}
+
+function storageValueType(value: unknown): StorageFieldType {
+    const type = value === null ? "null" : Array.isArray(value) ? "array" : typeof value
+    if (!isStorageFieldType(type)) throw new Error("Invalid storage field value")
+    return type
 }
 
 function isStorageFieldType(value: unknown): value is StorageFieldType {
@@ -1017,13 +1028,20 @@ export class StorageProgram {
         field: string,
         identity?: string,
     ): Promise<StorageProgramValueResponse<T> | null> {
+        if (needsWholeProgram(field)) {
+            const program = await this.getByAddress(rpcUrl, storageAddress, identity)
+            if (!program) return null
+            const data = getFieldObject(program)
+            if (!data) throw new TypeError("Field operations require JSON object data")
+            if (!Object.prototype.hasOwnProperty.call(data, field)) return null
+            const value = data[field] as T
+            return { field, value, type: storageValueType(value) }
+        }
         const result = await this.readPublicProgram<StorageProgramValueResponse<T>>(
-            rpcUrl, storageAddress, "/field/" + fieldSegment(field), identity,
+            rpcUrl, storageAddress, "/field/" + encodeURIComponent(field), identity,
         )
         if (!result) return null
-        const value = result.value
-        const type = value === null ? "null" : Array.isArray(value) ? "array" : typeof value
-        if (result.field !== field || !isStorageFieldType(result.type) || result.type !== type) {
+        if (result.field !== field || result.type !== storageValueType(result.value)) {
             throw new Error("Invalid storage field value response")
         }
         return { field, value: result.value, type: result.type }
@@ -1104,8 +1122,14 @@ export class StorageProgram {
         field: string,
         identity?: string,
     ): Promise<StorageProgramHasFieldResponse | null> {
+        if (needsWholeProgram(field)) {
+            const program = await this.getByAddress(rpcUrl, storageAddress, identity)
+            if (!program) return null
+            const data = getFieldObject(program)
+            return { field, exists: data !== null && Object.prototype.hasOwnProperty.call(data, field) }
+        }
         const result = await this.readPublicProgram<StorageProgramHasFieldResponse>(
-            rpcUrl, storageAddress, "/has/" + fieldSegment(field), identity,
+            rpcUrl, storageAddress, "/has/" + encodeURIComponent(field), identity,
         )
         if (!result) return null
         if (result.field !== field || typeof result.exists !== "boolean") {
@@ -1141,8 +1165,12 @@ export class StorageProgram {
         field: string,
         identity?: string,
     ): Promise<StorageProgramFieldTypeResponse | null> {
+        if (needsWholeProgram(field)) {
+            const result = await this.getValue(rpcUrl, storageAddress, field, identity)
+            return result && { field, type: result.type }
+        }
         const result = await this.readPublicProgram<StorageProgramFieldTypeResponse>(
-            rpcUrl, storageAddress, "/type/" + fieldSegment(field), identity,
+            rpcUrl, storageAddress, "/type/" + encodeURIComponent(field), identity,
         )
         if (!result) return null
         if (result.field !== field || !isStorageFieldType(result.type)) {

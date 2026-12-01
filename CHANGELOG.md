@@ -18,8 +18,8 @@
   `hasField()` returns `exists: false` when a program lacks the field.
   `getItem()` reads the array field once to return its length and support
   negative indices, and returns `null` for an out-of-range integer index.
-  The node's field routes require a nonempty name other than `.` or `..`.
-  Use `getAll()` to inspect keys with those names. For authenticated reads,
+  Fields named `.`, `..` or the empty string use a whole-program read.
+  For authenticated reads,
   connect a wallet and use `demos.storagePrograms.read(address)`.
 - Signed reference block. `sign()` reads the chain height from the connected
   node and writes it to `content.reference_block` before hashing, so it is
