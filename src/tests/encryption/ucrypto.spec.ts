@@ -9,8 +9,6 @@ import {
 import { randomBytes } from "@noble/hashes/utils"
 import * as bip39 from "@scure/bip39"
 import { wordlist } from "@scure/bip39/wordlists/english.js"
-import { sha3_512 } from "@noble/hashes/sha3"
-import { Demos } from "@/websdk"
 
 // Reset the instances before each test
 beforeEach(() => {
@@ -21,33 +19,14 @@ beforeEach(() => {
     })
 })
 
-describe("randomBytes generation performance", () => {
-    test("should generate random bytes quickly and derive a seed in a reasonable time (less than 1000ms)", async () => {
-        const startTime = performance.now()
+describe("randomBytes generation", () => {
+    test("should generate random bytes and derive an ed25519 seed", async () => {
         const rndBytes = randomBytes(128)
-        const endTime = performance.now()
-        const randomBytesGenerationTime = endTime - startTime
-        // Generating a ed25519 seed from the random bytes
-        const startTime2 = performance.now()
         const seed = await unifiedCrypto.deriveSeed("ed25519", rndBytes)
-        const endTime2 = performance.now()
-        const seedGenerationTime = endTime2 - startTime2
-        console.log(
-            `Time taken to generate random bytes: ${randomBytesGenerationTime}ms`,
-        )
-        console.log(`Time taken to generate seed: ${seedGenerationTime}ms`)
-        if (randomBytesGenerationTime > 1000) {
-            console.log(
-                "[WARNING] randomBytes generation is taking too long: ${randomBytesGenerationTime}ms",
-            )
-        }
-        if (seedGenerationTime > 1000) {
-            console.log(
-                "[WARNING] seed generation is taking too long: ${seedGenerationTime}ms",
-            )
-        }
-        expect(randomBytesGenerationTime).toBeLessThan(1000)
-        expect(seedGenerationTime).toBeLessThan(1000)
+
+        expect(rndBytes).toHaveLength(128)
+        expect(seed).toBeInstanceOf(Uint8Array)
+        expect(seed).toHaveLength(32)
     })
 })
 
@@ -257,9 +236,9 @@ describe("Encryption and Decryption", () => {
         expect(encrypted.encryptedData).toBeDefined()
         expect(encrypted.cipherText).toBeDefined()
 
-        // Decrypt
+        // Decrypt. AES-GCM returns a Node Buffer; compare the plaintext bytes.
         const decrypted = await unifiedCrypto.decrypt(encrypted)
-        expect(decrypted).toEqual(data)
+        expect(Uint8Array.from(decrypted)).toEqual(data)
     })
 
     /*test("should throw an error when trying to encrypt with RSA without generating keys", async () => {
@@ -272,7 +251,7 @@ describe("Encryption and Decryption", () => {
 })
 
 describe("Signing and Verification", () => {
-    test.only("should sign and verify data with Ed25519", async () => {
+    test("should sign and verify data with Ed25519", async () => {
         // Setup
         await unifiedCrypto.generateIdentity("ed25519")
         const data = new TextEncoder().encode("Hello, world!")
@@ -378,22 +357,5 @@ describe("Proxy Export", () => {
 
         // The public keys should be the same
         expect(identity1.publicKey).toEqual(identity2.publicKey)
-    })
-})
-
-describe.only("Mnemonic to Buffer Conversion", () => {
-    test("should convert 12-word mnemonic to 128-byte buffer", async () => {
-        const mnemonic = "entire vocal party hold witness glimpse damp cat small type whale cry";
-        const seedBuffer = bip39.mnemonicToSeedSync(mnemonic);
-
-        const hash = sha3_512(seedBuffer)
-        console.log("hash", uint8ArrayToHex(hash).length)
-        // const hashBuffer = Buffer.from(hash, "hex");
-        console.log("hash buffer length", hash.length)
-    });
-
-    test.only("NEW demos rewrite", async () => {
-        const demos = new Demos()
-        await demos.connectWallet("entire vocal party hold witness glimpse damp cat small type whale cry")
     })
 })

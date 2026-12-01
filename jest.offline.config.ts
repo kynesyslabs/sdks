@@ -60,6 +60,7 @@ const escapeRegExp = (path: string) => path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&
 
 const jestConfig: JestConfigWithTsJest = {
 	...baseConfig,
+	// Also refuses process.exit(0) and focused tests (.only / fit / fdescribe / ftest).
 	setupFiles: ['<rootDir>/jest.offline.setup.ts'],
 	testPathIgnorePatterns: [
 		'/node_modules/',
