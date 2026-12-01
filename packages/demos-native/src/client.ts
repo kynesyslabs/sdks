@@ -59,6 +59,21 @@ function boundOption(
   return selected;
 }
 
+/**
+ * Largest delay Node's timers accept. Past this, or when the value is not
+ * finite, the delay is stored as a signed 32-bit integer and fires in ~1 ms.
+ */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+function timerDelayMs(value: number, label: string): number {
+  if (!Number.isFinite(value) || value < 1 || value > MAX_TIMER_DELAY_MS) {
+    throw new RangeError(
+      `${label} must be a finite number of milliseconds from 1 to ${MAX_TIMER_DELAY_MS}, got ${value}`,
+    );
+  }
+  return value;
+}
+
 type NativeBuffer = Buffer;
 // privateKey is the 64-byte seed || publicKey form.
 type KeyPair = { publicKey: NativeBuffer; privateKey: NativeBuffer };
@@ -783,6 +798,9 @@ export class Demos {
     sleepTime = 250,
     allowedErrorCodes: number[] = [],
   ): Promise<RpcResponse> {
+    // Validated outside the retry catch: an illegal delay is a caller error,
+    // and that catch turns transport failures into a result envelope.
+    const delay = timerDelayMs(sleepTime, "sleepTime");
     try {
       const response = await this.post(request, authenticated);
       if (
@@ -790,12 +808,12 @@ export class Demos {
         !allowedErrorCodes.includes(response.result) &&
         retries > 0
       ) {
-        await new Promise((resolve) => setTimeout(resolve, sleepTime));
+        await new Promise((resolve) => setTimeout(resolve, delay));
         return await this.rpcCall(
           request,
           authenticated,
           retries - 1,
-          sleepTime,
+          delay,
           allowedErrorCodes,
         );
       }
@@ -920,21 +938,44 @@ export class Demos {
     throw new Error("Demos RPC returned no valid address nonce");
   }
 
-  /** Poll until an account nonce reaches `target`, or throw on timeout. */
+  /**
+   * Poll until an account nonce reaches `target`, or throw on timeout.
+   * A failed nonce read is retried until the deadline. `timeoutMs` and
+   * `pollIntervalMs` must be finite delays from 1 ms through 2^31-1 ms.
+   */
   async waitForNonce(
     address: string,
     target: number,
     options?: { timeoutMs?: number; pollIntervalMs?: number },
   ): Promise<number> {
-    const deadline = Date.now() + (options?.timeoutMs ?? 60_000);
-    while (Date.now() < deadline) {
-      const observed = await this.getAddressNonce(address);
-      if (observed >= target) return observed;
-      await new Promise((resolve) =>
-        setTimeout(resolve, options?.pollIntervalMs ?? 500)
-      );
+    const timeoutMs = timerDelayMs(options?.timeoutMs ?? 60_000, "timeoutMs");
+    const pollIntervalMs = timerDelayMs(
+      options?.pollIntervalMs ?? 500,
+      "pollIntervalMs",
+    );
+    const deadline = Date.now() + timeoutMs;
+    let observed = -1;
+    let lastError: unknown = null;
+    for (;;) {
+      try {
+        observed = await this.getAddressNonce(address);
+        if (observed >= target) return observed;
+        lastError = null;
+      } catch (error) {
+        // A single failed poll is not a reason to stop. The node read lags
+        // and drops requests while a transaction is still landing.
+        lastError = error;
+      }
+      if (Date.now() >= deadline) {
+        const detail = lastError instanceof Error
+          ? `last error: ${lastError.message}`
+          : lastError != null
+            ? `last error: ${String(lastError)}`
+            : `last observed ${observed}`;
+        throw new Error(`Timed out waiting for nonce ${target} (${detail})`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
     }
-    throw new Error(`Timed out waiting for nonce ${target}`);
   }
 
   /**
