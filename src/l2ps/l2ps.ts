@@ -328,12 +328,13 @@ export default class L2PS {
      * matches `content.from` itself, as the node does.
      *
      * @param encryptedTx - Transaction object containing encrypted data
-     * @param options.chainId - The network's chain id. Needed to accept a
-     *   signature made after the node's `signatureDomain` fork, which covers
-     *   `demos-tx:v1:<chainId>:<hash>`. A signature over the legacy (bare-hash)
-     *   form is accepted even when `chainId` is given; which form a network
-     *   requires is enforced by the node. A non-negative safe integer; any
-     *   other value throws.
+     * @param options.chainId - The network's chain id. When it is passed, the
+     *   signature is checked only against
+     *   `txSignaturePreimage(hash, chainId, true)`
+     *   (`demos-tx:v1:<chainId>:<hash>`), the bytes signed after the node's
+     *   `signatureDomain` fork. The legacy bare-hash preimage is checked only
+     *   when `chainId` is omitted. A non-negative safe integer; any other
+     *   value throws.
      * @returns Promise resolving to the original decrypted Transaction
      * 
      * @throws {Error} If `options.chainId` is invalid, transaction is not
@@ -486,34 +487,29 @@ export default class L2PS {
      * Whether `tx.signature` is `tx.content.from`'s signature over the bytes
      * `Demos.sign` and `DemosTransactions.sign` sign (`txSignaturePreimage`),
      * checked with `UnifiedCrypto.verify` for `tx.signature.type`.
-     * With `chainId`, the domain-bound form is tried first, because once
-     * `signatureDomain` is active every new transaction uses it.
+     * With `chainId`, only `txSignaturePreimage(hash, chainId, true)` is
+     * accepted. With `chainId` omitted, only the legacy bare-hash preimage
+     * is accepted.
      */
     private static async signedBySender(tx: Transaction, chainId?: number): Promise<boolean> {
-        const legacy = txSignaturePreimage(tx.hash, 0, false);
-        const preimages = chainId === undefined
-            ? [legacy]
-            : [txSignaturePreimage(tx.hash, chainId, true), legacy];
+        const message = chainId === undefined
+            ? txSignaturePreimage(tx.hash, 0, false)
+            : txSignaturePreimage(tx.hash, chainId, true);
         try {
             const signature = hexToUint8Array(tx.signature.data);
             const publicKey = hexToUint8Array(tx.content.from);
-            for (const message of preimages) {
-                // `verify` reads no keys of its own, so the default instance serves.
-                const verified = await UnifiedCrypto.getInstance().verify({
-                    algorithm: tx.signature.type,
-                    signature,
-                    publicKey,
-                    message,
-                });
-                if (verified) {
-                    return true;
-                }
-            }
+            // `verify` reads no keys of its own, so the default instance serves.
+            return await UnifiedCrypto.getInstance().verify({
+                algorithm: tx.signature.type,
+                signature,
+                publicKey,
+                message,
+            });
         } catch {
             // Any error here counts as "not verified": malformed hex, a wrong-length key or signature, an unknown algorithm,
             // or a fault inside the verifier itself (for example a PQC module that fails to load).
+            return false;
         }
-        return false;
     }
 
     /**
