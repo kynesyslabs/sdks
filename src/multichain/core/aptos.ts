@@ -16,7 +16,7 @@ import { DefaultChain } from "./types/defaultChain"
 import { IPayParams, XmTransactionResponse } from "./types/interfaces"
 import { required } from "./utils"
 import { XMScript } from "@/types"
-import { hexToUint8Array, uint8ArrayToHex } from "@/encryption";
+import { hexToUint8Array, uint8ArrayToHex } from "@/encryption/unifiedCrypto";
 
 /* LICENSE
 
@@ -431,11 +431,17 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
         publicKey: string
     ): Promise<boolean> {
         try {
-            const pubKey = new Ed25519PublicKey(publicKey)
-            const sig = new Ed25519Signature(hexToUint8Array(signature))
+            const publicKeyBytes = hexToUint8Array(publicKey)
+            const signatureBytes = hexToUint8Array(signature)
+            if (publicKeyBytes.length !== 32 || signatureBytes.length !== 64) {
+                return false
+            }
+
+            const pubKey = new Ed25519PublicKey(publicKeyBytes)
+            const sig = new Ed25519Signature(signatureBytes)
 
             return pubKey.verifySignature({
-                message,
+                message: new TextEncoder().encode(message),
                 signature: sig,
             })
         } catch (error) {
