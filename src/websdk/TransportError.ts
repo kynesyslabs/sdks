@@ -20,3 +20,14 @@ export class TransportError extends Error {
         this.cause = opts.cause
     }
 }
+
+/** A submission whose acknowledgement was lost. Reconcile the original hash. */
+export class BroadcastOutcomeUnknownError extends TransportError {
+    constructor(public readonly txHash: string | undefined, cause: unknown) {
+        super(
+            `The node may have accepted the transaction${txHash ? " " + txHash : ""}. Check its status before submitting another transaction.`,
+            { cause, attempts: 1 },
+        )
+        this.name = "BroadcastOutcomeUnknownError"
+    }
+}
