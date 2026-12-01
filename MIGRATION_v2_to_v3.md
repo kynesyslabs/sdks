@@ -21,11 +21,10 @@ replace them. The companion spec is in
   amount carries `OS % OS_PER_DEM !== 0`, the SDK throws
   `SubDemPrecisionError` before signing. Either round to whole DEM or
   upgrade the target node.
-- **Fork detection is automatic.** The SDK caches status per RPC URL.
-  Fully activated answers remain valid; answers with pending forks are
-  refreshed after 30 seconds. If a lookup fails, a prior successful answer
-  for that URL is retained; only a URL with no successful answer uses the
-  pre-fork fallback.
+- **Fork detection is automatic.** On current main, signing requires a
+  valid fork-status response for the connected RPC URL. A failed refresh
+  can reuse the cached answer. With an empty cache, signing throws
+  `denomination.NetworkInfoUnavailableError`.
 - **Multi-chain (XM) amounts are unchanged.** Lamports (Solana), drops
   (XRP), octas (Aptos), wei (EVM) etc. stay in their chain-native
   units.
@@ -206,25 +205,21 @@ Do **not** call `denomination.demToOs` on these. They are not DEM.
 
 ## Fork detection — automatic
 
-The SDK queries the node's `getNetworkInfo` RPC and caches its answer by
-RPC URL. An answer where every reported fork is already active stays valid
-for that URL; an answer with a pending fork is refreshed after 30 seconds
-so a long-lived instance can observe activation. Switching RPC URLs drops
-the previous answer and performs a new lookup.
+A Demos instance caches the response to `getNetworkInfo` for its current
+RPC URL. Switching URLs clears the cached answer. An answer with every
+reported fork active stays valid. If a fork is pending, the next lookup
+after 30 seconds refreshes the answer.
 
-If `getNetworkInfo` fails or returns malformed data, the SDK uses the last
-successful answer from that same RPC URL, if one exists. It returns `null`
-and falls back to pre-fork wire format only when that URL has never
-returned a valid answer. A failure is memoized for 30 seconds before the
-SDK retries, so a temporary outage does not discard a known fork status.
-The warning below is the retained cold-cache warning text; its statement
-that the fallback “will be removed in v4” is historical v3 wording and is
-not an accurate timeline for published v4.0.23:
+If a refresh fails, the SDK keeps the last valid answer for the connected
+URL and waits 30 seconds before retrying on a subsequent lookup. When
+there is no cached answer, the behavior depends on the SDK version:
 
-> getNetworkInfo unavailable on target node — assuming pre-fork wire
-> format. Upgrade the node to a post-fork-aware version (>= the version
-> that ships with forkHandlers). This fallback path is deprecated and
-> will be removed in v4.
+- Published v4.0.23 assumed pre-fork wire format and logged a warning.
+- On main since commit `ef12830`, signing throws
+  `denomination.NetworkInfoUnavailableError`. Its `rpcUrl` identifies the
+  endpoint. Once a lookup succeeds, the SDK can sign using the reported
+  rules. A node that explicitly reports the denomination fork as pending
+  still uses pre-fork rules, including the sub-DEM precision check.
 
 ## Internal carriers — what changed
 
@@ -250,12 +245,8 @@ the corrected fee.
 
 ## Version context and compatibility
 
-The migration notes above describe the v3 transition from DEM-number
-amounts to OS-bigint amounts and preserve that historical context. They
-do not describe a completed v4 removal: the published `@kynesyslabs/demosdk`
-v4.0.23 declarations still type `pay` and `transfer` amounts as
-`number | bigint`. In that release, `number` remains the legacy DEM input
-path, while `bigint` is the OS input path. The v4.0.23 implementation also
-retains the pre-fork wire-format fallback when fork detection is
-unavailable. This guide does not claim a removal version or schedule for
-either compatibility path.
+The v3 migration introduced OS-bigint amounts. The published v4.0.23
+declarations for `pay` and `transfer` still accept `number | bigint`.
+A `number` represents DEM and a `bigint` represents OS. Callers upgrading
+from v4.0.23 to current main should also account for the change to signing
+when the connected node has never reported its fork status (described above).
