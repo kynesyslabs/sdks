@@ -1,4 +1,5 @@
 import { Transaction } from "@/types"
+import { resolveNonce } from "@/utils"
 import { DemoScript } from "@/types/demoswork"
 
 import { Demos, DemosTransactions } from "@/websdk"
@@ -77,14 +78,17 @@ export async function prepareDemosWorkPayload(
     demos: Demos,
 ): Promise<Transaction> {
     const script = work.toJSON()
-    let tx: Transaction = DemosTransactions.empty()
-    // tx.content.from = demos.keypair.publicKey
-    tx.content.to = tx.content.from
+    const tx = DemosTransactions.empty()
+    const address = await demos.getEd25519Address()
+    tx.content.to = address
+    tx.content.nonce = await resolveNonce(
+        undefined,
+        () => demos.getAddressNonce(address),
+        demos._nonceReserver(address),
+    )
     tx.content.type = "demoswork"
 
     tx.content.data = ["demoswork", script]
     tx.content.timestamp = Date.now()
-    tx = await demos.sign(tx)
-
-    return tx
+    return demos.sign(tx)
 }
