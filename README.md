@@ -135,7 +135,7 @@ const result = await demos.broadcast(validityData)
 On a network with L2PS settlement (interface v1), every L2PS transfer carries
 a Poseidon commitment to `(from, to, amount, fee, nonce, salt)` and the
 sender's ed25519 signature over
-`l2ps-settlement:v1:<chainId>:<l2psUid>:<commitment>`. Validators outside the
+`l2ps-settlement:v2:<chainId>:<l2psUid>:<commitment>`. Validators outside the
 subnet check the signature and a batch proof against the commitment; only
 subnet members see the receiver and the amount.
 
@@ -174,11 +174,11 @@ await demos.broadcast(validity)
 - `fee` defaults to the fee the SDK stamps on a native send for the connected
   node (`network_fee + rpc_fee + additional_fee`); the sender pays
   `amount + fee`. A given fee below that is refused, as settlement would.
-- `nonce` defaults to the sender's next L1 nonce (or the auto-nonce
-  reservation). Transfers of one signer in a batch need consecutive nonces,
-  and an L1 transaction that takes the nonce first voids the transfer.
+- For a settled transfer, `nonce` defaults to the sender's next nonce in
+  `l2psUid`. With auto-nonce enabled, the SDK reserves nonces separately for
+  each subnet. L1 transactions use an independent sequence.
 - `settle: false` builds the old transfer, without a commitment, for networks
-  that have not activated settlement.
+  that have not activated settlement. This mode uses the sender's L1 nonce.
 - The pure helpers `l2psSettlementCommitment`, `l2psSettlementMessage`,
   `l2psAccountLimbs` and `l2psSettlementSalt` mirror the node's encoding byte
   for byte.

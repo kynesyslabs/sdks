@@ -59,8 +59,18 @@ jobs:
         working-directory: packages/demos-native
         run: npm ci --ignore-scripts
       - name: Verify release contract
+        id: verify
         working-directory: packages/demos-native
+        env:
+          DEMOS_NATIVE_RELEASE_EVIDENCE: ${{ runner.temp }}/demos-native-evidence
         run: npm run verify:release
+      - name: Attach release audits and SBOMs
+        if: ${{ !cancelled() && steps.verify.outcome != 'skipped' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: demos-native-${{ inputs['expected-version'] }}-release-evidence
+          path: ${{ runner.temp }}/demos-native-evidence/*.json
+          if-no-files-found: ${{ steps.verify.outcome == 'success' && 'error' || 'warn' }}
       - name: Publish with provenance
         working-directory: packages/demos-native
         env:
