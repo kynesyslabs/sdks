@@ -126,12 +126,12 @@ export class NEAR extends DefaultChain {
         required(this.accountId, "AccountId is required")
 
         const txs = payments.map(payment => {
-            const parsed = parseNearAmount(payment.amount as string)
-            const amount = parseFloat(parsed)
+            const yocto = parseNearAmount(String(payment.amount))
+            if (yocto == null) throw new Error("NEAR transfer amount is required")
 
             const tx = new Transaction({
                 receiverId: payment.address,
-                actions: [actions.transfer(bigInt(amount) as any)],
+                actions: [actions.transfer(BigInt(yocto))],
                 signerId: this.accountId,
                 publicKey: this.wallet.getPublicKey(),
             })
