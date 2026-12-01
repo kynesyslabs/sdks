@@ -39,8 +39,9 @@ function stubNetwork(
                 },
             }
         }
+        if (message === "getLastBlockNumber") return 100
         if (message === "getAddressNonce") {
-            return { response: 0 }
+            return 0
         }
         if (message === "getNetworkParameters") {
             return null
@@ -233,6 +234,7 @@ describe("Post-fork wire shape", () => {
             "transaction_fee",
             "from_ed25519_address",
             "gcr_edits",
+            "reference_block",
         ])
     })
 })

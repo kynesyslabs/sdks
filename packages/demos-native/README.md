@@ -17,8 +17,15 @@ await demos.connectWallet(process.env.DEMOS_WALLET_MNEMONIC!);
 
 const signed = await demos.transfer(recipient, 1_000_000_000n);
 const validity = await demos.confirm(signed);
-await demos.broadcast(validity);
+const broadcast = await demos.broadcast(validity);
+if (broadcast.result !== 200) {
+  throw new Error(`Broadcast not acknowledged (RPC result ${broadcast.result})`);
+}
 ```
+
+A 200 result acknowledges submission, not inclusion in a block. If the reply
+is lost, the node may still have accepted the transfer. Reconcile its status
+rather than automatically submitting it again.
 
 The package intentionally supports only Demos Ed25519 authority. It does not
 ship cross-chain adapters, Rubic, TLSNotary, PQC signers or the full
@@ -32,6 +39,16 @@ The `Demos` class preserves the DACS-used `demosdk` surface:
 - Storage Program signing and authenticated readback;
 - public and reverse identity lookups through `Identities`;
 - DAHR create/start flow through `demos.web2.createDahr()`.
+
+Each RPC request of a `Demos` client (`connect()`, calls,
+`storagePrograms.read()`) and of the static `StorageProgram.getByAddress()`
+and `StorageProgram.searchByName()` reads must finish within 120 s, response
+body included, and a response body may be at most 64 MiB. Either bound fails
+the request with an error naming the URL's origin and path (not its query
+string or hash). Set them for a `Demos` client with
+`new Demos({ rpcTimeoutMs, rpcMaxResponseBytes })`; `rpcTimeoutMs` may be 1 to
+300 000 ms, because Node's `fetch` already fails a request after 300 s without
+response headers. The static `StorageProgram` reads always use the defaults.
 
 Amounts passed to `transfer()` are OS `bigint` values (1 DEM = 10^9 OS).
 Transactions retain the current pre-/post-denomination-fork wire serializer and

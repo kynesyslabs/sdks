@@ -37,8 +37,9 @@ function stubNetwork(
                 },
             }
         }
+        if (message === "getLastBlockNumber") return 100
         if (message === "getAddressNonce") {
-            return { response: 0 }
+            return 0
         }
         if (message === "getNetworkParameters") {
             return null

@@ -30,6 +30,8 @@ export {
 // Export all specific transaction types
 export {
     L2PSTransaction,
+    type L2PSTransferSettlement,
+    type L2PSInnerSendPayload,
     Web2Transaction,
     CrosschainTransaction,
     NativeTransaction,
@@ -61,6 +63,9 @@ export {
     ValidatorUnstakePayload,
     ValidatorExitTransaction,
     ValidatorExitPayload,
+    ValidatorChallengeTransaction,
+    ValidatorChallengePayload,
+    ValidatorNftProof,
     // Stackable-genesis governance (Phase 1 / upgradable_network)
     NetworkUpgradeTransaction,
     NetworkUpgradePayload,
