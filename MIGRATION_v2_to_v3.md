@@ -13,19 +13,18 @@ replace them. The companion spec is in
 
 ## TL;DR
 
-- **Pass `bigint` (OS) to public APIs.** `number` (DEM) is still
-  accepted as a deprecated convenience; it auto-converts to OS via
-  `OS_PER_DEM`.
+- **Pass `bigint` (OS) to public APIs.** The published SDK v4.0.23 also
+  accepts legacy `number` (DEM) inputs and converts them to OS.
 - **Read `bigint` (OS) from public APIs.** `getAddressInfo(...).balance`
   is `bigint` in OS. Use `denomination.osToDem(balance)` for display.
 - **Sub-DEM precision is rejected against pre-fork nodes.** If your
   amount carries `OS % OS_PER_DEM !== 0`, the SDK throws
   `SubDemPrecisionError` before signing. Either round to whole DEM or
   upgrade the target node.
-- **No code change is needed for fork detection.** The SDK auto-detects
-  fork status via `getNetworkInfo` and caches the result for the
-  instance's lifetime. The first failed detection emits one
-  `console.warn`; the SDK then assumes pre-fork.
+- **Fork detection is automatic.** On current main, signing requires a
+  valid fork-status response for the connected RPC URL. A failed refresh
+  can reuse the cached answer. With an empty cache, signing throws
+  `denomination.NetworkInfoUnavailableError`.
 - **Multi-chain (XM) amounts are unchanged.** Lamports (Solana), drops
   (XRP), octas (Aptos), wei (EVM) etc. stay in their chain-native
   units.
@@ -72,7 +71,7 @@ await demos.transfer("0x...", denomination.demToOs(100))  // 100 DEM
 await demos.transfer("0x...", denomination.demToOs("1.5")) // 1.5 DEM
 await demos.transfer("0x...", 1_500_000_000n)              // raw OS
 
-// v3 (still works, deprecated — auto-converts to OS)
+// Legacy DEM-number input remains supported and converts to OS.
 await demos.transfer("0x...", 100)            // 100 DEM (treated as DEM)
 ```
 
@@ -103,7 +102,7 @@ await wallet.transfer(to, 100, demos)
 import { denomination } from "@kynesyslabs/demosdk"
 await wallet.transfer(to, denomination.demToOs(100), demos)
 await wallet.transfer(to, 1_500_000_000n, demos)         // raw OS
-await wallet.transfer(to, 100, demos)                     // legacy DEM (deprecated)
+await wallet.transfer(to, 100, demos)                     // legacy DEM input remains supported
 ```
 
 ### `EscrowTransaction.sendToIdentity`
@@ -168,18 +167,18 @@ remains a JS number in DEM.
 
 ## Sub-DEM precision against pre-fork nodes
 
-The pre-fork wire shape is a JS `number` in DEM. JavaScript `number`
-cannot represent values smaller than 1 DEM, so the SDK throws
-`SubDemPrecisionError` when a caller sends an amount with sub-DEM
-precision against a pre-fork node:
+The pre-fork wire shape carries DEM as a JavaScript `number`; it cannot
+preserve arbitrary integer OS amounts and their sub-DEM remainder. The
+SDK throws `SubDemPrecisionError` rather than let a pre-fork node silently
+truncate that remainder:
 
 ```ts
-import { SubDemPrecisionError } from "@kynesyslabs/demosdk"
+import { denomination } from "@kynesyslabs/demosdk"
 
 try {
     await demos.transfer(to, 1_234_567_890n) // 1.234... DEM
 } catch (err) {
-    if (err instanceof SubDemPrecisionError) {
+    if (err instanceof denomination.SubDemPrecisionError) {
         // Either round to whole DEM, or upgrade the target node.
         // err.amountOs = 1_234_567_890n
         // err.subDemRemainderOs = 234_567_890n
@@ -206,19 +205,21 @@ Do **not** call `denomination.demToOs` on these. They are not DEM.
 
 ## Fork detection — automatic
 
-The SDK calls the node's `getNetworkInfo` RPC on the first `sign()`
-after `connect()`, then caches the result on the `Demos` instance for
-the instance's lifetime. To re-fetch (e.g. after the connected node
-upgraded), construct a fresh `Demos`.
+A Demos instance caches the response to `getNetworkInfo` for its current
+RPC URL. Switching URLs clears the cached answer. An answer with every
+reported fork active stays valid. If a fork is pending, the next lookup
+after 30 seconds refreshes the answer.
 
-If the node is too old to expose `getNetworkInfo` (or the RPC returns
-malformed data, or the network call fails), the SDK assumes pre-fork
-wire format and emits one `console.warn` per `Demos` instance:
+If a refresh fails, the SDK keeps the last valid answer for the connected
+URL and waits 30 seconds before retrying on a subsequent lookup. When
+there is no cached answer, the behavior depends on the SDK version:
 
-> getNetworkInfo unavailable on target node — assuming pre-fork wire
-> format. Upgrade the node to a post-fork-aware version (>= the version
-> that ships with forkHandlers). This fallback path is deprecated and
-> will be removed in v4.
+- Published v4.0.23 assumed pre-fork wire format and logged a warning.
+- On main since commit `ef12830`, signing throws
+  `denomination.NetworkInfoUnavailableError`. Its `rpcUrl` identifies the
+  endpoint. Once a lookup succeeds, the SDK can sign using the reported
+  rules. A node that explicitly reports the denomination fork as pending
+  still uses pre-fork rules, including the sub-DEM precision check.
 
 ## Internal carriers — what changed
 
@@ -242,10 +243,10 @@ If you have code that reaches into `tx.content.amount` / `transaction_fee.*`
 pre-existing 10^9× under-charging bug; the post-fork node will charge
 the corrected fee.
 
-## Removal timeline
+## Version context and compatibility
 
-- **v3.0.0-rc.1** (this release): both shapes accepted. `bigint` is
-  preferred; `number` paths warn in JSDoc.
-- **v3.0.0** (stable): unchanged surface from rc.1.
-- **v4.0.0**: `number` overloads removed. The "pre-fork node — assuming
-  legacy wire" fallback path is removed; SDK requires a post-fork node.
+The v3 migration introduced OS-bigint amounts. The published v4.0.23
+declarations for `pay` and `transfer` still accept `number | bigint`.
+A `number` represents DEM and a `bigint` represents OS. Callers upgrading
+from v4.0.23 to current main should also account for the change to signing
+when the connected node has never reported its fork status (described above).
