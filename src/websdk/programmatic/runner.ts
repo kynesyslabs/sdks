@@ -1,7 +1,6 @@
 import { demToOs, osToDem } from "@/denomination"
 import type { Transaction } from "@/types"
 import type { RPCResponseWithValidityData } from "@/types/communication/rpc"
-import type { TxFee } from "@/types/blockchain/TxFee"
 import type { Demos } from "../demosclass"
 import { FeeCapExceededError } from "./errors"
 import {
@@ -134,34 +133,31 @@ function quotedFeeOs(
  *  - `transaction.content.transaction_fee` — the fee carried on the confirmed
  *    transaction itself, which live nodes return with `gas_operation: null`.
  *
- * Returns `null` when the confirm response exposes no fee.
+ * A partial breakdown reports the sum of the supplied components but cannot
+ * establish that the total fee fits a finite cap.
  */
-function confirmedFeeOs(
+function confirmedFee(
     validityData: RPCResponseWithValidityData,
-): bigint | null {
+): { feeOs: bigint; complete: boolean } {
     const data = validityData?.response?.data
     const quoted = quotedFeeOs(data)
-    if (quoted !== null) return quoted
+    if (quoted !== null) return { feeOs: quoted, complete: true }
     const gasFees = data?.gas_operation?.fees
     const hasGasFee = gasFees?.network_fee != null ||
         gasFees?.rpc_fee != null || gasFees?.additional_fee != null
     const fees = hasGasFee ? gasFees : data?.transaction?.content?.transaction_fee
-    // A partial authoritative breakdown cannot establish the total charge.
-    if (
-        fees?.network_fee == null ||
-        fees.rpc_fee == null ||
-        fees.additional_fee == null
-    ) return null
-    return (
-        feeFieldToOs(fees.network_fee) +
-        feeFieldToOs(fees.rpc_fee) +
-        feeFieldToOs(fees.additional_fee)
-    )
+    return {
+        feeOs: feeFieldToOs(fees?.network_fee) +
+            feeFieldToOs(fees?.rpc_fee) +
+            feeFieldToOs(fees?.additional_fee),
+        complete: fees?.network_fee != null &&
+            fees.rpc_fee != null && fees.additional_fee != null,
+    }
 }
 
 /** Total fee in OS, or zero when the node did not expose a fee. */
 export function totalFeeOs(validityData: RPCResponseWithValidityData): bigint {
-    return confirmedFeeOs(validityData) ?? 0n
+    return confirmedFee(validityData).feeOs
 }
 
 /**
@@ -285,11 +281,10 @@ export async function runProgrammaticTx(
     const hash = transaction.hash
     const referenceBlock = validityData.response.data.reference_block
 
-    const confirmedFee = confirmedFeeOs(validityData)
-    const feeOs = confirmedFee ?? 0n
+    const { feeOs, complete } = confirmedFee(validityData)
     const feeDem = osToDem(feeOs)
     const capOs = resolveCapOs(opts.maxFee)
-    const withinFeeCap = capOs === null || (confirmedFee !== null && confirmedFee <= capOs)
+    const withinFeeCap = capOs === null || (complete && feeOs <= capOs)
 
     const info: TxConfirmInfo = {
         transaction,
@@ -321,7 +316,7 @@ export async function runProgrammaticTx(
         allowed = await mode(info)
     } else {
         // "auto": enforce the fee ceiling loudly.
-        if (!withinFeeCap && confirmedFee === null) {
+        if (!withinFeeCap && !complete) {
             throw new Error(
                 "[programmatic-tx] confirm response did not report a fee to check against maxFee",
             )

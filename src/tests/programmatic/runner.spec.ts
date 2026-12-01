@@ -261,6 +261,29 @@ describe("runProgrammaticTx — auto mode & fee cap", () => {
         expect(broadcast).not.toHaveBeenCalled()
     })
 
+    test("a transfer with a disabled cap reports the supplied partial fees", async () => {
+        const vd = withoutConfirmedFee()
+        Object.assign(vd.response.data, {
+            gas_operation: { fees: { network_fee: 2 } },
+        })
+        const { demos, broadcast } = makeMockDemos(vd)
+        const result = await runProgrammaticTx(demos, vd, { maxFee: null })
+        expect(broadcast).toHaveBeenCalledTimes(1)
+        expect(result.feeOs).toBe(2n * OS_PER_DEM)
+        expect(result.feeDem).toBe("2.0")
+    })
+
+    test("a partial breakdown still rejects a malformed supplied component", async () => {
+        const vd = withoutConfirmedFee()
+        Object.assign(vd.response.data, {
+            gas_operation: { fees: { rpc_fee: "invalid" } },
+        })
+        const { demos, broadcast } = makeMockDemos(vd)
+        await expect(runProgrammaticTx(demos, vd, { maxFee: null }))
+            .rejects.toThrow(/unparseable fee field/)
+        expect(broadcast).not.toHaveBeenCalled()
+    })
+
     test("an empty gas fee container allows the complete transaction fee fallback", async () => {
         const vd = withoutConfirmedFee()
         Object.assign(vd.response.data, {
