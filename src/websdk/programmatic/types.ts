@@ -38,12 +38,12 @@ export interface TxConfirmInfo {
     /**
      * Total fee for this transaction, in OS (smallest unit): the node's
      * quoted charge (`transaction.attrs.total_fee`) when it gives one,
-     * else the sum of the fee fields.
+     * else the sum of the fee fields (zero when no fee is reported).
      */
     feeOs: bigint
     /** Total fee for this transaction, human-readable DEM string. */
     feeDem: string
-    /** Whether `feeOs` is within the configured `maxFee` ceiling. */
+    /** False when the fee exceeds the ceiling or a finite cap cannot be checked. */
     withinFeeCap: boolean
     /** Node reference block the tx was confirmed against. */
     referenceBlock: number
