@@ -265,18 +265,33 @@ export class MessagingPeer {
     }
 
     /**
-     * Establishes WebSocket connection and sets up event handlers
+     * Establishes WebSocket connection and sets up event handlers.
+     * The new socket is installed before the previous one is closed, and every
+     * handler ignores events whose socket is no longer `this.ws`. A close from
+     * a replaced socket must not clear the live connection or reconnect.
      */
     private connectWebSocket(): void {
-        if (this.ws) {
-            this.ws.close()
-        }
-
-        this.ws = new WebSocket(this.config.serverUrl)
+        const previous = this.ws
+        const socket = new WebSocket(this.config.serverUrl)
+        this.ws = socket
         this.isReconnecting = true
         this.notifyConnectionState("reconnecting")
 
-        this.ws.onopen = () => {
+        if (previous && previous !== socket) {
+            // The replacement is already active. Drop the old handlers before
+            // close(), and reset only here — the old socket's onclose must not
+            // run this again after the new socket has connected.
+            this.isConnected = false
+            this.connectedPeers.clear()
+            previous.onopen = null
+            previous.onclose = null
+            previous.onerror = null
+            previous.onmessage = null
+            previous.close()
+        }
+
+        socket.onopen = () => {
+            if (this.ws !== socket) return
             console.log(
                 "[IM @ " + this.config.clientId + "] Connected to the server",
             )
@@ -287,7 +302,8 @@ export class MessagingPeer {
             this.notifyConnectionState("connected")
         }
 
-        this.ws.onclose = () => {
+        socket.onclose = () => {
+            if (this.ws !== socket) return
             console.log(
                 "[IM @ " +
                     this.config.clientId +
@@ -299,7 +315,8 @@ export class MessagingPeer {
             this.attemptReconnect()
         }
 
-        this.ws.onerror = error => {
+        socket.onerror = error => {
+            if (this.ws !== socket) return
             console.error(
                 "[IM @ " + this.config.clientId + "] Error on the websocket",
                 error,
@@ -313,8 +330,37 @@ export class MessagingPeer {
             })
         }
 
-        this.ws.onmessage = event => {
-            this.handleMessage(JSON.parse(event.data))
+        socket.onmessage = event => {
+            if (this.ws !== socket) return
+            let parsed: unknown
+            try {
+                const raw =
+                    typeof event.data === "string"
+                        ? event.data
+                        : new TextDecoder().decode(event.data as ArrayBuffer)
+                parsed = JSON.parse(raw)
+            } catch (error) {
+                this.handleError({
+                    type: "PARSE_ERROR",
+                    details:
+                        error instanceof Error
+                            ? error.message
+                            : "Invalid JSON frame",
+                })
+                return
+            }
+            if (
+                !parsed ||
+                typeof parsed !== "object" ||
+                typeof (parsed as { type?: unknown }).type !== "string"
+            ) {
+                this.handleError({
+                    type: "PARSE_ERROR",
+                    details: "Invalid message frame",
+                })
+                return
+            }
+            this.handleMessage(parsed as Message)
         }
     }
 
@@ -353,8 +399,20 @@ export class MessagingPeer {
         timeout: number = 10000,
     ): Promise<T> {
         return new Promise((resolve, reject) => {
-            // Set a timeout to reject the promise if no response is received
-            const timeoutId = setTimeout(() => {
+            let settled = false
+            let timeoutId: ReturnType<typeof setTimeout>
+            const finish = () => {
+                if (settled) return false
+                settled = true
+                clearTimeout(timeoutId)
+                this.removeMessageHandler(handler)
+                return true
+            }
+
+            // Drop the waiter only when it matches, fails, or times out.
+            // An interleaved frame for another request must leave it in place.
+            timeoutId = setTimeout(() => {
+                if (!finish()) return
                 reject(
                     new Error(
                         `Timeout waiting for response of type: ${messageType}`,
@@ -362,29 +420,36 @@ export class MessagingPeer {
                 )
             }, timeout)
 
-            const handler = (message: any, fromId: string) => {
-                // Convert to Message object if needed
+            const handler = (message: any, _fromId: string) => {
                 const msg =
                     message && typeof message === "object" && "type" in message
                         ? (message as Message)
                         : ({ type: "message", payload: message } as Message)
 
-                if (msg.type === messageType && (!filterFn || filterFn(msg))) {
-                    clearTimeout(timeoutId)
+                const matches =
+                    msg.type === messageType && (!filterFn || filterFn(msg))
+                if (!matches && msg.type !== "error") return
+                if (!finish()) return
+
+                if (matches) {
                     resolve(msg.payload as T)
-                } else if (msg.type === "error") {
-                    console.error(
-                        "[IM @ " +
-                            this.config.clientId +
-                            "] Received an error message: ",
-                        msg,
-                    )
-                    clearTimeout(timeoutId)
-                    reject(new Error(msg.payload.details))
+                    return
                 }
+
+                console.error(
+                    "[IM @ " +
+                        this.config.clientId +
+                        "] Received an error message: ",
+                    msg,
+                )
+                const details =
+                    msg.payload && typeof msg.payload === "object"
+                        ? msg.payload.details
+                        : undefined
+                reject(new Error(details || "Unknown error"))
             }
 
-            this.addTemporaryMessageHandler(handler)
+            this.messageHandlers.add(handler)
         })
     }
 
@@ -723,21 +788,45 @@ export class MessagingPeer {
                         this.config.clientId +
                         "] Received an encrypted message",
                 )
-                //console.log(message)
                 // Decrypt the message using ml-kem-aes before passing to handlers
-                const serializedEncryptedMessage = message.payload // REVIEW Safeguard this?
-                    .message as SerializedEncryptedObject // REVIEW Safeguard this?
+                const serializedEncryptedMessage = message.payload
+                    ?.message as SerializedEncryptedObject | undefined
+                if (
+                    !serializedEncryptedMessage ||
+                    typeof serializedEncryptedMessage !== "object" ||
+                    typeof serializedEncryptedMessage.serializedCipherText !==
+                        "string" ||
+                    typeof serializedEncryptedMessage.serializedEncryptedData !==
+                        "string"
+                ) {
+                    this.handleError({
+                        type: "DECRYPT_ERROR",
+                        details:
+                            "Encrypted message payload is missing or malformed",
+                    })
+                    break
+                }
 
-                const cipherText = deserializeUint8Array(
-                    serializedEncryptedMessage.serializedCipherText,
-                )
-                const encryptedData = deserializeUint8Array(
-                    serializedEncryptedMessage.serializedEncryptedData,
-                )
-                const encryptedMessage: encryptedObject = {
-                    algorithm: serializedEncryptedMessage.algorithm,
-                    cipherText,
-                    encryptedData,
+                let encryptedMessage: encryptedObject
+                try {
+                    encryptedMessage = {
+                        algorithm: serializedEncryptedMessage.algorithm,
+                        cipherText: deserializeUint8Array(
+                            serializedEncryptedMessage.serializedCipherText,
+                        ),
+                        encryptedData: deserializeUint8Array(
+                            serializedEncryptedMessage.serializedEncryptedData,
+                        ),
+                    }
+                } catch (error) {
+                    this.handleError({
+                        type: "DECRYPT_ERROR",
+                        details:
+                            error instanceof Error
+                                ? error.message
+                                : "Failed to decode encrypted message",
+                    })
+                    break
                 }
 
                 // NOTE When we receive a message, we need to decrypt it before passing it to the message handlers
@@ -746,7 +835,7 @@ export class MessagingPeer {
                     "[IM @ " + this.config.clientId + "] Decrypting message:",
                 )
 
-                const decryptedMessage = unifiedCrypto
+                unifiedCrypto
                     .decrypt(encryptedMessage)
                     .then(decryptedMessage => {
                         console.log(
@@ -759,6 +848,15 @@ export class MessagingPeer {
                         // Below are the user-defined message handlers (through peer.onMessage)
                         this.messageHandlers.forEach(handler => {
                             handler(decryptedMessage, message.payload.fromId)
+                        })
+                    })
+                    .catch(error => {
+                        this.handleError({
+                            type: "DECRYPT_ERROR",
+                            details:
+                                error instanceof Error
+                                    ? error.message
+                                    : "Failed to decrypt message",
                         })
                     })
 
@@ -846,32 +944,6 @@ export class MessagingPeer {
         this.connectionStateHandlers.forEach(handler => {
             handler(state)
         })
-    }
-
-    /**
-     * Adds a temporary message handler that will be removed after handling one message
-     * @param handler - The temporary handler to add
-     */
-    private addTemporaryMessageHandler(
-        handler: (message: any, fromId: string) => void,
-    ): void {
-        const tempHandler = (message: any, fromId: string) => {
-            // If the message is a Message object, pass it directly
-            if (message && typeof message === "object" && "type" in message) {
-                handler(message as Message, fromId)
-            } else {
-                // Otherwise, create a Message object from the data
-                handler(
-                    {
-                        type: "message",
-                        payload: message,
-                    } as Message,
-                    fromId,
-                )
-            }
-            this.removeMessageHandler(tempHandler)
-        }
-        this.messageHandlers.add(tempHandler)
     }
 
     /**

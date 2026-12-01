@@ -26,6 +26,7 @@ describe("KeyServerClient", () => {
     let client: KeyServerClient;
 
     beforeEach(() => {
+        (global as any).fetch = mockFetch;
         client = new KeyServerClient(testConfig);
         mockFetch.mockReset();
     });
@@ -38,6 +39,8 @@ describe("KeyServerClient", () => {
             });
             // Verify via a call that the endpoint is normalized
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => ({ success: true, providers: ["github"] }),
             });
 
@@ -53,6 +56,8 @@ describe("KeyServerClient", () => {
     describe("getProviders", () => {
         test("returns list of available providers", async () => {
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => ({
                     success: true,
                     providers: ["github", "discord"],
@@ -73,6 +78,8 @@ describe("KeyServerClient", () => {
 
         test("throws OAuthError when providers not available", async () => {
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => ({
                     success: false,
                     error: { code: "OAUTH_NOT_AVAILABLE", message: "OAuth not configured" },
@@ -99,6 +106,8 @@ describe("KeyServerClient", () => {
             };
 
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => mockResponse,
             });
 
@@ -123,6 +132,8 @@ describe("KeyServerClient", () => {
 
         test("passes custom scopes when provided", async () => {
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => ({
                     success: true,
                     authUrl: "https://github.com/...",
@@ -143,6 +154,8 @@ describe("KeyServerClient", () => {
 
         test("throws OAuthError on invalid service", async () => {
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => ({
                     success: false,
                     error: { code: "OAUTH_INVALID_SERVICE", message: "Invalid service" },
@@ -161,6 +174,8 @@ describe("KeyServerClient", () => {
             };
 
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => mockResponse,
             });
 
@@ -214,6 +229,8 @@ describe("KeyServerClient", () => {
             };
 
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => mockResponse,
             });
 
@@ -232,6 +249,8 @@ describe("KeyServerClient", () => {
             };
 
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => mockResponse,
             });
 
@@ -266,6 +285,8 @@ describe("KeyServerClient", () => {
 
             // First call: initiateOAuth
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => ({
                     success: true,
                     authUrl: "https://github.com/...",
@@ -276,6 +297,8 @@ describe("KeyServerClient", () => {
 
             // Second call: pollOAuth (completed)
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => ({
                     success: true,
                     status: "completed",
@@ -326,6 +349,8 @@ describe("KeyServerClient", () => {
 
             // First call: initiateOAuth
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => ({
                     success: true,
                     authUrl: "https://discord.com/...",
@@ -336,16 +361,22 @@ describe("KeyServerClient", () => {
 
             // Second call: pending
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => ({ success: true, status: "pending" }),
             });
 
             // Third call: pending
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => ({ success: true, status: "pending" }),
             });
 
             // Fourth call: completed
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => ({
                     success: true,
                     status: "completed",
@@ -370,6 +401,8 @@ describe("KeyServerClient", () => {
         test("throws on OAuth flow failure", async () => {
             // First call: initiateOAuth
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => ({
                     success: true,
                     authUrl: "https://github.com/...",
@@ -380,6 +413,8 @@ describe("KeyServerClient", () => {
 
             // Second call: failed
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => ({
                     success: true,
                     status: "failed",
@@ -395,6 +430,8 @@ describe("KeyServerClient", () => {
         test("throws on OAuth flow expired", async () => {
             // First call: initiateOAuth
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => ({
                     success: true,
                     authUrl: "https://github.com/...",
@@ -405,6 +442,8 @@ describe("KeyServerClient", () => {
 
             // Second call: expired
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => ({
                     success: true,
                     status: "expired",
@@ -421,6 +460,8 @@ describe("KeyServerClient", () => {
         test("throws on timeout", async () => {
             // First call: initiateOAuth
             mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
                 json: async () => ({
                     success: true,
                     authUrl: "https://github.com/...",
@@ -431,6 +472,8 @@ describe("KeyServerClient", () => {
 
             // Always return pending
             mockFetch.mockResolvedValue({
+                ok: true,
+                status: 200,
                 json: async () => ({ success: true, status: "pending" }),
             });
 

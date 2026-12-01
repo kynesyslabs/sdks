@@ -69,8 +69,8 @@ type ServerPayload =
     | ErrorResponse["payload"]
 
 interface IncomingFrame {
-    type: ServerMessageType
-    payload: ServerPayload
+    type: string
+    payload: unknown
     timestamp: number
     requestId?: string
 }
@@ -356,14 +356,29 @@ export class L2PSMessagingPeer {
     // ─── Private: WebSocket ──────────────────────────────────────
 
     private connectWebSocket(): void {
-        if (this.ws) {
-            this.ws.close()
-        }
-
-        this.ws = new WebSocket(this.config.serverUrl)
+        const previous = this.ws
+        const socket = new WebSocket(this.config.serverUrl)
+        this.ws = socket
         this.notifyConnectionState("reconnecting")
 
-        this.ws.onopen = async () => {
+        // Install the replacement before closing so a synchronous close from
+        // the old socket cannot clear this connection or schedule another one.
+        if (previous && previous !== socket) {
+            // The replacement is already active. Reset here, then detach the
+            // old handlers so its close cannot clear the live socket or
+            // schedule a second reconnect.
+            this._isConnected = false
+            this._isRegistered = false
+            this.onlinePeers.clear()
+            previous.onopen = null
+            previous.onclose = null
+            previous.onerror = null
+            previous.onmessage = null
+            previous.close()
+        }
+
+        socket.onopen = async () => {
+            if (this.ws !== socket) return
             this._isConnected = true
             this.reconnectAttempts = 0
 
@@ -371,10 +386,12 @@ export class L2PSMessagingPeer {
             if (this.isReconnecting) {
                 try {
                     await this.register()
+                    if (this.ws !== socket) return
                     this.notifyConnectionState("connected")
                     this.flushQueue()
                     this.isReconnecting = false
                 } catch (err) {
+                    if (this.ws !== socket) return
                     // Re-registration failed — notify error handlers and retry
                     this.errorHandlers.forEach(h =>
                         h({ code: "INTERNAL_ERROR" as ErrorCode, message: "Re-registration failed after reconnect", details: err instanceof Error ? err.message : "unknown" }),
@@ -382,9 +399,7 @@ export class L2PSMessagingPeer {
                     this._isConnected = false
                     this._isRegistered = false
                     this.notifyConnectionState("disconnected")
-                    if (this.ws) {
-                        this.ws.close()
-                    }
+                    socket.close()
                     if (this.shouldReconnect) {
                         this.attemptReconnect()
                     }
@@ -396,7 +411,8 @@ export class L2PSMessagingPeer {
             }
         }
 
-        this.ws.onclose = () => {
+        socket.onclose = () => {
+            if (this.ws !== socket) return
             this._isConnected = false
             this._isRegistered = false
             this.onlinePeers.clear()
@@ -406,17 +422,23 @@ export class L2PSMessagingPeer {
             }
         }
 
-        this.ws.onerror = (event) => {
+        socket.onerror = (event) => {
+            if (this.ws !== socket) return
             this.errorHandlers.forEach(h =>
                 h({ code: "INTERNAL_ERROR" as ErrorCode, message: "WebSocket error", details: event instanceof Error ? event.message : "unknown" }),
             )
         }
 
-        this.ws.onmessage = (event) => {
+        socket.onmessage = (event) => {
+            if (this.ws !== socket) return
             try {
-                const frame: IncomingFrame = JSON.parse(
-                    typeof event.data === "string" ? event.data : new TextDecoder().decode(event.data),
-                )
+                const raw =
+                    typeof event.data === "string"
+                        ? event.data
+                        : new TextDecoder().decode(event.data)
+                const parsed: unknown = JSON.parse(raw)
+                const frame = this.readFrame(parsed)
+                if (!frame) return
                 this.handleFrame(frame)
             } catch {
                 // Ignore unparseable frames
@@ -473,12 +495,103 @@ export class L2PSMessagingPeer {
 
     // ─── Private: Frame Handling ─────────────────────────────────
 
+    private readFrame(value: unknown): IncomingFrame | null {
+        if (!value || typeof value !== "object" || Array.isArray(value)) return null
+        const record = value as Record<string, unknown>
+        if (typeof record.type !== "string") return null
+        if (record.requestId !== undefined && typeof record.requestId !== "string") return null
+        return {
+            type: record.type,
+            payload: record.payload,
+            timestamp: typeof record.timestamp === "number" ? record.timestamp : 0,
+            requestId: typeof record.requestId === "string" ? record.requestId : undefined,
+        }
+    }
+
+    private isStringArray(value: unknown): value is string[] {
+        return Array.isArray(value) && value.every(item => typeof item === "string")
+    }
+
+    private isEncryptedMessage(value: unknown): boolean {
+        if (!value || typeof value !== "object" || Array.isArray(value)) return false
+        const encrypted = value as Record<string, unknown>
+        if (typeof encrypted.ciphertext !== "string" || typeof encrypted.nonce !== "string") {
+            return false
+        }
+        return encrypted.ephemeralKey === undefined || typeof encrypted.ephemeralKey === "string"
+    }
+
+    /** Known server frames must match their payload shape. Unknown types are ignored later. */
+    private isValidIncomingFrame(frame: IncomingFrame): boolean {
+        const payload = frame.payload
+        if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false
+        const body = payload as Record<string, unknown>
+        switch (frame.type) {
+            case "registered":
+                return (
+                    typeof body.success === "boolean" &&
+                    typeof body.publicKey === "string" &&
+                    typeof body.l2psUid === "string" &&
+                    this.isStringArray(body.onlinePeers)
+                )
+            case "message":
+                return (
+                    typeof body.from === "string" &&
+                    typeof body.messageHash === "string" &&
+                    this.isEncryptedMessage(body.encrypted) &&
+                    (body.offline === undefined || typeof body.offline === "boolean")
+                )
+            case "message_sent":
+                return (
+                    typeof body.messageHash === "string" &&
+                    (body.l2psStatus === "submitted" || body.l2psStatus === "failed")
+                )
+            case "message_queued":
+                return typeof body.messageHash === "string" && body.status === "queued"
+            case "history_response":
+                return Array.isArray(body.messages) && typeof body.hasMore === "boolean"
+            case "discover_response":
+                return this.isStringArray(body.peers)
+            case "public_key_response":
+                return (
+                    typeof body.targetId === "string" &&
+                    (body.publicKey === null || typeof body.publicKey === "string")
+                )
+            case "peer_joined":
+            case "peer_left":
+                return typeof body.publicKey === "string" && body.publicKey.length > 0
+            case "error":
+                return typeof body.code === "string" && typeof body.message === "string"
+            default:
+                return true
+        }
+    }
+
+    private rejectInvalidFrame(frame: IncomingFrame): void {
+        const reason = `Invalid ${frame.type} frame`
+        if (frame.requestId && this.pendingResponses.has(frame.requestId)) {
+            const pending = this.pendingResponses.get(frame.requestId)!
+            clearTimeout(pending.timer)
+            this.pendingResponses.delete(frame.requestId)
+            pending.reject(new Error(reason))
+            return
+        }
+        this.errorHandlers.forEach(h =>
+            h({ code: "INVALID_MESSAGE", message: reason }),
+        )
+    }
+
     private handleFrame(frame: IncomingFrame): void {
+        if (!this.isValidIncomingFrame(frame)) {
+            this.rejectInvalidFrame(frame)
+            return
+        }
+
         // First, check if any pending response matches by requestId
         if (frame.requestId && this.pendingResponses.has(frame.requestId)) {
             const pending = this.pendingResponses.get(frame.requestId)!
             const meta = pending._meta
-            if (meta && meta.types.includes(frame.type)) {
+            if (meta && meta.types.includes(frame.type as ServerMessageType)) {
                 clearTimeout(pending.timer)
                 this.pendingResponses.delete(frame.requestId)
                 pending.resolve(frame.payload)
