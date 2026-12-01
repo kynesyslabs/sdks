@@ -782,30 +782,8 @@ export class StorageProgram {
     }
 
     // ========================================================================
-    // Query Methods (RPC calls via nodeCall - no authentication required)
+    // Public storage queries
     // ========================================================================
-
-    /**
-     * Internal helper to make nodeCall RPC calls
-     * nodeCall is used for public endpoints that don't require authentication
-     */
-    private static async nodeCall<T>(
-        rpcUrl: string,
-        message: string,
-        data: Record<string, unknown>,
-    ): Promise<{ result: number; response: T; extra?: unknown }> {
-        const response = await axios.post<{ result: number; response: T; extra?: unknown }>(
-            rpcUrl,
-            {
-                method: "nodeCall",
-                params: [{ message, data, muid: `storage-${Date.now()}` }],
-            },
-            {
-                headers: { "Content-Type": "application/json" },
-            },
-        )
-        return response.data
-    }
 
     private static publicStorageUrl(rpcUrl: string, path: string): URL {
         const url = new URL(rpcUrl)

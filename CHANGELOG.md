@@ -11,6 +11,8 @@
   denials, transport failures and malformed node responses. Both static
   methods reject an explicit identity. For authenticated reads, connect a
   wallet and call `demos.storagePrograms.read(address)`.
+  `StorageProgram.getByOwner()` returns public metadata for the requested
+  owner and propagates failed requests. It also rejects an explicit identity.
 - The full SDK's granular public Storage Program reads now reject failed HTTP
   requests and invalid responses. A missing program or field returns `null`.
   `hasField()` returns `exists: false` when a program lacks the field.
