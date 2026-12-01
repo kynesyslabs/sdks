@@ -107,10 +107,10 @@ describe.each(["http", "fetch"])(
             expect(err.cause.code).toBe("ECONNABORTED")
             expect(err.message).toMatch(/ECONNABORTED/)
             expect(Date.now() - started).toBeLessThan(3_000)
-            // A timed-out attempt may already have reached the node, so it is
-            // not sent again.
+            // The deadline may expire before the server receives the POST.
+            // Either way, a timed-out request must never be retried.
             expect(err.attempts).toBe(1)
-            expect(node.posts).toBe(1)
+            expect(node.posts).toBeLessThanOrEqual(1)
         }, 8_000)
 
         it("rejects a reply that keeps trickling in past the deadline", async () => {
