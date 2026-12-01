@@ -1,7 +1,7 @@
 import http from "http"
 import type { AddressInfo } from "net"
 import axios, { AxiosAdapter, CanceledError } from "axios"
-import { Demos, TransportError } from "@/websdk"
+import { BroadcastOutcomeUnknownError, Demos, TransportError } from "@/websdk"
 import { DemosTransactions } from "@/websdk/DemosTransactions"
 
 /**
@@ -335,6 +335,40 @@ describe("the default deadline on public calls", () => {
             demos.getAddressNonce("0x" + "ab".repeat(32)),
         ).resolves.toBe(7)
     }, 8_000)
+
+    it.each(["reset", "502"])("reports the original hash after a lost broadcast reply (%s)", async fault => {
+        const node = await startNode((req, _body, res) => {
+            if (fault === "reset") {
+                req.socket.destroy()
+            } else {
+                res.writeHead(502).end()
+            }
+        })
+        const demos = new Demos()
+        ;(demos as any).rpc_url = node.url
+        await demos.connectWallet(demos.newMnemonic())
+        const hash = "b".repeat(64)
+        const result = await DemosTransactions.broadcast({
+            response: { data: { valid: true, transaction: { hash } } },
+        } as any, demos)
+        expect(node.posts).toBe(1)
+        expect(result.response).toBeInstanceOf(BroadcastOutcomeUnknownError)
+        expect(result.response.txHash).toBe(hash)
+    })
+
+    it("does not repeat an explicit broadcast refusal in rpcCall", async () => {
+        const node = await startNode((_req, _body, res) =>
+            res.end(JSON.stringify({ result: 400, response: "Refused" })),
+        )
+        const demos = new Demos()
+        ;(demos as any).rpc_url = node.url
+        const result = await demos.rpcCall({
+            method: "execute",
+            params: [{ extra: "broadcastTx" }],
+        }, false, 2, 1)
+        expect(node.posts).toBe(1)
+        expect(result.result).toBe(400)
+    })
 
     it("does not resend a broadcast that timed out, and broadcastAndWait polls for its outcome", async () => {
         let executes = 0

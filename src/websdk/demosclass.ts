@@ -12,7 +12,7 @@ import {
     txSignaturePreimage,
 } from "./utils/txSignaturePreimage"
 import { personalMessagePreimage } from "./utils/personalMessage"
-import { TransportError } from "./TransportError"
+import { BroadcastOutcomeUnknownError, TransportError } from "./TransportError"
 
 // NOTE Including custom libraries from Demos
 import { DemosTransactions } from "./DemosTransactions"
@@ -130,6 +130,13 @@ function checkRecoveryPhrase(phrase: string): boolean {
         )
     }
     return false
+}
+
+function isTransactionBroadcast(request: RPCRequest): boolean {
+    return (
+        request.method === "execute" &&
+        request.params?.[0]?.extra === "broadcastTx"
+    )
 }
 
 type WalletConnectionOptions = {
@@ -1366,7 +1373,8 @@ export class Demos {
             rawBody?: boolean
         } = {},
     ): Promise<{ data: T }> {
-        const maxRetries = opts.retries ?? 4
+        const broadcast = isTransactionBroadcast(request)
+        const maxRetries = broadcast ? 0 : opts.retries ?? 4
         const baseSleepMs = opts.baseSleepMs ?? 250
         // An override that is not a usable limit (0, negative, NaN, or past
         // the largest timer delay, which Node clamps to 1 ms) would fail every
@@ -1504,6 +1512,19 @@ export class Demos {
             (lastError as any)?.response?.status ??
             (lastError as any)?.message ??
             "unknown"
+        if (broadcast) {
+            const cause = lastError as AxiosError
+            const status = cause?.response?.status
+            const definitelyUnsent = [
+                "ECONNREFUSED",
+                "ENOTFOUND",
+                "EAI_AGAIN",
+            ].includes(cause?.code)
+            if (!definitelyUnsent && !(status >= 400 && status < 500)) {
+                const hash = request.params[0].data?.response?.data?.transaction?.hash
+                throw new BroadcastOutcomeUnknownError(hash, lastError)
+            }
+        }
         throw new TransportError(
             `Demos RPC POST to ${url} failed after ${attempts} attempt(s): ${reason}`,
             { cause: lastError, attempts },
@@ -1570,7 +1591,7 @@ export class Demos {
                 return response.data
             }
 
-            if (retries > 0) {
+            if (retries > 0 && !isTransactionBroadcast(request)) {
                 await sleep(sleepTime)
                 return await this.rpcCall(
                     request,
