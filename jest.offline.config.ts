@@ -48,12 +48,6 @@ export const NETWORKED_SPECS: string[] = [
 	'src/tests/multichain/ten.spec.ts',
 	'src/tests/multichain/ton.spec.ts',
 	'src/tests/multichain/xrpl.spec.ts',
-
-	// Offline, but failing at the base this workflow was added on. Not a
-	// network problem: the guard flags the three sha256 digests in
-	// src/encryption/zK/identity/artifacts.ts as key-shaped literals. Remove
-	// this entry once the guard or the file is fixed.
-	'src/tests/packagedSecrets.spec.ts',
 ];
 
 const escapeRegExp = (path: string) => path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

@@ -81,7 +81,8 @@ The solana sdk provides a utility function to get the [rpc url](https://solana.c
 
 ```ts
 import { clusterApiUrl } from "@solana/web3.js"
-import { SOLANA } from "@kynesyslabs/demosdk/xm-<localsdk|websdk>"
+import { SOLANA } from "@kynesyslabs/demosdk/xm-websdk"
+// import { SOLANA } from "@kynesyslabs/demosdk/xm-localsdk"
 
 const testnet = clusterApiUrl("testnet")
 // const devnet = clusterApiUrl("devnet")
@@ -95,9 +96,7 @@ const instance = await SOLANA.create(testnet)
 Pass the base58 representation of your private key to `.connectWallet`:
 
 ```ts
-await instance.connectWallet(
-    "25WecT1ApBVs9PEpNgsgEYJEjDMGqc63jeq1dWxwmzTCBPo6nnKq7NwyzicARJPfvQNrFGNjB7Kx6UvLFpH1MNsz",
-)
+await instance.connectWallet(process.env.SOLANA_SECRET_KEY)
 ```
 
 On the browser, you can also try to connect to the [Phantom](https://phantom.app) browser extension by calling `.connectWallet` without an argument.
