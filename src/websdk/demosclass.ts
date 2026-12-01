@@ -175,6 +175,34 @@ function describeNonceReply(reply: unknown): string {
     return description.length > 200 ? `${description.slice(0, 200)}…` : description
 }
 
+/**
+ * `call()` answers a transport failure with `{ result: 500, response,
+ * require_reply, extra }` instead of throwing, and a node error can come
+ * back as the same envelope with another non-200 `result`. A successful
+ * nodeCall is the inner payload (a number, a string, an array, or a
+ * block/tx), which does not carry an RPC status. Handing the envelope
+ * back cast as that payload lets a caller treat a failure as data.
+ */
+function rejectNodeCallErrorEnvelope(method: string, value: unknown): void {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+        return
+    }
+    const result = (value as { result?: unknown }).result
+    if (typeof result !== "number" || result === 200) return
+    // `{ result: 500 }` is the transport-failure envelope even when the
+    // other fields were dropped. Any other non-200 status is the same
+    // shape with a body (`response`) or the RPC bookkeeping fields.
+    const envelope =
+        result === 500 ||
+        "response" in value ||
+        "require_reply" in value ||
+        "extra" in value
+    if (!envelope) return
+    throw new Error(
+        `${method}: the node returned an error envelope (result ${result}): ${describeNonceReply(value)}`,
+    )
+}
+
 // TODO WIP modularize this behemoth (see l2psCalls as an example)
 
 /**
@@ -217,10 +245,16 @@ export class Demos {
     private _cachedNetworkInfoWarned: boolean = false
     private _staleNetworkInfoWarned: boolean = false
     /**
-     * When the successful answer was cached. Only consulted while some fork
-     * the node reported is still pending — see `_cachedAnswerStillHolds`.
+     * When the successful answer was cached. Consulted while a known fork
+     * is missing or still pending — see `_cachedAnswerStillHolds`.
      */
     private _cachedNetworkInfoAt: number = 0
+    /**
+     * Chain id pinned by the last successful {@link connect}. Signing
+     * throws when the node reports a different one. `undefined` means the
+     * caller did not pin a chain.
+     */
+    private _expectedChainId: number | undefined
     /**
      * TTL for the failed-detection memo. After this elapses we re-attempt
      * `getNetworkInfo` so a transient outage doesn't poison the instance
@@ -230,12 +264,29 @@ export class Demos {
     private static readonly _NETWORK_INFO_FAILURE_TTL_MS = 30_000
 
     /**
-     * How long a successful answer is trusted while it still reports a fork
-     * as pending. A fork that has activated never deactivates, so that answer
-     * is cached for the instance's life; "not yet" is a statement about the
-     * current height and stops being true as the chain advances.
+     * How long a successful answer is trusted while a known fork is missing
+     * or still pending. A fork that has activated never deactivates, so an
+     * answer that names every known fork as active is cached for the
+     * instance's life. An omitted fork is not "activated": a node that has
+     * not started reporting `signatureDomain` yet would otherwise freeze
+     * the legacy preimage after it upgrades.
      */
     private static readonly _NETWORK_INFO_PENDING_FORK_TTL_MS = 30_000
+
+    /**
+     * Forks this SDK branches on. A `getNetworkInfo` payload that omits one
+     * has not said whether it is active, so the answer stays on the pending
+     * TTL instead of being frozen. Keep this in step with
+     * {@link NetworkInfo.forks}.
+     */
+    private static readonly _KNOWN_FORKS = [
+        "osDenomination",
+        "signatureDomain",
+        "tlsnProofEnforcement",
+        "tlsnVerified",
+        "keylessWeb2Identity",
+        "nftValidatorGating",
+    ] as const satisfies readonly (keyof NetworkInfo["forks"])[]
 
     /**
      * Per-attempt deadline for an RPC POST in {@link _doPost}, covering the
@@ -345,33 +396,61 @@ export class Demos {
     /**
      * Connects to a RPC URL. Throws an error if the connection fails.
      *
+     * The probe is the same bounded GET as the other node reads: a deadline
+     * and a response-size cap. `connected` and `rpc_url` change only when
+     * the node answers HTTP 200, so a 201 or a 5xx cannot mark the instance
+     * connected to a URL it did not accept.
+     *
      * @param rpc_url - The URL of the demos node
+     * @param options.expectedChainId - When set, later signing refuses
+     *   unless the node reports this chain id. A non-negative safe integer.
+     *   Omit it to clear a pin set by an earlier connect.
      * @returns Whether the connection was successful
+     * @throws When the probe fails, the status is not 200, or
+     *   `expectedChainId` is not a non-negative safe integer.
      */
-    async connect(rpc_url: string) {
-        const response = await axios.get(rpc_url)
-
-        if (response.status == 200) {
-            // PR-86 myc#18: a fresh connect (or reconnect to a different
-            // RPC) must drop the per-rpc cached fork status so the next
-            // sign() re-detects against the new node. Don't reset the
-            // warn-once flag — operators have already seen the warning
-            // for this instance's lifetime.
-            if (this.rpc_url !== rpc_url) {
-                this._cachedNetworkInfo = null
-                this._cachedNetworkInfoRpcUrl = null
-                this._cachedNetworkInfoFailed = false
-                this._cachedNetworkInfoFailedAt = 0
-                this._cachedNetworkInfoAt = 0
-                // Local nonce counters are tied to the previous node's state;
-                // drop them so the next auto-nonce reservation reseeds from
-                // the new node.
-                this._nonceManager.resetAll()
-            }
-            this.rpc_url = rpc_url
+    async connect(
+        rpc_url: string,
+        options?: { expectedChainId?: number },
+    ): Promise<boolean> {
+        const pinned = options?.expectedChainId
+        if (
+            pinned !== undefined &&
+            !(Number.isSafeInteger(pinned) && pinned >= 0)
+        ) {
+            throw new Error(
+                "connect: expectedChainId must be a non-negative integer",
+            )
         }
 
+        const response = await this._boundedGet(rpc_url)
+        if (response.status !== 200) {
+            throw new Error(
+                `connect: the node answered HTTP ${response.status}, so the connection was not established`,
+            )
+        }
+
+        // PR-86 myc#18: a fresh connect (or reconnect to a different
+        // RPC) must drop the per-rpc cached fork status so the next
+        // sign() re-detects against the new node. Don't reset the
+        // warn-once flag — operators have already seen the warning
+        // for this instance's lifetime.
+        if (this.rpc_url !== rpc_url) {
+            this._cachedNetworkInfo = null
+            this._cachedNetworkInfoRpcUrl = null
+            this._cachedNetworkInfoFailed = false
+            this._cachedNetworkInfoFailedAt = 0
+            this._cachedNetworkInfoAt = 0
+            // Local nonce counters are tied to the previous node's state;
+            // drop them so the next auto-nonce reservation reseeds from
+            // the new node.
+            this._nonceManager.resetAll()
+        }
+        this.rpc_url = rpc_url
         this.connected = true
+        // The pin belongs to this connection. A reconnect that does not
+        // pass one drops the previous pin rather than keeping it quietly.
+        this._expectedChainId = pinned
         return this.connected
     }
 
@@ -823,7 +902,7 @@ export class Demos {
          *
          */
         read: async (address: string): Promise<StorageProgramResponse> => {
-            const headers = {
+            const headers: Record<string, string> = {
                 "Content-Type": "application/json",
             }
 
@@ -848,12 +927,22 @@ export class Demos {
                 headers["timestamp"] = timestamp
             }
 
-            const response = await axios.get<StorageProgramResponse>(
-                this.rpc_url + "/storage-program/" + address,
-                { headers },
+            // The address is one path segment. Left raw, `../` walks out
+            // of `/storage-program/` and the auth headers follow it.
+            const response = await this._boundedGet(
+                this.rpc_url +
+                    "/storage-program/" +
+                    encodeURIComponent(address),
+                Demos._RPC_MAX_RESPONSE_BYTES,
+                headers,
             )
+            if (response.status !== 200) {
+                throw new Error(
+                    `storage program read failed (HTTP ${response.status})`,
+                )
+            }
 
-            return response.data
+            return response.data as StorageProgramResponse
         },
     }
 
@@ -1850,6 +1939,7 @@ export class Demos {
     private async _boundedGet(
         url: string,
         maxResponseBytes = 1024 * 1024,
+        headers?: Record<string, string>,
     ): Promise<{ status: number; data: unknown }> {
         const controller = new AbortController()
         let stopped: string | null = null
@@ -1866,6 +1956,7 @@ export class Demos {
                 signal: controller.signal,
                 validateStatus: () => true,
                 maxContentLength: maxResponseBytes,
+                ...(headers ? { headers } : {}),
                 // The browser XHR adapter ignores maxContentLength.
                 onDownloadProgress: ({ loaded }) => {
                     if (loaded > maxResponseBytes) {
@@ -1905,9 +1996,14 @@ export class Demos {
 
     /**
      * Get the last block number.
+     *
+     * @throws When the node answers with a non-200 error envelope
+     * (`{ result: 500 }` on a transport failure) instead of a height.
      */
     async getLastBlockNumber(): Promise<number> {
-        return (await this.nodeCall("getLastBlockNumber")) as number
+        const value = await this.nodeCall("getLastBlockNumber")
+        rejectNodeCallErrorEnvelope("getLastBlockNumber", value)
+        return value as number
     }
 
     /**
@@ -1929,56 +2025,77 @@ export class Demos {
 
     /**
      * Get the last block hash.
+     *
+     * @throws When the node answers with a non-200 error envelope
+     * (`{ result: 500 }` on a transport failure) instead of a hash.
      */
     async getLastBlockHash(): Promise<string | null> {
-        return (await this.nodeCall("getLastBlockHash")) as string
+        const value = await this.nodeCall("getLastBlockHash")
+        rejectNodeCallErrorEnvelope("getLastBlockHash", value)
+        return value as string
     }
 
     /**
      * Get list of blocks.
      *
+     * @throws When the node answers with a non-200 error envelope
+     * (`{ result: 500 }` on a transport failure) instead of the blocks.
      */
     async getBlocks(
         start?: number | "latest",
         limit?: number,
     ): Promise<Block[]> {
-        return await this.nodeCall("getBlocks", { start, limit })
+        const value = await this.nodeCall("getBlocks", { start, limit })
+        rejectNodeCallErrorEnvelope("getBlocks", value)
+        return value
     }
 
     /**
      * Get block by number.
      *
      * @param blockNumber - The block number
+     * @throws When the node answers with a non-200 error envelope
+     * (`{ result: 500 }` on a transport failure) instead of the block.
      */
     async getBlockByNumber(blockNumber: number): Promise<Block> {
-        return await this.nodeCall("getBlockByNumber", {
+        const value = await this.nodeCall("getBlockByNumber", {
             blockNumber,
         })
+        rejectNodeCallErrorEnvelope("getBlockByNumber", value)
+        return value
     }
 
     /**
      * Get block by hash.
      *
      * @param blockHash - The block hash
+     * @throws When the node answers with a non-200 error envelope
+     * (`{ result: 500 }` on a transport failure) instead of the block.
      */
     async getBlockByHash(blockHash: string): Promise<Block> {
-        return await this.nodeCall("getBlockByHash", {
+        const value = await this.nodeCall("getBlockByHash", {
             hash: blockHash,
         })
+        rejectNodeCallErrorEnvelope("getBlockByHash", value)
+        return value
     }
 
     /**
      * Get transaction by hash.
      *
      * @param txHash - The transaction hash
+     * @throws When the node answers with a non-200 error envelope
+     * (`{ result: 500 }` on a transport failure) instead of the transaction.
      */
     async getTxByHash(
         txHash = "e25860ec6a7cccff0371091fed3a4c6839b1231ccec8cf2cb36eca3533af8f11",
     ): Promise<Transaction> {
         // Defaulting to the genesis tx
-        return await this.nodeCall("getTxByHash", {
+        const value = await this.nodeCall("getTxByHash", {
             hash: txHash,
         })
+        rejectNodeCallErrorEnvelope("getTxByHash", value)
+        return value
     }
 
     /**
@@ -2589,10 +2706,11 @@ export class Demos {
      * activation height, current chain head, and the `activated` boolean
      * for every known fork.
      *
-     * Caches the result per RPC URL. An answer in which every fork is
-     * already active is kept for the instance's lifetime; one that reports a
-     * pending fork is re-fetched after 30 seconds, so a long-lived instance
-     * sees the activation.
+     * Caches the result per RPC URL. An answer that names every known fork
+     * as already active is kept for the instance's lifetime. One that omits
+     * a known fork, or reports a fork that has not activated yet, is
+     * re-fetched after 30 seconds, so a long-lived instance sees the
+     * activation instead of signing the legacy preimage forever.
      *
      * On RPC failure (404, malformed response, network error), this method
      * returns the last answer it got from the same node, if any, and retries
@@ -2699,22 +2817,29 @@ export class Demos {
      * @internal
      * Whether the cached answer can still be trusted.
      *
-     * An activated fork stays activated, so an answer where everything the
-     * node reported is already active never goes stale. An answer carrying a
-     * fork that has not activated yet is only true of the height it was
-     * fetched at: a long-lived instance that cached "not yet" and kept it
-     * would sign the legacy preimage forever, and every transaction it
-     * produced after the chain crossed the activation height would be
-     * rejected until the process restarted. So that answer expires.
+     * An activated fork stays activated, so an answer that names every
+     * known fork as active never goes stale. Two answers do expire. One
+     * carries a fork that has not activated yet: that is only true of the
+     * height it was fetched at, and a long-lived instance that cached
+     * "not yet" would sign the legacy preimage forever. The other omits a
+     * known fork entirely (a node that does not report `signatureDomain`
+     * yet). Omission is not activation. Freezing it would keep the legacy
+     * preimage after the node upgrades, until the process restarted.
      */
     private _cachedAnswerStillHolds(): boolean {
         const forks = this._cachedNetworkInfo?.forks
         if (!forks) return false
 
-        const pending = Object.values(forks).some(
+        const knownPending = Demos._KNOWN_FORKS.some(name => {
+            const fork = forks[name]
+            return !fork || fork.activated !== true
+        })
+        // A fork this SDK does not list, reported as not yet active, is
+        // the same kind of statement about the current height.
+        const reportedPending = Object.values(forks).some(
             fork => fork && fork.activated === false,
         )
-        if (!pending) return true
+        if (!knownPending && !reportedPending) return true
 
         return (
             Date.now() - this._cachedNetworkInfoAt <
@@ -2763,13 +2888,38 @@ export class Demos {
 
     /**
      * @internal
-     * The chain id the signature binds to, from the same cached call. Only
-     * read when the fork is active, where the node always reports one — a
-     * node with no chain id cannot activate the fork.
+     * The chain id the signature binds to, from the same cached call.
+     *
+     * While `signatureDomain` is active the id is part of the signed
+     * bytes. A missing, null, or non-integer value used to become `0`,
+     * which signs for chain 0. That now throws, before anything is signed.
+     * A chain id pinned with `connect({ expectedChainId })` is checked
+     * here as well: a node that reports a different id is refused.
+     * While the fork is inactive the id is not signed. A node that never
+     * answered still fails as `NetworkInfoUnavailableError` from the fork
+     * check, pin or not: silence is not a chain id to compare.
      */
     private async _chainIdCached(): Promise<number> {
         const info = await this.getNetworkInfo()
-        return typeof info?.chainId === "number" ? info.chainId : 0
+        if (
+            info &&
+            this._expectedChainId !== undefined &&
+            info.chainId !== this._expectedChainId
+        ) {
+            throw new Error(
+                `sign: the node reported chainId ${describeNonceReply(info.chainId)}, which does not match expectedChainId ${this._expectedChainId} pinned at connect. Nothing was signed.`,
+            )
+        }
+        const chainId = info?.chainId
+        if (info?.forks?.signatureDomain?.activated === true) {
+            if (!Number.isSafeInteger(chainId) || chainId < 0) {
+                throw new Error(
+                    `sign: signatureDomain is active but the node reported chainId ${describeNonceReply(chainId)}, which is not a non-negative integer. Nothing was signed.`,
+                )
+            }
+            return chainId
+        }
+        return typeof chainId === "number" ? chainId : 0
     }
 
     /**
