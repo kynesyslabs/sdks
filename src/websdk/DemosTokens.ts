@@ -6,7 +6,7 @@
  */
 
 import type { Demos } from "./demosclass"
-import { assertValidNonce } from "@/utils"
+import { resolveNonce } from "@/utils"
 import type { Transaction } from "@/types"
 import type {
     TokenCreationParams,
@@ -75,9 +75,13 @@ export class DemosTokens {
 
         // Get deployer info for address derivation preview
         const deployerAddress = this.demos.getAddress()
-        const nonce = options?.nonce !== undefined
-            ? assertValidNonce(options.nonce)
-            : await this.demos.getAddressNonce(deployerAddress)
+        // The nonce belongs to the ed25519 account, also under PQC signing keys
+        const nonceAddress = await this.demos.getEd25519Address()
+        const nonce = await resolveNonce(
+            options?.nonce,
+            () => this.demos.getAddressNonce(nonceAddress),
+            this.demos._nonceReserver(nonceAddress),
+        )
 
         // Derive the token address (preview - actual derivation happens on-chain)
         const tokenAddress = deriveTokenAddress(deployerAddress, nonce, params)
@@ -439,9 +443,12 @@ export class DemosTokens {
         }
 
         const senderAddress = this.demos.getAddress()
-        const nonce = options?.nonce !== undefined
-            ? assertValidNonce(options.nonce)
-            : await this.demos.getAddressNonce(senderAddress)
+        const nonceAddress = await this.demos.getEd25519Address()
+        const nonce = await resolveNonce(
+            options?.nonce,
+            () => this.demos.getAddressNonce(nonceAddress),
+            this.demos._nonceReserver(nonceAddress),
+        )
 
         const tx: Transaction = {
             content: {

@@ -1,6 +1,7 @@
 // TODO See handleGCR.ts for the execution of the GCREdit
 // TODO See endpointHandlers.ts for the derivation of the GCREdit from a Transaction (see handleExecuteTransaction)
 
+import type { ValidatorNftProof } from "./TransactionSubtypes/ValidatorStakeTransaction"
 import {
     IdentityAttestationPayload,
     IdentityCommitmentPayload,
@@ -249,9 +250,12 @@ export interface GCREditValidatorStake {
     type: "validatorStake"
     isRollback: boolean
     account: string                  // validator ed25519 pubkey hex
-    operation: "stake" | "unstake" | "exit"
-    amount: string                   // bigint-as-string; "0" for unstake/exit
+    operation: "stake" | "unstake" | "exit" | "evict"
+    amount: string                   // bigint-as-string; "0" for unstake/exit/evict
     connectionUrl?: string           // only meaningful for the initial stake
+    nft?: ValidatorNftProof          // present on the stake that creates the validator
+    evidenceTx?: string              // evict only: Solana transfer that moved the NFT
+    proofTx?: string                 // evict only: the proof the seat was taken with
     txhash: string
 }
 
@@ -297,7 +301,84 @@ export interface GCREditNetworkUpgradeVote {
     txhash: string
 }
 
+
+/*
+ * Atomic Work edits.
+ *
+ * These are what a committed atomic Work becomes when a block applies it. They
+ * are deliberately profile-free: a resource slot is keyed by an opaque key the
+ * profile derives, never by a profile's own fields, so generic atomic support
+ * implies no particular profile. A block applies a Work's edits as one set or
+ * not at all; there is no per-edit rollback path for them.
+ */
+
+/** Compare-and-set on a contended resource slot. */
+export interface GCREditResourceSlot {
+    type: "resource-slot-cas"
+    isRollback: boolean
+    txhash: string
+    /** Derived by the profile from authenticated inputs; never caller-chosen. */
+    resourceKey: string
+    /** The slot state the edit requires; anything else rejects it. */
+    expected: { state: "vacant" | "rolled-back"; generation: number }
+    /**
+     * A Work commits in one transaction, so a slot moves straight to its
+     * terminal state; in-flight exists only while the Work runs.
+     */
+    transition: "settle" | "rollback"
+    workId: string
+    conflictDigest: string
+}
+
+/** One attempt at executing a Work, for the single-winner ledger. */
+export interface GCREditWorkAttempt {
+    type: "work-attempt"
+    isRollback: boolean
+    txhash: string
+    workId: string
+    attemptId: string
+    canonicalBytesHash: string
+    attemptClass?: "normal" | "replacement" | "replay"
+    replacementFor?: string | null
+}
+
+interface GCREditStoragePutBase {
+    type: "storage-program-put"
+    isRollback: boolean
+    txhash: string
+    /** Derived from writer, name and discriminator; never caller-chosen. */
+    target: string
+    writer: string
+    name: string
+    discriminator: string
+    valueDigest: string
+    /**
+     * The value itself, carried in the signed transaction. Must be JCS
+     * representable (no non-integer or unsafe numbers); `valueDigest` is
+     * sha256 of its JCS form.
+     */
+    value: unknown
+}
+
+/**
+ * A storage write that says whether it may replace what is there. The mode
+ * decides whether a prior digest is part of the edit, so a compare-and-set
+ * without one does not type-check.
+ */
+export type GCREditStoragePut = GCREditStoragePutBase &
+    (
+        | { mode: "create-only"; expectedPriorDigest?: null }
+        | {
+              mode: "compare-and-set"
+              /** The digest the writer expects to replace. */
+              expectedPriorDigest: string
+          }
+    )
+
 export type GCREdit =
+    | GCREditResourceSlot
+    | GCREditWorkAttempt
+    | GCREditStoragePut
     | GCREditBalance
     | GCREditNonce
     | GCREditAssign

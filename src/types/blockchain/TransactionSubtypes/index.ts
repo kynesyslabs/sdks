@@ -20,9 +20,12 @@ export * from './TokenTransaction'
 export * from './ValidatorStakeTransaction'
 export * from './ValidatorUnstakeTransaction'
 export * from './ValidatorExitTransaction'
+export * from './ValidatorChallengeTransaction'
 // Stackable-genesis governance (Phase 1 / upgradable_network)
 export * from './NetworkUpgradeTransaction'
 export * from './NetworkUpgradeVoteTransaction'
+// Atomic Works (all-or-nothing)
+export * from './AtomicWorkTransaction'
 
 // Re-export all transaction types as a union
 import { L2PSTransaction } from './L2PSTransaction'
@@ -47,8 +50,10 @@ import { TokenExecutionTransaction } from './TokenTransaction'
 import { ValidatorStakeTransaction } from './ValidatorStakeTransaction'
 import { ValidatorUnstakeTransaction } from './ValidatorUnstakeTransaction'
 import { ValidatorExitTransaction } from './ValidatorExitTransaction'
+import { ValidatorChallengeTransaction } from './ValidatorChallengeTransaction'
 import { NetworkUpgradeTransaction } from './NetworkUpgradeTransaction'
 import { NetworkUpgradeVoteTransaction } from './NetworkUpgradeVoteTransaction'
+import { AtomicWorkTransaction } from './AtomicWorkTransaction'
 
 export type SpecificTransaction =
     | L2PSTransaction
@@ -74,5 +79,7 @@ export type SpecificTransaction =
     | ValidatorStakeTransaction
     | ValidatorUnstakeTransaction
     | ValidatorExitTransaction
+    | ValidatorChallengeTransaction
     | NetworkUpgradeTransaction
     | NetworkUpgradeVoteTransaction
+    | AtomicWorkTransaction

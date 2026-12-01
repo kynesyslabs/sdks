@@ -1,4 +1,4 @@
-import { Demos } from "@/websdk/demosclass"
+import { Demos } from "@/websdk"
 import { DemosTransactions } from "@/websdk/DemosTransactions"
 import { EscrowTransaction } from "@/escrow/EscrowTransaction"
 import { SubDemPrecisionError } from "@/denomination/networkInfo"
@@ -37,8 +37,9 @@ function stubNetwork(
                 },
             }
         }
+        if (message === "getLastBlockNumber") return 100
         if (message === "getAddressNonce") {
-            return { response: 0 }
+            return 0
         }
         if (message === "getNetworkParameters") {
             return null

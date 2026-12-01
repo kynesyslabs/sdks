@@ -10,8 +10,8 @@
 A JavaScript/TypeScript SDK providing a unified interface for interacting with the Demos network and cross-chain operations.
 
 Services that need only native DEM, Storage Programs, identity reads and DAHR
-should use the separately packaged `@kynesyslabs/demos-native` client under
-[`packages/demos-native`](./packages/demos-native). Its independent manifest
+should use the separately packaged `@demosnetwork/demos-native` client under
+[`packages/demos-native`](https://github.com/kynesyslabs/sdks/tree/main/packages/demos-native). Its independent manifest
 does not install the multichain, PQC, bridge or TLSNotary dependency graph.
 
 ***IMPORTANT*** This SDK is built with bun and performs the best with bun
@@ -61,8 +61,7 @@ yarn add @kynesyslabs/demosdk
 ### Basic Import
 
 ```typescript
-import { Demos } from "@kynesyslabs/demosdk/websdk"
-import { prepareXMPayload } from "@kynesyslabs/demosdk/xm-websdk"
+import { Demos, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
 import { DemosWork } from "@kynesyslabs/demosdk/demoswork"
 ```
 
@@ -110,19 +109,79 @@ const address = demos.getAddress()
 console.log("Wallet address:", address)
 ```
 
+For new mnemonic wallets, use `connectWallet(mnemonic)` with the phrase string.
+Converting the phrase to BIP39 seed bytes or a `DemosWebAuth` keypair derives a
+different address. Existing wallets must keep their original derivation and input
+type. See [mnemonic restoration and compatibility vectors](https://github.com/kynesyslabs/sdks/blob/main/documentation/websdk.md#connecting-a-wallet).
+
 ### Native Transaction Example
 
 ```typescript
 // Send native DEM tokens
+import { denomination } from "@kynesyslabs/demosdk"
+
 const tx = await demos.transfer(
   "0x6690580a02d2da2fefa86e414e92a1146ad5357fd71d594cc561776576857ac5",
-  100 // amount in DEM
+  denomination.demToOs(100) // 100 DEM -> OS bigint via the SDK helper (preferred since 3.0.0-rc.1; OS_PER_DEM = 10^9). A bare `number` is still accepted as legacy DEM.
 )
 
 // Confirm and broadcast transaction
 const validityData = await demos.confirm(tx)
 const result = await demos.broadcast(validityData)
 ```
+
+### L2PS Settled Transfer
+
+On a network with L2PS settlement (interface v1), every L2PS transfer carries
+a Poseidon commitment to `(from, to, amount, fee, nonce, salt)` and the
+sender's ed25519 signature over
+`l2ps-settlement:v1:<chainId>:<l2psUid>:<commitment>`. Validators outside the
+subnet check the signature and a batch proof against the commitment; only
+subnet members see the receiver and the amount.
+
+```typescript
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { L2PS, buildSettledL2PSTransfer } from "@kynesyslabs/demosdk/l2ps"
+
+const l2ps = await L2PS.create(subnetKey, subnetIv)
+l2ps.setConfig({ uid: "my_subnet", config: { created_at_block: 0, known_rpcs: [rpc] } })
+
+// Inner native send: amount in OS; fee, nonce and chain id come from the node
+// unless given. data[1].settlement = { fee, salt, commitment, signature }.
+const inner = await buildSettledL2PSTransfer(demos, {
+  to: "0x6690580a02d2da2fefa86e414e92a1146ad5357fd71d594cc561776576857ac5",
+  amount: 5_000_000_000n,
+  l2psUid: "my_subnet",
+})
+
+const encrypted = await l2ps.encryptTx(inner)
+
+// The public envelope: a fresh l2psEncryptedTx signed by the sender, carrying
+// the ciphertext. Its `to` is the sender, so the receiver stays private.
+const outer = await demos.tx.prepare()
+outer.content.type = "l2psEncryptedTx"
+outer.content.to = encrypted.content.to
+outer.content.amount = 0
+outer.content.data = encrypted.content.data
+outer.content.nonce = inner.content.nonce
+outer.content.timestamp = Date.now()
+const signed = await demos.sign(outer)
+
+const validity = await demos.confirm(signed)
+await demos.broadcast(validity)
+```
+
+- `fee` defaults to the fee the SDK stamps on a native send for the connected
+  node (`network_fee + rpc_fee + additional_fee`); the sender pays
+  `amount + fee`. A given fee below that is refused, as settlement would.
+- `nonce` defaults to the sender's next L1 nonce (or the auto-nonce
+  reservation). Transfers of one signer in a batch need consecutive nonces,
+  and an L1 transaction that takes the nonce first voids the transfer.
+- `settle: false` builds the old transfer, without a commitment, for networks
+  that have not activated settlement.
+- The pure helpers `l2psSettlementCommitment`, `l2psSettlementMessage`,
+  `l2psAccountLimbs` and `l2psSettlementSalt` mirror the node's encoding byte
+  for byte.
 
 ### Cross-chain Transaction Example
 
@@ -224,16 +283,21 @@ For debugging or temporary commits, you can skip the build check:
 The SDK is automatically published to NPM when:
 
 1. The version in `package.json` is incremented
-2. Changes are committed with a message starting with "release"
-3. The commit is pushed to GitHub
+2. Changes are committed on `main` with a message starting with "release"
+3. The commit is pushed to `main` on GitHub
+
+Release commits pushed to any other branch start no workflow and publish nothing.
 
 Example:
 ```sh
+git checkout main
 git commit -m "release v2.3.25"
-git push
+git push origin main
 ```
 
-For simplicity, a `publish.sh` script is included. By default it will ask to forward the version, but you can re-publish the same version number with `./publish.sh -r`.
+For simplicity, a `publish` script is included (and `publish-cli.sh` for non-interactive use). Both refuse to run off `main`. By default it will ask to forward the version, but you can re-publish the same version number with `./publish -r`.
+
+Releases publish one at a time, in push order. Both scripts also refuse to release while a previous publish is running or queued (they check with the GitHub CLI, `gh`), since a release pushed then could replace the queued one before it publishes.
 
 ## Documentation
 
