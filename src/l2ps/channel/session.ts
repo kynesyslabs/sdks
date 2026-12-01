@@ -275,6 +275,7 @@ export class ChannelSession {
             demos: opts.demos,
             channelIdRegistry: opts.channelIdRegistry,
             now: opts.now,
+            persist: opts.persist,
         })
 
         // Re-validate the persisted transcript before trusting it. Same checks
