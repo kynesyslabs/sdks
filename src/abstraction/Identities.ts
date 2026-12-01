@@ -329,39 +329,13 @@ export class Identities {
             }
         }
 
-        const tx = DemosTransactions.empty()
-        const ed25519 = await demos.crypto.getIdentity("ed25519")
-        const address = uint8ArrayToHex(ed25519.publicKey as Uint8Array)
-        // Use the address' current nonce (+1) like every other native tx in
-        // this SDK — hardcoding nonce:1 only validated for a fresh account and
-        // broke the second identity op (e.g. remove after add). With
-        // auto-nonce on, the reserver hands out the next local nonce instead
-        // of re-reading the lagging confirmed value.
-        const nonce = await resolveNonce(
-            options?.nonce,
-            () => demos.getAddressNonce(address),
-            demos._nonceReserver(address),
+        return await this.confirmIdentityTx(
+            demos,
+            context,
+            context + "_identity_assign",
+            payload,
+            options,
         )
-
-        tx.content = {
-            ...tx.content,
-            type: "identity",
-            to: address,
-            amount: 0,
-            data: [
-                "identity",
-                {
-                    context: context as any,
-                    method: (context + "_identity_assign") as any,
-                    payload: payload,
-                },
-            ],
-            nonce: nonce,
-            timestamp: Date.now(),
-        }
-
-        const signedTx = await demos.sign(tx)
-        return await demos.confirm(signedTx)
     }
 
     /**
@@ -377,15 +351,32 @@ export class Identities {
         payload: any,
         options?: { nonce?: number },
     ): Promise<RPCResponseWithValidityData> {
-        const tx = DemosTransactions.empty()
+        return await this.confirmIdentityTx(
+            demos,
+            context,
+            context + "_identity_remove",
+            payload,
+            options,
+        )
+    }
 
+    /**
+     * Sign and confirm one identity transaction.
+     *
+     * Nonce is the caller's, the auto-nonce sequence, or confirmed + 1.
+     * A hardcoded nonce of 1 only worked for a fresh account and broke the
+     * next identity op on that account.
+     */
+    private async confirmIdentityTx(
+        demos: Demos,
+        context: IdentityContext,
+        method: string,
+        payload: any,
+        options?: { nonce?: number },
+    ): Promise<RPCResponseWithValidityData> {
+        const tx = DemosTransactions.empty()
         const ed25519 = await demos.crypto.getIdentity("ed25519")
         const address = uint8ArrayToHex(ed25519.publicKey as Uint8Array)
-        // Use the address' current nonce (+1) like every other native tx in
-        // this SDK — hardcoding nonce:1 broke removing an identity once the
-        // account had already done one identity op (e.g. the add). With
-        // auto-nonce on, the reserver hands out the next local nonce instead
-        // of re-reading the lagging confirmed value.
         const nonce = await resolveNonce(
             options?.nonce,
             () => demos.getAddressNonce(address),
@@ -401,7 +392,7 @@ export class Identities {
                 "identity",
                 {
                     context: context as any,
-                    method: (context + "_identity_remove") as any,
+                    method: method as any,
                     payload: payload,
                 },
             ],
