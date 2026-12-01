@@ -91,13 +91,15 @@ writeFileSync(smokeModule, [
   'import { Demos, StorageProgram } from "@demosnetwork/demos-native";',
   'import { verifyCanonicalChannelMessage } from "@demosnetwork/demos-native/channel-codec";',
   'import { L2PSMessagingPeer } from "@demosnetwork/demos-native/messaging";',
-  "export { Demos, StorageProgram, L2PSMessagingPeer, verifyCanonicalChannelMessage };",
+  'import { openEncryptedChannelTranscript } from "@demosnetwork/demos-native/transcript-encryption";',
+  "export { Demos, StorageProgram, L2PSMessagingPeer, verifyCanonicalChannelMessage, openEncryptedChannelTranscript };",
 ].join("\n"));
 const installed = await import(smokeModule);
 assert.equal(typeof installed.Demos, "function");
 assert.equal(typeof installed.StorageProgram, "function");
 assert.equal(typeof installed.L2PSMessagingPeer, "function");
 assert.equal(typeof installed.verifyCanonicalChannelMessage, "function");
+assert.equal(typeof installed.openEncryptedChannelTranscript, "function");
 
 const typecheck = join(consumer, "typecheck");
 cpSync(new URL("../test/packed-consumer/", import.meta.url), typecheck, { recursive: true });
