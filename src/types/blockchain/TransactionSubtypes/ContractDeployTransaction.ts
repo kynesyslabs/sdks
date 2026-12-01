@@ -14,7 +14,7 @@ export interface ContractMetadata {
  */
 export interface ContractDeployPayload {
     source: string              // TypeScript source code
-    constructorArgs: any[]      // Constructor arguments
+    constructorArgs: unknown[]  // Constructor arguments
     metadata?: ContractMetadata // Optional metadata
 }
 

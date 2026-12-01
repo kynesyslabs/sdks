@@ -5,7 +5,6 @@ import {
     operators,
     DataTypes,
 } from "@/types"
-import { DemosWorkOutputKey } from "@/types/demoswork"
 import { Operand } from "@/types/demoswork/steps"
 import { DemosWorkOperation } from "../index.js"
 
@@ -88,16 +87,22 @@ export class ConditionalOperation extends DemosWorkOperation {
     // SECTION: CONDITIONAL OPERATION METHODS
 
     if(
-        value_a: DemosWorkOutputKey | any,
+        value_a: unknown,
         operator: operators,
-        value_b?: DemosWorkOutputKey | any,
+        value_b?: unknown,
     ) {
-        let conditionEntry = new Condition({
-            action: null,
-            value_a: value_a,
-            value_b: value_b,
-            operator: operator as any,
-        })
+        const conditionEntry = operator === "not"
+            ? new Condition({
+                action: null,
+                value_a: value_a,
+                operator,
+            })
+            : new Condition({
+                action: null,
+                value_a: value_a,
+                value_b: value_b,
+                operator,
+            })
 
         this.tempCondition = conditionEntry
         return {

@@ -1,15 +1,23 @@
 import { ValidityData } from "../blockchain/ValidityData"
 
+/** Property bag for an untyped RPC value. Non-objects are null. */
+export function rpcRecord(value: unknown): Record<string, unknown> | null {
+    if (typeof value === "object" && value !== null) {
+        return value as Record<string, unknown>
+    }
+    return null
+}
+
 export interface RPCRequest {
     method: string
-    params: any[]
+    params: unknown[]
 }
 
 export interface RPCResponse {
     result: number // HTTP status code
-    response: any
+    response: unknown
     require_reply: boolean
-    extra: any
+    extra: unknown
 }
 
 export interface RPCResponseWithValidityData extends RPCResponse {
@@ -18,7 +26,7 @@ export interface RPCResponseWithValidityData extends RPCResponse {
 
 export interface BrowserRequest {
     message: string
-    data: any
+    data: unknown
 }
 
 export interface ConsensusRequest {
@@ -33,7 +41,7 @@ export type VoteRequest = {
 
 export interface NodeCall {
     message: string
-    data: any
+    data: unknown
     muid: string
 }
 

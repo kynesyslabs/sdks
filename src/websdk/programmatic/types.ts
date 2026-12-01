@@ -107,8 +107,18 @@ export interface ProgrammaticTxResult {
     hash: string
     /** Raw validity data from `confirm`. */
     validityData: RPCResponseWithValidityData
-    /** Broadcast response, present only when `broadcasted` is `true`. */
-    broadcast?: RPCResponse
+    /**
+     * Present only when `broadcasted` is `true`.
+     * A plain broadcast is the RPC envelope. `wait: true` is the
+     * `{ hash, broadcast, status }` object from `broadcastAndWait`.
+     */
+    broadcast?:
+        | RPCResponse
+        | {
+              hash: string
+              broadcast: RPCResponse
+              status: { state: "included" | "failed"; blockNumber?: number }
+          }
     /** Total fee, in OS (smallest unit). */
     feeOs: bigint
     /** Total fee, human-readable DEM string. */

@@ -3,7 +3,7 @@ import { TxFee } from '../blockchain/TxFee'
 export interface Operation {
     operator: string
     actor: string
-    params: any // Documented in the chain itself
+    params: unknown // Documented in the chain itself
     hash: string
     nonce: number
     timestamp: number

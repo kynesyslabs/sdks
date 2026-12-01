@@ -40,6 +40,7 @@ import {
     RPCRequest,
     RPCResponse,
     RPCResponseWithValidityData,
+    rpcRecord,
 } from "@/types/communication/rpc"
 //import { l2psCalls } from "@/l2ps"
 import {
@@ -133,10 +134,8 @@ function checkRecoveryPhrase(phrase: string): boolean {
 }
 
 function isTransactionBroadcast(request: RPCRequest): boolean {
-    return (
-        request.method === "execute" &&
-        request.params?.[0]?.extra === "broadcastTx"
-    )
+    const first = rpcRecord(request.params?.[0])
+    return request.method === "execute" && first?.extra === "broadcastTx"
 }
 
 type WalletConnectionOptions = {
@@ -1641,7 +1640,24 @@ export class Demos {
         }
     }
 
-    // INFO NodeCalls use the same structure
+    // INFO NodeCalls use the same structure.
+    // `nodeCall` returns the inner reply. Every other method returns the envelope.
+    async call(
+        method: "nodeCall",
+        message?: unknown,
+        data?: unknown,
+        extra?: unknown,
+        sender?: unknown,
+        receiver?: unknown,
+    ): Promise<unknown>
+    async call(
+        method: string,
+        message?: unknown,
+        data?: unknown,
+        extra?: unknown,
+        sender?: unknown,
+        receiver?: unknown,
+    ): Promise<RPCResponse>
     async call(
         method: any,
         message: any,
@@ -1649,7 +1665,7 @@ export class Demos {
         extra: any = "",
         sender: any = null,
         receiver: any = null,
-    ) {
+    ): Promise<RPCResponse | unknown> {
         // NOTE: Didn't tear apart the transmission object during the http
         // rewrite just in case we need to come back to it.
         const transmission = {
@@ -1744,8 +1760,8 @@ export class Demos {
      *
      * @returns The nodeCall response
      */
-    async nodeCall(message: any, args = {}) {
-        return this.call("nodeCall", message, args)
+    async nodeCall<T = unknown>(message: any, args: unknown = {}): Promise<T> {
+        return (await this.call("nodeCall", message, args)) as T
     }
 
     /**
@@ -2063,7 +2079,7 @@ export class Demos {
      * @param address - The address
      */
     async getAddressInfo(address: string): Promise<AddressInfo | null> {
-        const info = await this.nodeCall("getAddressInfo", {
+        const info = await this.nodeCall<Record<string, unknown> | null>("getAddressInfo", {
             address,
         })
 
@@ -2071,7 +2087,13 @@ export class Demos {
             // Balance can come back as `null`/`undefined`/`0`/`"0"`/
             // bigint-string. `BigInt(null)` throws, so coalesce to 0
             // before parsing.
-            const rawBalance = info.balance ?? 0
+            const balance = info.balance
+            const rawBalance =
+                typeof balance === "number" ||
+                typeof balance === "string" ||
+                typeof balance === "bigint"
+                    ? balance
+                    : 0
             return {
                 ...info,
                 balance: BigInt(rawBalance),
@@ -2105,11 +2127,11 @@ export class Demos {
      * every builder sign with nonce 1.
      */
     async getAddressNonce(address: string): Promise<number> {
-        const nonceValue = await this.nodeCall("getAddressNonce", {
+        const nonceValue = await this.nodeCall<unknown>("getAddressNonce", {
             address,
         })
 
-        if (Number.isSafeInteger(nonceValue) && nonceValue >= 0) {
+        if (typeof nonceValue === "number" && Number.isSafeInteger(nonceValue) && nonceValue >= 0) {
             return nonceValue
         }
 
@@ -2142,12 +2164,12 @@ export class Demos {
      * @throws When the lookup fails or the reply is not a non-negative integer.
      */
     async getL2PSNonce(address: string, l2psUid: string): Promise<number> {
-        const nonceValue = await this.nodeCall("getL2PSNonce", {
+        const nonceValue = await this.nodeCall<unknown>("getL2PSNonce", {
             l2psUid,
             address,
         })
 
-        if (Number.isSafeInteger(nonceValue) && nonceValue >= 0) {
+        if (typeof nonceValue === "number" && Number.isSafeInteger(nonceValue) && nonceValue >= 0) {
             return nonceValue
         }
 
@@ -2501,9 +2523,10 @@ export class Demos {
      * whose status is still active.
      */
     async getValidators(blockNumber?: number): Promise<ValidatorInfo[]> {
-        return ((await this.nodeCall("getValidators", {
+        const validators = await this.nodeCall<ValidatorInfo[] | null>("getValidators", {
             blockNumber,
-        })) ?? []) as ValidatorInfo[]
+        })
+        return validators ?? []
     }
 
     /**
@@ -2812,8 +2835,10 @@ export class Demos {
      * approval). Rejected/active historical proposals are not included.
      */
     async getActiveProposals(): Promise<NetworkUpgradeProposal[]> {
-        return ((await this.nodeCall("getActiveProposals")) ??
-            []) as NetworkUpgradeProposal[]
+        const proposals = await this.nodeCall<NetworkUpgradeProposal[] | null>(
+            "getActiveProposals",
+        )
+        return proposals ?? []
     }
 
     /**
@@ -2834,8 +2859,10 @@ export class Demos {
      * `active`. Ordered by `effectiveAtBlock` ASC, then `proposalId` ASC.
      */
     async getUpgradeHistory(): Promise<NetworkUpgradeProposal[]> {
-        return ((await this.nodeCall("getUpgradeHistory")) ??
-            []) as NetworkUpgradeProposal[]
+        const history = await this.nodeCall<NetworkUpgradeProposal[] | null>(
+            "getUpgradeHistory",
+        )
+        return history ?? []
     }
 
     /**

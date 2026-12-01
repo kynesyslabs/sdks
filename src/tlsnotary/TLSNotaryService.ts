@@ -81,6 +81,19 @@ export function broadcastRefusal(result: { response?: unknown; extra?: unknown }
     return fromValue(result.extra) ?? fromValue(result.response) ?? "Unknown error"
 }
 
+function tokenLookupMiss(response: unknown): boolean {
+    if (!response || typeof response !== "object") return true
+    return "error" in response && Boolean((response as { error?: unknown }).error)
+}
+
+function responseMessage(value: unknown, fallback: string): string {
+    if (value && typeof value === "object" && "message" in value) {
+        const message = (value as { message?: unknown }).message
+        if (typeof message === "string" && message) return message
+    }
+    return fallback
+}
+
 
 /**
  * Response from requestAttestation
@@ -753,7 +766,7 @@ export class TLSNotaryService {
             txHash: tx.hash,
             storageFee,
             broadcastStatus: broadcastResult.result,
-            broadcastMessage: broadcastResult.response?.message || "Transaction accepted",
+            broadcastMessage: responseMessage(broadcastResult.response, "Transaction accepted"),
         }
     }
 
@@ -848,7 +861,7 @@ export class TLSNotaryService {
             txHash: tx.hash,
             storageFee,
             broadcastStatus: broadcastResult.result,
-            broadcastMessage: broadcastResult.response?.message || "Transaction accepted",
+            broadcastMessage: responseMessage(broadcastResult.response, "Transaction accepted"),
         }
     }
 
@@ -892,7 +905,7 @@ export class TLSNotaryService {
             tokenId,
         })
 
-        if (!response || response.error) {
+        if (tokenLookupMiss(response)) {
             return null
         }
 
@@ -915,7 +928,7 @@ export class TLSNotaryService {
             txHash,
         })
 
-        if (!response || response.error) {
+        if (tokenLookupMiss(response)) {
             return null
         }
 

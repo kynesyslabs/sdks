@@ -53,7 +53,7 @@ export interface Block {
     status: "derived" | "confirmed"
     proposer: pki.PublicKey | pki.ed25519.BinaryBuffer
     next_proposer?: pki.PublicKey | pki.ed25519.BinaryBuffer
-    validation_data: any
+    validation_data: unknown
 }
 
 // REVIEW: Genesis block extends Block with typed extra field containing genesis data

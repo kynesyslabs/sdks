@@ -366,6 +366,9 @@ describe("the default deadline on public calls", () => {
         } as any, demos)
         expect(node.posts).toBe(1)
         expect(result.response).toBeInstanceOf(BroadcastOutcomeUnknownError)
+        if (!(result.response instanceof BroadcastOutcomeUnknownError)) {
+            throw new Error("expected a broadcast outcome error")
+        }
         expect(result.response.txHash).toBe(hash)
     })
 
@@ -390,6 +393,9 @@ describe("the default deadline on public calls", () => {
         expect(node.posts).toBe(1)
         expect(destination.posts).toBe(0)
         expect(result.response).toBeInstanceOf(BroadcastOutcomeUnknownError)
+        if (!(result.response instanceof BroadcastOutcomeUnknownError)) {
+            throw new Error("expected a broadcast outcome error")
+        }
         expect(result.response.txHash).toBe("test-hash")
     })
 
@@ -432,6 +438,9 @@ describe("the default deadline on public calls", () => {
             })
         expect(node.posts).toBe(1)
         expect(result.response).toBeInstanceOf(BroadcastOutcomeUnknownError)
+        if (!(result.response instanceof BroadcastOutcomeUnknownError)) {
+            throw new Error("expected a broadcast outcome error")
+        }
         expect(result.response.txHash).toBe(hash)
     })
 

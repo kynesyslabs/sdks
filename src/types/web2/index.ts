@@ -4,14 +4,14 @@ import { SigningAlgorithm } from "../cryptography"
 
 export interface IParam {
     name: string
-    value: any
+    value: unknown
 }
 
 export interface IWeb2Result {
     status: number
     statusText: string
     headers: IncomingHttpHeaders
-    data: any
+    data: unknown
     responseHash: string
     responseHeadersHash: string
     requestHash?: string
@@ -20,7 +20,7 @@ export interface IWeb2Result {
 
 export interface IWeb2Request {
     raw: IRawWeb2Request
-    result: any
+    result: unknown
     hash: string
     signature?: {
         type: SigningAlgorithm
@@ -32,7 +32,7 @@ export interface IWeb2Payload {
     message: {
         sessionId: string
         payload: unknown
-        authorization: any
+        authorization: unknown
         web2Request: IWeb2Request
     }
 }

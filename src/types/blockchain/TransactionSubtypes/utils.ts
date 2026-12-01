@@ -42,6 +42,8 @@ export function isTransactionType<T extends SpecificTransaction>(
 export function isTransactionDataType<T extends SpecificTransaction['content']['data'][0]>(
     tx: Transaction,
     dataType: T
-): tx is Transaction & { content: { data: [T, any] } } {
+): tx is Transaction & {
+    content: { data: Extract<SpecificTransaction["content"]["data"], [T, unknown]> }
+} {
     return tx.content.data[0] === dataType
 }
