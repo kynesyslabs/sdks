@@ -862,6 +862,26 @@ describe("ChannelSession — restart recovery (checkpoint/restore/close)", () =>
         expect(next.sequence).toBe(2)
     })
 
+    it("preserves the next send sequence when reading the message body fails", async () => {
+        const session = new ChannelSession({
+            channelId: CHANNEL,
+            members: [alice.claim, bob.claim],
+            me: alice.claim,
+            demos: alice.demos,
+        })
+        await session.open()
+        await expect(session.sendOutgoing({
+            type: "offer",
+            get body(): unknown {
+                throw new Error("body unavailable")
+            },
+        })).rejects.toThrow("body unavailable")
+
+        const next = await session.sendOutgoing({ type: "offer", body: 1 })
+        expect(next.sequence).toBe(1)
+        expect(session.checkpoint().transcript).toEqual([next])
+    })
+
     it("releases the reserved sequence when the write-ahead persist fails", async () => {
         let shouldFail = true
         const a = new ChannelSession({

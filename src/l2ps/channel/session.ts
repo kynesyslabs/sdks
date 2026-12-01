@@ -387,10 +387,7 @@ export class ChannelSession {
             return await this.runSerial(async () => {
                 // close() may have landed while this call waited its turn.
                 this.assertOpened()
-                // Reserve the next sequence. The section is serialized, so no
-                // other send or receive advances `highestSeen` until this one
-                // settles.
-                const sequence = ++this.highestSeen
+                const sequence = this.highestSeen + 1
                 const unsigned: UnsignedChannelMessage = {
                     channelId: this.channelId,
                     sequence,
@@ -402,6 +399,9 @@ export class ChannelSession {
                         refs: { repliesTo: opts.repliesTo },
                     }),
                 }
+                // Option getters can throw. Reserve only after the unsigned
+                // message is complete, while this send still owns the queue.
+                this.highestSeen = sequence
                 try {
                     const signed = await signChannelMessage(unsigned, this.demos)
                     const now = this.clock()
