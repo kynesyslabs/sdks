@@ -11,7 +11,9 @@ on:
       - 'src/**'
       - 'scripts/verify-messaging-export.mjs'
       - '.github/workflows/test.messaging-export.yml'
+  # Open PRs run the workflow above. Run it again when changes land on main.
   push:
+    branches: [main]
     paths:
       - 'package.json'
       - 'bun.lock'
