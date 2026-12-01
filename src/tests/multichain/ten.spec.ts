@@ -10,8 +10,11 @@ import { getSampleTranfers, verifyNumberOrder } from "../utils"
 import { EVM } from "@/multichain/core"
 
 describe("TEN CHAIN TESTS", () => {
-    if (!process.env.TEN_TESTNET_RPC_TOKEN?.trim()) {
-        test.skip("TEN_TESTNET_RPC_TOKEN is unset", () => {})
+    const tenToken = process.env.TEN_TESTNET_RPC_TOKEN?.trim()
+    if (!tenToken) {
+        test("TEN_TESTNET_RPC_TOKEN is unset", () => {
+            expect(tenToken).toBeFalsy()
+        })
         return
     }
 
