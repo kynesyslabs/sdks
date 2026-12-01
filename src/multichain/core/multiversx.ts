@@ -66,7 +66,10 @@ export class MULTIVERSX extends DefaultChain {
         return UserSigner.fromWallet(keyFile, password)
     }
 
-    async connectWallet(privateKey: string, options?: { password?: string }) {
+    async connectWallet(
+        privateKey: string,
+        options?: { password?: string },
+    ): Promise<this["wallet"]> {
         // INFO: This method is overriden in the web sdk
         // to connect with the extension wallet
 
