@@ -52,6 +52,13 @@ async function fakeNode(handler: Handler) {
 
 type FakeNode = Awaited<ReturnType<typeof fakeNode>>
 
+function validityFor(hash: string) {
+    return {
+        rpc_public_key: { type: "ed25519", data: "test-node" },
+        data: { valid: true, transaction: { hash } },
+    }
+}
+
 const NODE_REPLY = {
     result: 200,
     response: 7,
@@ -351,7 +358,7 @@ describe("the default deadline on public calls", () => {
         await demos.connectWallet(demos.newMnemonic())
         const hash = "b".repeat(64)
         const result = await DemosTransactions.broadcast({
-            response: { data: { valid: true, transaction: { hash } } },
+            response: validityFor(hash),
         } as any, demos)
         expect(node.posts).toBe(1)
         expect(result.response).toBeInstanceOf(BroadcastOutcomeUnknownError)
@@ -373,7 +380,7 @@ describe("the default deadline on public calls", () => {
             method: "execute",
             params: [{
                 extra: "broadcastTx",
-                data: { response: { data: { transaction: { hash: "test-hash" } } } },
+                data: { response: validityFor("test-hash") },
             }],
         })
         expect(node.posts).toBe(1)
@@ -404,6 +411,24 @@ describe("the default deadline on public calls", () => {
                 Reflect.deleteProperty(globalThis, "XMLHttpRequest")
             }
         }
+    })
+
+    it.each(["call", "rpcCall"])("recovers a direct validity payload hash through %s", async entry => {
+        const node = await startNode(req => req.socket.destroy())
+        const demos = new Demos()
+        ;(demos as any).rpc_url = node.url
+        const hash = "d".repeat(64)
+        const validity = validityFor(hash)
+        await demos.connectWallet(demos.newMnemonic())
+        const result = entry === "call"
+            ? await demos.call("execute", "", validity, "broadcastTx")
+            : await demos.rpcCall({
+                method: "execute",
+                params: [{ extra: "broadcastTx", data: validity }],
+            })
+        expect(node.posts).toBe(1)
+        expect(result.response).toBeInstanceOf(BroadcastOutcomeUnknownError)
+        expect(result.response.txHash).toBe(hash)
     })
 
     it("does not repeat an explicit broadcast refusal in rpcCall", async () => {

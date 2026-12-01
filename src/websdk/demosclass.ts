@@ -1540,7 +1540,12 @@ export class Demos {
             ].includes(cause?.code)
             const refused = status >= 400 && status < 500 && status !== 408
             if (!definitelyUnsent && !refused) {
-                const hash = request.params[0].data?.response?.data?.transaction?.hash
+                const payload = request.params[0].data
+                // Match the node's broadcastTx selection of wrapped or direct validity data.
+                const validity = payload?.response?.rpc_public_key
+                    ? payload.response
+                    : payload
+                const hash = validity?.data?.transaction?.hash
                 throw new BroadcastOutcomeUnknownError(hash, lastError)
             }
         }
