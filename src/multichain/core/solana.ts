@@ -21,6 +21,7 @@ import {
 import nacl from "tweetnacl"
 import naclUtil from "tweetnacl-util"
 
+import BigNumber from "bignumber.js"
 import base58 from "bs58"
 import * as bip39 from "bip39"
 import { HDKey } from "micro-ed25519-hdkey"
@@ -37,6 +38,7 @@ import { required } from "./utils"
 import { sign } from "@ton/crypto"
 
 const { decodeBase64, decodeUTF8, encodeBase64 } = naclUtil
+const MAX_TRANSFER_LAMPORTS = ((1n << 64n) - 1n).toString()
 
 /* LICENSE
 
@@ -239,12 +241,22 @@ export class SOLANA extends DefaultChain implements SolanaDefaultChain {
         const blockInfo = await this.provider.getLatestBlockhash()
 
         const transactions = payments.map(payment => {
+            const lamports = new BigNumber(payment.amount).times(LAMPORTS_PER_SOL)
+            if (
+                !lamports.isInteger() ||
+                lamports.lt(0) ||
+                lamports.gt(MAX_TRANSFER_LAMPORTS)
+            ) {
+                throw new RangeError(
+                    "SOL payment amount must be a whole number of lamports in the u64 range",
+                )
+            }
+
             // create a transfer instruction
             const transferIx = SystemProgram.transfer({
                 fromPubkey: this.wallet.publicKey,
                 toPubkey: new PublicKey(payment.address),
-                lamports:
-                    parseFloat(payment.amount as string) * LAMPORTS_PER_SOL,
+                lamports: BigInt(lamports.toFixed()),
             })
 
             // compile the instruction into a message
