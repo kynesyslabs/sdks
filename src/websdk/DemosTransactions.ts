@@ -436,7 +436,11 @@ export const DemosTransactions = {
         return response as RPCResponseWithValidityData
     },
     /**
-     * Broadcasts a transaction for execution.
+     * Broadcasts a transaction for execution with one submission attempt.
+     * If the acknowledgement is lost, the response envelope contains a
+     * BroadcastOutcomeUnknownError. Look up its txHash before submitting
+     * another transaction. Browser broadcasts require fetch so the SDK can
+     * prevent a redirect from submitting the transaction again.
      *
      * @param validationData - The validity data of the transaction
      * @param demos - The demos instance
