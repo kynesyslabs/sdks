@@ -9,7 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { assertAllowedDependency, verifyConsumerSboms } from "./verify-consumer-sboms.mjs";
 
 const packageRoot = new URL("../", import.meta.url);
@@ -31,6 +31,20 @@ function recordEvidence(filename, report) {
   writeFileSync(join(evidenceDirectory, filename), JSON.stringify(report, null, 2) + "\n");
 }
 
+function verifyAudit(cwd, filename) {
+  const result = spawnSync(process.execPath, [npmCli, "audit", "--omit=dev", "--json"], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  if (result.error) throw result.error;
+  // npm exits nonzero for findings while still returning the audit report.
+  const report = JSON.parse(result.stdout);
+  recordEvidence(filename, report);
+  assert.equal(result.status, 0, `npm audit failed for ${filename}`);
+  assert.equal(report.metadata.vulnerabilities.total, 0, "production audit must be clean");
+}
+
 const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url)));
 for (const [location, metadata] of Object.entries(lock.packages ?? {})) {
   const name = metadata.name ?? location.split("node_modules/").at(-1) ?? "";
@@ -44,8 +58,7 @@ for (const [location, metadata] of Object.entries(lock.packages ?? {})) {
   }
 }
 
-const audit = JSON.parse(npm(["audit", "--omit=dev", "--json"]));
-assert.equal(audit.metadata.vulnerabilities.total, 0, "production audit must be clean");
+verifyAudit(packageRoot, "package-audit.json");
 
 const packDirectory = mkdtempSync(join(tmpdir(), "demos-native-pack-"));
 const packed = JSON.parse(npm([
@@ -76,9 +89,7 @@ npm([
   join(packDirectory, entry.filename),
 ], consumer);
 verifyConsumerSboms((args) => npm(args, consumer), recordEvidence);
-const consumerAudit = JSON.parse(npm(["audit", "--omit=dev", "--json"], consumer));
-recordEvidence("audit.json", consumerAudit);
-assert.equal(consumerAudit.metadata.vulnerabilities.total, 0);
+verifyAudit(consumer, "audit.json");
 const smokeModule = join(consumer, "smoke.mjs");
 writeFileSync(smokeModule, [
   'import { Demos, StorageProgram } from "@demosnetwork/demos-native";',
