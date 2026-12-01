@@ -369,6 +369,17 @@ function assertBroadcastAccepted(
     const detail =
         typeof body === "string" ? body : JSON.stringify(body ?? null)
     throw new Error(
-        `[programmatic-tx] broadcast was not accepted (${String(broadcast?.result)}) for ${hash}: ${detail}`,
+        `[programmatic-tx] broadcast was not accepted (${formatResult(broadcast?.result)}) for ${hash}: ${detail}`,
     )
+}
+
+function formatResult(result: unknown): string {
+    if (
+        typeof result === "string" ||
+        typeof result === "number" ||
+        typeof result === "boolean"
+    ) {
+        return String(result)
+    }
+    return JSON.stringify(result ?? null)
 }

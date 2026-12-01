@@ -141,17 +141,20 @@ function accountBroadcast(
         }
     )._accountBroadcastNonce
     if (typeof account !== "function") return
-    const outcome =
-        delivery === "accepted"
-            ? "accepted"
-            : delivery === "refused"
-              ? "refused"
-              : "unknown"
     account.call(
         demos,
         validationData?.response?.data?.transaction,
-        outcome,
+        sequencerOutcome(delivery),
     )
+}
+
+/** `unsent` stays outstanding. Only a 4xx refusal returns the nonce. */
+function sequencerOutcome(
+    delivery: BroadcastDelivery,
+): "accepted" | "unknown" | "refused" {
+    if (delivery === "accepted") return "accepted"
+    if (delivery === "refused") return "refused"
+    return "unknown"
 }
 
 /**
