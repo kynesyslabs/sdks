@@ -2,16 +2,18 @@ import { exec } from 'child_process';
 import { promisify } from 'util';
 import path from 'path';
 import fs from 'fs';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath } from 'url';
 
 const execAsync = promisify(exec);
-const moduleDirectory = path.dirname(fileURLToPath(import.meta.url));
 
 export class PasskeyGenerator {
     private scriptPath: string;
 
     constructor() {
         // Assuming the generate.sh script is in the same directory as this file
+        // Resolved here, not at import: the root entry pulls this module into
+        // browser bundles, where `url` is a polyfill without fileURLToPath.
+        const moduleDirectory = path.dirname(fileURLToPath(import.meta.url));
         this.scriptPath = path.join(moduleDirectory, 'hmywallet/generate.sh');
     }
 
@@ -37,7 +39,6 @@ export class PasskeyGenerator {
             console.log(`Successfully generated a passkey!`);
             // Read the private key from the file
             const privateKey = fs.readFileSync('hmywallet/private_key.txt', 'utf8');
-            console.log(`Private key: ${privateKey}`);
             fs.rmSync('hmywallet/private_key.txt');
             return privateKey;
 

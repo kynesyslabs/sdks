@@ -2,7 +2,7 @@
 
 Status: public implementation input to DACS-Standard issue #351. This profile
 is not normative DACS-3 until the Standard adopts it. The implemented import is
-`@kynesyslabs/demos-native/transcript-encryption`.
+`@demosnetwork/demos-native/transcript-encryption`.
 
 ## 1. Suite selection and change control
 

@@ -30,6 +30,8 @@ export {
 // Export all specific transaction types
 export {
     L2PSTransaction,
+    type L2PSTransferSettlement,
+    type L2PSInnerSendPayload,
     Web2Transaction,
     CrosschainTransaction,
     NativeTransaction,
@@ -61,11 +63,20 @@ export {
     ValidatorUnstakePayload,
     ValidatorExitTransaction,
     ValidatorExitPayload,
+    ValidatorChallengeTransaction,
+    ValidatorChallengePayload,
+    ValidatorNftProof,
     // Stackable-genesis governance (Phase 1 / upgradable_network)
     NetworkUpgradeTransaction,
     NetworkUpgradePayload,
     NetworkUpgradeVoteTransaction,
     NetworkUpgradeVotePayload,
+    // Atomic DemosWork
+    AtomicWorkTransaction,
+    type AtomicWorkTransactionContent,
+    type AtomicWorkPayload,
+    type AtomicWorkEdit,
+    type AtomicWorkTransfer,
 } from "./blockchain/TransactionSubtypes/index.js"
 
 // L2PSEncryptedPayload removed to avoid circular dependency - import directly from @/l2ps
@@ -191,6 +202,9 @@ export {
     GCREditValidatorStake,
     GCREditNetworkUpgrade,
     GCREditNetworkUpgradeVote,
+    GCREditResourceSlot,
+    GCREditWorkAttempt,
+    GCREditStoragePut,
     Web2GCRData,
     XmGCRData,
     XmGCRIdentityData,

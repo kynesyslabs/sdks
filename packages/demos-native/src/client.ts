@@ -1,10 +1,20 @@
+/// <reference types="node" preserve="true" />
 import {
   createHash,
+  createPrivateKey,
+  createPublicKey,
   hkdfSync,
+  type KeyObject,
+  sign as cryptoSign,
 } from "node:crypto";
-import forge from "node-forge";
 import { mnemonicToSeedSync, validateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
+import {
+  DEFAULT_RPC_MAX_RESPONSE_BYTES,
+  DEFAULT_RPC_TIMEOUT_MS,
+  fetchBounded,
+  NonRetryableRpcError,
+} from "./bounded-fetch.js";
 import {
   STORAGE_PROGRAM_CONSTANTS,
   type StorageProgramPayload,
@@ -24,11 +34,57 @@ import type {
 const OS_PER_DEM = 1_000_000_000n;
 const FAILURE_CACHE_MS = 30_000;
 const RETRYABLE_STATUS = new Set([502, 503, 504]);
+// Node's fetch (undici) fails a request after 300 s without headers, as a
+// retryable error, so a longer deadline would never fire.
+const MAX_RPC_TIMEOUT_MS = 300_000;
 
-class NonRetryableRpcError extends Error {}
+/** Per-request bounds for the native client's RPC reads. */
+export interface DemosOptions {
+  /** Deadline for each RPC request, headers and body, in ms (default 120 000, at most 300 000). */
+  rpcTimeoutMs?: number;
+  /** Largest RPC response body accepted, in bytes (default 64 MiB). */
+  rpcMaxResponseBytes?: number;
+}
 
-type NativeBuffer = forge.pki.ed25519.NativeBuffer;
+function boundOption(
+  value: number | undefined,
+  fallback: number,
+  maximum: number,
+  label: string,
+): number {
+  const selected = value ?? fallback;
+  if (!Number.isSafeInteger(selected) || selected < 1 || selected > maximum) {
+    throw new TypeError(`${label} must be an integer from 1 to ${maximum}`);
+  }
+  return selected;
+}
+
+type NativeBuffer = Buffer;
+// privateKey is the 64-byte seed || publicKey form.
 type KeyPair = { publicKey: NativeBuffer; privateKey: NativeBuffer };
+
+// DER prefix of a PKCS#8 Ed25519 private key; the 32-byte seed follows it.
+const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
+
+function ed25519PrivateKey(seed: Uint8Array): KeyObject {
+  return createPrivateKey({
+    key: Buffer.concat([ED25519_PKCS8_PREFIX, seed]),
+    format: "der",
+    type: "pkcs8",
+  });
+}
+
+function ed25519KeyPair(seed: Uint8Array): KeyPair {
+  const spki = createPublicKey(ed25519PrivateKey(seed)).export({
+    format: "der",
+    type: "spki",
+  });
+  const publicKey = Buffer.from(spki.subarray(spki.length - 32));
+  return {
+    publicKey,
+    privateKey: Buffer.concat([Buffer.from(seed), publicKey]),
+  };
+}
 
 function sha256Hex(value: string | Uint8Array): string {
   return createHash("sha256").update(value).digest("hex");
@@ -126,6 +182,7 @@ function emptyTransaction(): Transaction {
         additional_fee: 0,
         rpc_address: null,
       },
+      reference_block: 0,
     },
     signature: null,
     hash: "",
@@ -249,6 +306,15 @@ function deriveKeyPair(secret: string | Uint8Array): KeyPair {
   let source: string | Uint8Array | null = null;
   if (typeof secret === "string") {
     const trimmed = secret.trim();
+    // validateMnemonic applies NFKD itself, so a phrase with full-width
+    // letters or ideographic spaces passes it yet hashes to another address.
+    const canonical = trimmed.normalize("NFKD") === trimmed &&
+      validateMnemonic(trimmed, wordlist);
+    if (/\s/.test(trimmed) && !canonical) {
+      throw new Error(
+        "Invalid recovery phrase: check the spelling, order and checksum of the words",
+      );
+    }
     source = validateMnemonic(trimmed, wordlist)
       ? trimmed
       : mnemonicToSeedSync(trimmed);
@@ -270,7 +336,7 @@ function deriveKeyPair(secret: string | Uint8Array): KeyPair {
   const ed25519Seed = createHash("sha256")
     .update(legacySeedString)
     .digest();
-  return forge.pki.ed25519.generateKeyPair({ seed: ed25519Seed });
+  return ed25519KeyPair(ed25519Seed);
 }
 
 class Ed25519Authority {
@@ -291,7 +357,7 @@ class Ed25519Authority {
 
   async getIdentity(algorithm: string): Promise<KeyPair> {
     if (algorithm !== "ed25519") {
-      throw new Error("@kynesyslabs/demos-native supports only ed25519");
+      throw new Error("@demosnetwork/demos-native supports only ed25519");
     }
     if (!this.keyPair) throw new Error("Wallet not connected");
     return this.keyPair;
@@ -307,14 +373,15 @@ class Ed25519Authority {
     publicKey: NativeBuffer;
   }> {
     if (algorithm !== "ed25519") {
-      throw new Error("@kynesyslabs/demos-native supports only ed25519");
+      throw new Error("@demosnetwork/demos-native supports only ed25519");
     }
     if (!this.keyPair) throw new Error("Wallet not connected");
-    const signature = forge.pki.ed25519.sign({
-      message: new TextDecoder().decode(data),
-      encoding: "utf8",
-      privateKey: this.keyPair.privateKey,
-    });
+    // Signs the bytes' UTF-8 decoding, re-encoded, exactly as earlier releases
+    // did, so signatures over non-UTF-8 input stay the same.
+    const message = Buffer.from(new TextDecoder().decode(data), "utf8");
+    const signature = new Uint8Array(
+      cryptoSign(null, message, ed25519PrivateKey(this.keyPair.privateKey.subarray(0, 32))),
+    );
     return {
       algorithm: "ed25519",
       signature,
@@ -480,6 +547,23 @@ export class Demos {
   private networkInfo: NetworkInfo | null = null;
   private networkInfoRpc: string | null = null;
   private networkFailureAt = 0;
+  private readonly rpcTimeoutMs: number;
+  private readonly rpcMaxResponseBytes: number;
+
+  constructor(options?: DemosOptions) {
+    this.rpcTimeoutMs = boundOption(
+      options?.rpcTimeoutMs,
+      DEFAULT_RPC_TIMEOUT_MS,
+      MAX_RPC_TIMEOUT_MS,
+      "rpcTimeoutMs",
+    );
+    this.rpcMaxResponseBytes = boundOption(
+      options?.rpcMaxResponseBytes,
+      DEFAULT_RPC_MAX_RESPONSE_BYTES,
+      Number.MAX_SAFE_INTEGER,
+      "rpcMaxResponseBytes",
+    );
+  }
 
   get walletConnected(): boolean {
     return this.crypto.connected;
@@ -507,9 +591,12 @@ export class Demos {
         "Content-Type": "application/json",
       };
       if (this.walletConnected) Object.assign(headers, await this.authHeaders());
-      const response = await fetch(
+      const { response, text } = await fetchBounded(
         `${this.requireRpc()}/storage-program/${encodeURIComponent(address)}`,
         { headers },
+        true,
+        this.rpcTimeoutMs,
+        this.rpcMaxResponseBytes,
       );
       if (!response.ok) {
         const error = new Error(`Demos storage read failed with HTTP ${response.status}`) as Error & {
@@ -518,7 +605,7 @@ export class Demos {
         error.response = { status: response.status };
         throw error;
       }
-      return await response.json() as StorageProgramResponse;
+      return JSON.parse(text) as StorageProgramResponse;
     },
   };
 
@@ -572,7 +659,13 @@ export class Demos {
 
   /** Connect to an HTTP(S) Demos RPC after a successful liveness request. */
   async connect(rpcUrl: string): Promise<boolean> {
-    const response = await fetch(rpcUrl);
+    const { response } = await fetchBounded(
+      rpcUrl,
+      {},
+      false,
+      this.rpcTimeoutMs,
+      this.rpcMaxResponseBytes,
+    );
     if (!response.ok) throw new Error(`Demos RPC failed with HTTP ${response.status}`);
     if (this.rpcUrl !== rpcUrl) {
       this.networkInfo = null;
@@ -658,14 +751,20 @@ export class Demos {
     headers: Record<string, string>,
     body: string,
   ): Promise<RpcResponse> {
-    const response = await fetch(rpc, { method: "POST", headers, body });
+    const { response, text } = await fetchBounded(
+      rpc,
+      { method: "POST", headers, body },
+      true,
+      this.rpcTimeoutMs,
+      this.rpcMaxResponseBytes,
+    );
     if (!response.ok) {
       const message = `Demos RPC failed with HTTP ${response.status}`;
       if (RETRYABLE_STATUS.has(response.status)) throw new Error(message);
       throw new NonRetryableRpcError(message);
     }
     try {
-      return await response.json() as RpcResponse;
+      return JSON.parse(text) as RpcResponse;
     } catch {
       throw new NonRetryableRpcError(
         "Demos RPC returned an invalid JSON response",
@@ -933,6 +1032,15 @@ export class Demos {
     } else {
       this.applyFallbackFee(transaction);
     }
+    // Read for every signature: the node counts the transaction's lifetime
+    // from this signed height and refuses a transaction without one.
+    const head = await this.nodeCall("getLastBlockNumber");
+    if (!Number.isSafeInteger(head) || (head as number) < 0) {
+      throw new TypeError(
+        "Demos block height is unavailable; refusing to sign",
+      );
+    }
+    transaction.content.reference_block = head as number;
     const serialized = serializeTransactionContent(
       transaction.content,
       activated,
@@ -955,9 +1063,13 @@ export class Demos {
    */
   async transfer(to: string, amountOs: bigint): Promise<Transaction> {
     if (amountOs < 0n) throw new Error("amount must be non-negative");
-    const postFork = Boolean(
-      (await this.getNetworkInfo())?.forks?.osDenomination?.activated,
-    );
+    const postFork = (await this.getNetworkInfo())?.forks?.osDenomination
+      ?.activated;
+    if (typeof postFork !== "boolean") {
+      throw new TypeError(
+        "Demos denomination-fork state is unavailable; refusing to sign",
+      );
+    }
     if (!postFork && amountOs % OS_PER_DEM !== 0n) {
       throw new Error("sub-DEM precision is unsupported by the target node");
     }

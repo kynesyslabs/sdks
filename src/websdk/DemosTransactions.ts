@@ -1,4 +1,9 @@
 import forge from "node-forge"
+import { AtomicWorkPayload } from "@/types/blockchain/TransactionSubtypes/AtomicWorkTransaction"
+import type {
+    ValidatorNftProof,
+    ValidatorStakePayload,
+} from "@/types/blockchain/TransactionSubtypes/ValidatorStakeTransaction"
 
 import { Demos } from "./demosclass"
 import { sha256 } from "./utils/sha256"
@@ -8,7 +13,7 @@ import type { SigningAlgorithm, Transaction } from "@/types"
 import type { L2PSHashPayload } from "@/types/blockchain/TransactionSubtypes/L2PSHashTransaction"
 import type { NetworkParameters } from "@/types/blockchain/NetworkParameters"
 import { IKeyPair } from "./types/KeyPair"
-import { GCRGeneration } from "./GCRGeneration"
+import { GCRGeneration, isSolanaBase58 } from "./GCRGeneration"
 import { _required as required } from "./utils/required"
 import { RPCResponse, RPCResponseWithValidityData } from "@/types/communication/rpc"
 import { Cryptography } from "@/encryption"
@@ -17,8 +22,10 @@ import { Enigma } from "@/encryption/PQC/enigma"
 import { BroadcastTimeoutError } from "./BroadcastTimeoutError"
 import { BroadcastFailedError } from "./BroadcastFailedError"
 import { serializeTransactionContent } from "@/denomination/serializerGate"
+import { txSignaturePreimage } from "./utils/txSignaturePreimage"
 import { OS_PER_DEM } from "@/denomination"
-import { resolveNonce } from "@/utils"
+import { isNftValidatorGatingActive } from "@/denomination/networkInfo"
+import { normalizeHexAddress, resolveNonce } from "@/utils"
 
 // Connection-error codes indicating the request never reached the node.
 // HTTP 5xx is intentionally NOT in this set: a 5xx means the server did
@@ -29,6 +36,32 @@ const NO_SERVER_CONTACT_CODES = new Set([
     "ECONNRESET",
     "ETIMEDOUT",
 ])
+
+/**
+ * Whether the connected network backs validator seats with NFTs. A node that
+ * cannot report its forks is treated as without the fork, the same reading
+ * `sign()` makes when it decides whether seat txs carry a gas edit.
+ */
+async function nftValidatorGatingActive(demos: Demos): Promise<boolean> {
+    try {
+        return isNftValidatorGatingActive(await demos.getNetworkInfo())
+    } catch {
+        return false
+    }
+}
+
+/** The proof as the node reads it, or a throw naming the malformed field. */
+function checkedNftProof(nft: ValidatorNftProof): ValidatorNftProof {
+    if (nft === null || typeof nft !== "object") {
+        throw new Error("nft must be an object with mint, owner and proofTx")
+    }
+    for (const key of ["mint", "owner", "proofTx"] as const) {
+        if (!isSolanaBase58(nft[key])) {
+            throw new Error(`nft.${key} must be a base58 Solana address or signature`)
+        }
+    }
+    return { mint: nft.mint, owner: nft.owner, proofTx: nft.proofTx }
+}
 
 export const DemosTransactions = {
     // REVIEW All this part
@@ -133,6 +166,67 @@ export const DemosTransactions = {
         return await demos.sign(tx)
     },
     /**
+     * Create a signed `atomicWork` transaction: one Work whose edits and
+     * transfers the node applies all together or not at all.
+     *
+     * The payload is signed as given; the node regenerates the edits from it
+     * and refuses the transaction if they differ from what was shipped.
+     * Transfer amounts are OS, as decimal strings.
+     *
+     * ⚠️ Only signs — broadcast with `demos.confirm` + `demos.broadcast`.
+     */
+    async atomicWork(
+        payload: AtomicWorkPayload,
+        demos: Demos,
+        options?: { nonce?: number },
+    ) {
+        required(demos.keypair, "Wallet not connected")
+
+        // The pre-fork wire format rewrites every edit amount as a DEM number,
+        // while the node regenerates the transfer edits with the OS strings
+        // in the payload, so the edits would never match (and sub-DEM
+        // amounts would be truncated). A Work is post-fork only.
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        if (!(await (demos as any)._isPostForkCached())) {
+            throw new Error(
+                "[DemosTransactions] atomicWork needs a node past the osDenomination fork",
+            )
+        }
+
+        const tx = DemosTransactions.empty()
+        const { publicKey } = await demos.crypto.getIdentity("ed25519")
+        const publicKeyHex = uint8ArrayToHex(publicKey as Uint8Array)
+        const nonce = await resolveNonce(
+            options?.nonce,
+            () => demos.getAddressNonce(publicKeyHex),
+            demos._nonceReserver(publicKeyHex),
+        )
+
+        tx.content.to = publicKeyHex.startsWith("0x") ? publicKeyHex : "0x" + publicKeyHex
+        tx.content.nonce = nonce
+        tx.content.amount = 0
+        tx.content.type = "atomicWork"
+        tx.content.timestamp = Date.now()
+        // Recipients are signed lowercase: the node keys accounts by the
+        // exact string and regenerates the credits from this payload, so a
+        // recipient in upper case would be paid into an account no wallet
+        // owns. Anything that is not a string is left for GCRGeneration to
+        // refuse.
+        const signed: AtomicWorkPayload = Array.isArray(payload.transfers)
+            ? {
+                  ...payload,
+                  transfers: payload.transfers.map(t =>
+                      typeof t?.to === "string"
+                          ? { ...t, to: normalizeHexAddress(t.to) }
+                          : t,
+                  ),
+              }
+            : payload
+        tx.content.data = ["atomicWork", signed]
+
+        return await demos.sign(tx)
+    },
+    /**
      * Convert a legacy DEM `number` input to an OS `bigint` for internal
      * carrying. Only whole-DEM `number` inputs are accepted on this
      * legacy path — fractional DEM is rejected with a clear error
@@ -184,9 +278,23 @@ export const DemosTransactions = {
      * Signs a transaction after hashing its content.
      *
      * @deprecated Use demos.sign(tx) instead
-     * 
+     *
+     * This path has no `Demos` instance and so cannot ask the node anything:
+     * it assumes the pre-fork wire shape, and unless `chainId` is passed it
+     * signs the legacy bare-hash preimage. A node that has activated
+     * `signatureDomain` verifies `demos-tx:v1:<chainId>:<hash>` instead and
+     * rejects what this produces. Callers who cannot move to `demos.sign(tx)`
+     * yet should read the chain id from `getNetworkInfo` and pass it here
+     * once the fork is active on their target network.
+     *
      * @param raw_tx - The transaction to be signed.
      * @param keypair - The keypair to use for signing.
+     * @param options.algorithm - The algorithm related to the keypair.
+     * @param options.chainId - The network id to bind the signature to. Omit
+     *   for the legacy preimage, which only pre-fork nodes accept.
+     * @param options.referenceBlock - The current chain height, from
+     *   `getLastBlockNumber`. Required: this signer cannot read it, and the
+     *   node refuses a transaction signed without one.
      * @returns A Promise that resolves to the signed transaction.
      */
     sign: async function (
@@ -194,14 +302,22 @@ export const DemosTransactions = {
         keypair: IKeyPair,
         options: {
             algorithm: SigningAlgorithm
+            chainId?: number
+            referenceBlock: number
         },
     ): Promise<Transaction> {
         required(keypair, "Private key not provided")
 
-        if (!options || !options.algorithm) {
-            options = {
-                algorithm: "ed25519",
-            }
+        const referenceBlock = options?.referenceBlock
+        if (!Number.isSafeInteger(referenceBlock) || referenceBlock < 0) {
+            throw new Error(
+                "sign: options.referenceBlock must be the current chain height",
+            )
+        }
+        raw_tx.content.reference_block = referenceBlock
+
+        if (!options.algorithm) {
+            options = { ...options, algorithm: "ed25519" }
         }
 
         // REVIEW If for some reason the tx timestamp is not set, we set it to the current time
@@ -231,8 +347,17 @@ export const DemosTransactions = {
         // the bytes we just signed. See the equivalent block in
         // `Demos.sign` for the full rationale (myc#13).
         raw_tx.content = JSON.parse(serialized) as Transaction["content"]
+        // Built through the shared helper so these bytes cannot drift from
+        // the ones `Demos.sign` and the node produce.
+        const signedBytes = new TextDecoder().decode(
+            txSignaturePreimage(
+                raw_tx.hash,
+                options.chainId ?? 0,
+                typeof options.chainId === "number",
+            ),
+        )
         raw_tx.signature = await DemosTransactions.signWithAlgorithm(
-            raw_tx.hash,
+            signedBytes,
             keypair,
             { algorithm: options.algorithm },
         )
@@ -382,7 +507,10 @@ export const DemosTransactions = {
      * @param opts.failFastOnBroadcastError - If true, throw `BroadcastFailedError`
      *   immediately when the broadcast can't contact the node. Defaults to false.
      *
-     * @returns The original broadcast response and the terminal status.
+     * @returns The transaction hash, the original broadcast response, and the
+     *   terminal status. The hash is the node-recalculated one the status polls
+     *   ran against, so it is the identifier an explorer or a later
+     *   `getTransactionStatus` call will resolve.
      */
     broadcastAndWait: async function (
         validationData: RPCResponseWithValidityData,
@@ -393,6 +521,7 @@ export const DemosTransactions = {
             failFastOnBroadcastError?: boolean
         },
     ): Promise<{
+        hash: string
         broadcast: RPCResponse
         status: { state: "included" | "failed"; blockNumber?: number }
     }> {
@@ -497,6 +626,7 @@ export const DemosTransactions = {
                     const blockNumber: number | undefined =
                         (statusRes as any).blockNumber
                     return {
+                        hash: txHash,
                         broadcast: broadcastRes,
                         status: { state, blockNumber },
                     }
@@ -627,16 +757,23 @@ export const DemosTransactions = {
      * Create a signed `validatorStake` transaction. Used both for initial
      * validator registration and to top up an existing stake.
      *
+     * Without `nftValidatorGating` a seat is bonded DEM: `amount` must be
+     * positive and no NFT proof is accepted. Under the fork a seat is backed by
+     * a Solana node NFT: `amount` must be "0", and the stake that creates the
+     * validator carries `options.nft`.
+     *
      * @param amount - Stake amount in base-unit DEMOS, encoded as a bigint string.
      * @param connectionUrl - Validator's public endpoint (required on first stake;
      *                        subsequent top-ups may overwrite it).
      * @param demos - The demos instance (for nonce + signing).
+     * @param options.nft - NFT proof, required on the stake that creates the
+     *                      validator under `nftValidatorGating`, omitted otherwise.
      */
     async stake(
         amount: string,
         connectionUrl: string,
         demos: Demos,
-        options?: { nonce?: number },
+        options?: { nonce?: number; nft?: ValidatorNftProof },
     ) {
         required(demos.keypair, "Wallet not connected")
         required(amount, "Stake amount is required")
@@ -645,8 +782,22 @@ export const DemosTransactions = {
                 "Invalid stake amount: expected a non-negative bigint-encoded string",
             )
         }
-        if (BigInt(amount) <= 0n) {
-            throw new Error("Stake amount must be greater than 0")
+        const nftGating = await nftValidatorGatingActive(demos)
+        if (nftGating) {
+            if (BigInt(amount) !== 0n) {
+                throw new Error(
+                    "Stake amount must be 0 on this network (nftValidatorGating): a seat is backed by its NFT, not by DEM",
+                )
+            }
+        } else {
+            if (options?.nft !== undefined) {
+                throw new Error(
+                    "This network does not back validator seats with NFTs (nftValidatorGating is not active); stake DEM without an nft proof",
+                )
+            }
+            if (BigInt(amount) <= 0n) {
+                throw new Error("Stake amount must be greater than 0")
+            }
         }
         required(connectionUrl, "Connection URL is required")
         try {
@@ -656,6 +807,8 @@ export const DemosTransactions = {
                 "Invalid connectionUrl: expected an absolute URL (e.g. https://node.example)",
             )
         }
+        const nft =
+            options?.nft !== undefined ? checkedNftProof(options.nft) : undefined
 
         const tx = DemosTransactions.empty()
         const { publicKey } = await demos.crypto.getIdentity("ed25519")
@@ -673,7 +826,63 @@ export const DemosTransactions = {
         tx.content.amount = 0
         tx.content.type = "validatorStake"
         tx.content.timestamp = Date.now()
-        tx.content.data = ["validatorStake", { amount, connectionUrl }]
+        const payload: ValidatorStakePayload = { amount, connectionUrl }
+        if (nft !== undefined) payload.nft = nft
+        tx.content.data = ["validatorStake", payload]
+
+        return await demos.sign(tx)
+    },
+
+    /**
+     * Create a signed `validatorChallenge` transaction (`nftValidatorGating`
+     * only). Any account may submit one; the network evicts `validator` when
+     * `evidenceTx` is a finalized Solana transfer that moved its NFT out of the
+     * recorded wallet, and only while the seat still rests on `proofTx`.
+     */
+    async challengeValidator(
+        validator: string,
+        evidenceTx: string,
+        proofTx: string,
+        demos: Demos,
+        options?: { nonce?: number },
+    ) {
+        required(demos.keypair, "Wallet not connected")
+        if (typeof validator !== "string" || !/^(0x)?[0-9a-fA-F]{64}$/.test(validator)) {
+            throw new Error("Validator address must be a 32-byte ed25519 hex address")
+        }
+        if (!isSolanaBase58(evidenceTx)) {
+            throw new Error("evidenceTx must be a base58 Solana transaction signature")
+        }
+        if (!isSolanaBase58(proofTx)) {
+            throw new Error("proofTx must be a base58 Solana transaction signature")
+        }
+        if (!(await nftValidatorGatingActive(demos))) {
+            throw new Error(
+                "validatorChallenge needs nftValidatorGating active on the network; this network refuses the transaction type",
+            )
+        }
+        // The node keys validators by lowercase 0x hex and reads the payload
+        // address lowercased, so the evict edit must name the same spelling.
+        const target = normalizeHexAddress(validator)
+
+        const tx = DemosTransactions.empty()
+        const { publicKey } = await demos.crypto.getIdentity("ed25519")
+        const publicKeyHex = uint8ArrayToHex(publicKey as Uint8Array)
+        const nonce = await resolveNonce(
+            options?.nonce,
+            () => demos.getAddressNonce(publicKeyHex),
+            demos._nonceReserver(publicKeyHex),
+        )
+
+        tx.content.to = target
+        tx.content.nonce = nonce
+        tx.content.amount = 0
+        tx.content.type = "validatorChallenge"
+        tx.content.timestamp = Date.now()
+        tx.content.data = [
+            "validatorChallenge",
+            { validator: target, evidenceTx, proofTx },
+        ]
 
         return await demos.sign(tx)
     },

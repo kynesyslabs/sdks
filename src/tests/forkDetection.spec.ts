@@ -1,5 +1,8 @@
-import { Demos } from "@/websdk/demosclass"
-import { SubDemPrecisionError } from "@/denomination/networkInfo"
+import { Demos } from "@/websdk"
+import {
+    NetworkInfoUnavailableError,
+    SubDemPrecisionError,
+} from "@/denomination/networkInfo"
 
 // REVIEW: P4 commit 4 — fork-detection + sub-DEM rejection + warn-once
 // integration tests. We mock `Demos.nodeCall` to drive the cached
@@ -108,8 +111,7 @@ describe("Demos.getNetworkInfo — failure fallback", () => {
         expect(warnSpy).toHaveBeenCalledTimes(1)
         const arg = warnSpy.mock.calls[0]![0] as string
         expect(arg).toContain("getNetworkInfo unavailable on target node")
-        expect(arg).toContain("assuming pre-fork wire format")
-        expect(arg).toContain("deprecated and will be removed in v4")
+        expect(arg).toContain("NetworkInfoUnavailableError")
     })
 
     test("returns null and warns exactly once on malformed response", async () => {
@@ -218,7 +220,7 @@ describe("Demos sub-DEM precision guard", () => {
         expect(err.message).toContain("234567890 OS")
     })
 
-    test("RPC-failed node: treated as pre-fork, sub-DEM rejected", async () => {
+    test("RPC-failed node: refused as unavailable, not as pre-fork", async () => {
         // Silence the warn for this test.
         const warnSpy = jest
             .spyOn(console, "warn")
@@ -233,7 +235,7 @@ describe("Demos sub-DEM precision guard", () => {
         } catch (e) {
             caught = e
         }
-        expect(caught).toBeInstanceOf(SubDemPrecisionError)
+        expect(caught).toBeInstanceOf(NetworkInfoUnavailableError)
 
         warnSpy.mockRestore()
     })

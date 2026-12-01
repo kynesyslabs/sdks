@@ -1,4 +1,4 @@
-# `@kynesyslabs/demos-native`
+# `@demosnetwork/demos-native`
 
 A dependency-minimal, Node ESM Demos client for native DEM transfers, L2PS
 messaging, Storage Programs, public identity reads and DAHR requests. It exists
@@ -6,10 +6,10 @@ for services that must not install the full multichain
 `@kynesyslabs/demosdk` dependency graph.
 
 ```ts
-import { Demos } from "@kynesyslabs/demos-native";
-import { StorageProgram } from "@kynesyslabs/demos-native/storage";
-import { Identities } from "@kynesyslabs/demos-native/identity-read";
-import { L2PSMessagingPeer } from "@kynesyslabs/demos-native/messaging";
+import { Demos } from "@demosnetwork/demos-native";
+import { StorageProgram } from "@demosnetwork/demos-native/storage";
+import { Identities } from "@demosnetwork/demos-native/identity-read";
+import { L2PSMessagingPeer } from "@demosnetwork/demos-native/messaging";
 
 const demos = new Demos();
 await demos.connect(process.env.DEMOS_RPC!);
@@ -17,8 +17,15 @@ await demos.connectWallet(process.env.DEMOS_WALLET_MNEMONIC!);
 
 const signed = await demos.transfer(recipient, 1_000_000_000n);
 const validity = await demos.confirm(signed);
-await demos.broadcast(validity);
+const broadcast = await demos.broadcast(validity);
+if (broadcast.result !== 200) {
+  throw new Error(`Broadcast not acknowledged (RPC result ${broadcast.result})`);
+}
 ```
+
+A 200 result acknowledges submission, not inclusion in a block. If the reply
+is lost, the node may still have accepted the transfer. Reconcile its status
+rather than automatically submitting it again.
 
 The package intentionally supports only Demos Ed25519 authority. It does not
 ship cross-chain adapters, Rubic, TLSNotary, PQC signers or the full
@@ -32,6 +39,16 @@ The `Demos` class preserves the DACS-used `demosdk` surface:
 - Storage Program signing and authenticated readback;
 - public and reverse identity lookups through `Identities`;
 - DAHR create/start flow through `demos.web2.createDahr()`.
+
+Each RPC request of a `Demos` client (`connect()`, calls,
+`storagePrograms.read()`) and of the static `StorageProgram.getByAddress()`
+and `StorageProgram.searchByName()` reads must finish within 120 s, response
+body included, and a response body may be at most 64 MiB. Either bound fails
+the request with an error naming the URL's origin and path (not its query
+string or hash). Set them for a `Demos` client with
+`new Demos({ rpcTimeoutMs, rpcMaxResponseBytes })`; `rpcTimeoutMs` may be 1 to
+300 000 ms, because Node's `fetch` already fails a request after 300 s without
+response headers. The static `StorageProgram` reads always use the defaults.
 
 Amounts passed to `transfer()` are OS `bigint` values (1 DEM = 10^9 OS).
 Transactions retain the current pre-/post-denomination-fork wire serializer and
@@ -63,15 +80,16 @@ encryption format.
 
 The `channel-codec` subpath implements the proposed DACS-3 v0.6 current wire
 from DACS-Standard PR #367 at commit
-`10e1b3d697747b82c9372693a2a6e8383e7b2c87`. It is provisional until that
-Standard change is adopted; do not claim current DACS-3 conformance before
-then.
+`10e1b3d697747b82c9372693a2a6e8383e7b2c87`. The adopted revision contains 55 current/dispatch
+vectors. This provisional implementation is tested against the 42 vectors
+in the earlier revision. Compatibility with the 13 additional vectors is
+pending verification.
 
 ```ts
 import {
   createCanonicalChannelMessage,
   verifyCanonicalChannelMessage,
-} from "@kynesyslabs/demos-native/channel-codec";
+} from "@demosnetwork/demos-native/channel-codec";
 
 const message = await createCanonicalChannelMessage(unsignedMessage, {
   signer: primaryClaim,

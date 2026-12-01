@@ -45,7 +45,42 @@ export interface ForkStatus {
 export interface NetworkInfo {
     forks: {
         osDenomination: ForkStatus
+        /**
+         * Transaction signatures cover `demos-tx:v1:<chainId>:<hash>` once
+         * active, instead of the bare hash. Optional: a node older than the
+         * fork does not report it, and the SDK then keeps signing the legacy
+         * preimage.
+         */
+        signatureDomain?: ForkStatus
+        /**
+         * Nodes refuse TLSNotary identity links they cannot verify. Optional
+         * like every fork added after the field was introduced.
+         */
+        tlsnProofEnforcement?: ForkStatus
+        /**
+         * Nodes verify TLSNotary presentations against the notary keys of
+         * the fork payload, so TLSN identity links and stored proofs are
+         * accepted again, bound to their sender.
+         */
+        tlsnVerified?: ForkStatus
+        /**
+         * Nodes link GitHub, Discord and Twitter accounts through TLSNotary
+         * only and refuse the web2 proof-URL path for them.
+         */
+        keylessWeb2Identity?: ForkStatus
+        /**
+         * Validator seats are backed by a Solana node NFT instead of bonded
+         * DEM: a stake carries amount 0 and an NFT proof, seat transactions
+         * pay no gas, and `validatorChallenge` evicts a seat whose NFT moved.
+         */
+        nftValidatorGating?: ForkStatus
     }
+    /**
+     * Network identity from the node's genesis. Bound into the signature
+     * preimage once `signatureDomain` is active, which is what stops a
+     * transaction signed for one network from replaying on another.
+     */
+    chainId?: number | null
 }
 
 /**
@@ -81,4 +116,29 @@ export class SubDemPrecisionError extends Error {
         this.amountOs = amountOs
         this.subDemRemainderOs = subDemRemainderOs
     }
+}
+
+/**
+ * Thrown before anything is signed when the connected node never answered
+ * `getNetworkInfo`. The SDK used to assume a pre-fork node in that case and
+ * then failed with a misleading `SubDemPrecisionError` or a signature the
+ * node rejects; every live network reports its forks, so a missing answer
+ * means the node is down, rate-limiting this client, or not a Demos node.
+ */
+export class NetworkInfoUnavailableError extends Error {
+    /** The RPC the SDK asked. */
+    readonly rpcUrl: string | null
+
+    constructor(rpcUrl: string | null) {
+        super(
+            `Could not read the network rules (getNetworkInfo) from ${rpcUrl ?? "the connected node"}: the node did not answer or refused the request (down, rate-limited, or not a Demos node). Nothing was signed; retry, or connect to another node.`,
+        )
+        this.name = "NetworkInfoUnavailableError"
+        this.rpcUrl = rpcUrl
+    }
+}
+
+/** Whether the network backs validator seats with NFTs (`nftValidatorGating`). */
+export function isNftValidatorGatingActive(info: NetworkInfo | null | undefined): boolean {
+    return info?.forks?.nftValidatorGating?.activated === true
 }

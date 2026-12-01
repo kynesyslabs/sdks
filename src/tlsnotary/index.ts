@@ -54,6 +54,8 @@
  * ```
  */
 
+import "./tlsn-wasm-compat.js"
+
 // Core TLSNotary class for attestation
 export { TLSNotary } from "./TLSNotary"
 
@@ -91,7 +93,54 @@ export type {
 export { default } from "./TLSNotary"
 
 // Helper function exports
-export { calculateStorageFee } from "./helpers"
+export { calculateStorageFee, presentationByteLength } from "./helpers"
+
+// Reveal ranges computed from the transcript, and the sender binding header
+export {
+    TLSN_BIND_HEADER,
+    TLSN_BIND_DOMAIN,
+    buildBindValue,
+    withBindHeader,
+    parseHttpMessage,
+    parseHttpResponses,
+    mergeRanges,
+    mandatorySentRanges,
+    computeRevealRanges,
+    enforceRevealPolicy,
+    bindHeaderFullyRevealed,
+    type TLSNBindPurpose,
+    type TLSNotaryBinding,
+    type RevealPolicyOptions,
+    type HttpMessageSpans,
+    type HeaderSpan,
+} from "./revealPolicy"
+
+// The notary each network trusts (mainnet pinned in the SDK)
+export {
+    TLSN_MAINNET_CHAIN_ID,
+    TLSN_MAINNET_NOTARY_URL,
+    TLSN_MAINNET_NOTARY_KEYS,
+    TLSN_DEFAULT_MAX_PRESENTATION_BYTES,
+    TLSN_ATTESTATION_MAX_AGE_SECONDS,
+    TLSN_PLACEHOLDER_PREFIX,
+    isTlsnPlaceholder,
+    isTlsnVerifiedActive,
+    reportedMaxPresentationBytes,
+    resolveNotary,
+    type ResolvedNotary,
+    type NotaryResolverHost,
+} from "./network"
+
+// Comparing a presentation's signer against the notary you pinned.
+// `NotaryKeyMismatchError` is thrown by `verify()`, so consumers need it here
+// to tell "signed by someone else" apart from a malformed proof with an
+// `instanceof` check rather than by matching on a message.
+export {
+    NotaryKeyMismatchError,
+    checkNotaryKey,
+    normaliseNotaryKey,
+    notaryKeyMatches,
+} from "./notaryKey"
 
 // Auto-init helper for simplified WASM setup
 export {
@@ -119,16 +168,19 @@ export {
     Presentation,
     NotaryServer,
     Transcript,
-    // Types re-exported from tlsn-js
-    type Commit,
-    type Reveal,
-    type Method,
-    type ProverConfig,
-    type LoggingLevel,
-    type LoggingConfig,
+} from "./tlsn-runtime"
+
+// Types remain the exact upstream declarations; type-only exports are erased.
+export type {
+    Commit,
+    Reveal,
+    Method,
+    ProverConfig,
+    LoggingLevel,
+    LoggingConfig,
 } from "tlsn-js"
 
 // Re-export types from tlsn-js/build/types for advanced usage
 export type {
     PresentationJSON as TlsnPresentationJSON,
-} from "tlsn-js/build/types"
+} from "tlsn-js/build/types.js"
