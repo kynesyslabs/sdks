@@ -106,18 +106,22 @@ describe.each(["http", "fetch"])(
 
         it("rejects a node that never answers once the deadline passes", async () => {
             const node = await startNode(neverAnswer)
-            const started = Date.now()
+            const schedule = jest.spyOn(global, "setTimeout")
+            try {
+                const err = await doPost(node.url, { timeoutMs: 300 }).catch(e => e)
 
-            const err = await doPost(node.url, { timeoutMs: 300 }).catch(e => e)
-
-            expect(err).toBeInstanceOf(TransportError)
-            expect(err.cause.code).toBe("ECONNABORTED")
-            expect(err.message).toMatch(/ECONNABORTED/)
-            expect(Date.now() - started).toBeLessThan(3_000)
-            // A timed-out attempt may already have reached the node, so it is
-            // not sent again.
-            expect(err.attempts).toBe(1)
-            expect(node.posts).toBe(1)
+                expect(schedule).toHaveBeenCalledWith(expect.any(Function), 300)
+                expect(err).toBeInstanceOf(TransportError)
+                expect(err.cause.code).toBe("ECONNABORTED")
+                expect(err.cause.message).toBe("timeout of 300ms exceeded")
+                expect(err.message).toMatch(/ECONNABORTED/)
+                // The deadline may expire before the server receives the POST.
+                // Either way, a timed-out request must never be retried.
+                expect(err.attempts).toBe(1)
+                expect(node.posts).toBeLessThanOrEqual(1)
+            } finally {
+                schedule.mockRestore()
+            }
         }, 8_000)
 
         it("rejects a reply that keeps trickling in past the deadline", async () => {
