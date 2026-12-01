@@ -23,6 +23,20 @@ This will ping the rpc and return a `true` if the rpc is found, or throw an erro
 const lastBlockHash = await demos.getLastBlockHash()
 ```
 
+### RPC response sizes
+
+The web SDK's RPC POST requests allow replies up to 512 MiB by default.
+A `confirm` response includes the transaction itself, so an inline IPFS
+payload also appears in the reply. The higher limit allows these larger
+transactions to be confirmed.
+
+The [native client](../packages/demos-native/README.md) limits each RPC
+response body to 64 MiB by default. It stops reading once the body exceeds
+the limit, bounding the amount it accumulates before parsing JSON. Set
+`rpcMaxResponseBytes` on a native `Demos` instance when a call needs a
+different limit. Static `StorageProgram.getByAddress()` and
+`StorageProgram.searchByName()` always use the 64 MiB default.
+
 ### Connecting a wallet
 
 To create or restore a mnemonic wallet, pass the phrase string directly to
