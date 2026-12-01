@@ -253,7 +253,14 @@ function demosRunningDahr(confirmed: number) {
     jest.spyOn(demos, "confirm").mockResolvedValue({
         response: { data: { transaction: { hash: "0xdahr" } } },
     } as any)
-    jest.spyOn(demos, "broadcast").mockResolvedValue({} as any)
+    // A successful node acknowledgement. `startProxy` only returns the tx
+    // hash when `broadcast` reports result 200.
+    jest.spyOn(demos, "broadcast").mockResolvedValue({
+        result: 200,
+        response: { message: "ok" },
+        require_reply: false,
+        extra: null,
+    } as any)
     return { demos, signed }
 }
 

@@ -1,5 +1,6 @@
 import { runProgrammaticTx, totalFeeOs } from "@/websdk/programmatic/runner"
 import { FeeCapExceededError } from "@/websdk/programmatic/errors"
+import { BroadcastOutcomeUnknownError, TransportError } from "@/websdk/TransportError"
 import type {
     ProgrammaticTxOptions,
     TxConfirmInfo,
@@ -1117,6 +1118,80 @@ describe("a total_fee on a native operation other than send", () => {
             expect((err as FeeCapExceededError).feeOs).toBe(2n * OS_PER_DEM)
         }
         expect(confirm).toHaveBeenCalledTimes(1)
+        expect(broadcast).not.toHaveBeenCalled()
+    })
+})
+
+describe("runProgrammaticTx — broadcast outcome", () => {
+    function withinCap() {
+        return fakeValidityData({
+            network_fee: 1,
+            rpc_fee: 0,
+            additional_fee: 0,
+        })
+    }
+
+    test("a lost acknowledgement throws and is not reported as sent", async () => {
+        const vd = withinCap()
+        const { demos, broadcast } = makeMockDemos(vd)
+        const lost = new BroadcastOutcomeUnknownError(
+            "0xabc",
+            Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
+        )
+        broadcast.mockResolvedValueOnce({
+            result: 500,
+            response: lost,
+            require_reply: false,
+            extra: null,
+        } as never)
+
+        await expect(runProgrammaticTx(demos, vd)).rejects.toBe(lost)
+        expect(broadcast).toHaveBeenCalledTimes(1)
+    })
+
+    test("a transport error is rethrown instead of broadcasted: true", async () => {
+        const vd = withinCap()
+        const { demos, broadcast } = makeMockDemos(vd)
+        const failure = new TransportError("post failed", {
+            cause: Object.assign(new Error("connect ECONNREFUSED"), {
+                code: "ECONNREFUSED",
+            }),
+            attempts: 1,
+        })
+        broadcast.mockResolvedValueOnce({
+            result: 500,
+            response: failure,
+            require_reply: false,
+            extra: null,
+        } as never)
+
+        await expect(runProgrammaticTx(demos, vd)).rejects.toBe(failure)
+    })
+
+    test("a 4xx refusal is not reported as sent", async () => {
+        const vd = withinCap()
+        const { demos, broadcast } = makeMockDemos(vd)
+        broadcast.mockResolvedValueOnce({
+            result: 400,
+            response: "nonce mismatch",
+            require_reply: false,
+            extra: null,
+        } as never)
+
+        await expect(runProgrammaticTx(demos, vd)).rejects.toThrow(
+            /broadcast was not accepted \(400\)/,
+        )
+    })
+
+    test("wait mode does not report a thrown broadcast failure as sent", async () => {
+        const vd = withinCap()
+        const { demos, broadcast, broadcastAndWait } = makeMockDemos(vd)
+        const lost = new BroadcastOutcomeUnknownError("0xabc", new Error("reset"))
+        broadcastAndWait.mockRejectedValueOnce(lost)
+
+        await expect(
+            runProgrammaticTx(demos, vd, { wait: true }),
+        ).rejects.toBe(lost)
         expect(broadcast).not.toHaveBeenCalled()
     })
 })

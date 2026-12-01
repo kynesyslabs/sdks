@@ -91,21 +91,115 @@ describe("NonceManager", () => {
         expect(await m.reserve(ADDR, async () => 9)).toBe(9)
     })
 
-    it("a reset during an in-flight seed fetch forces the next reservation to reseed", async () => {
+    it("retries a seed invalidated by reset inside the same reservation, even when the reseed is the same nonce", async () => {
         const m = new NonceManager()
+        let fetches = 0
         let started: () => void
         const startedP = new Promise<void>(r => (started = r))
-        let release: (v: number) => void
-        const slowSeed = () => {
-            started()
-            return new Promise<number>(r => (release = r))
+        let releaseFirst: (v: number) => void
+        const fetchNext = () => {
+            fetches++
+            if (fetches === 1) {
+                started()
+                return new Promise<number>(r => (releaseFirst = r))
+            }
+            // The reset asked for a fresh seed, and the chain still says 10.
+            return Promise.resolve(10)
         }
-        const inflight = m.reserve(ADDR, slowSeed)
-        await startedP // seed fetch has started (epoch captured)
-        m.reset(ADDR) // reset lands mid-fetch
-        release!(10)
-        expect(await inflight).toBe(10) // caller still gets its value
-        // but state wasn't cached — the next reservation reseeds from the node.
-        expect(await m.reserve(ADDR, async () => 20)).toBe(20)
+
+        const inflight = m.reserve(ADDR, fetchNext)
+        const queued = m.reserve(ADDR, fetchNext)
+        await startedP
+        m.reset(ADDR)
+        releaseFirst!(10)
+
+        // The stale 10 is not handed out uncached. The reservation caches
+        // the reseed, so the caller waiting behind it cannot reuse 10.
+        expect(await inflight).toBe(10)
+        expect(await queued).toBe(11)
+        expect(fetches).toBe(2)
+        expect(await m.reserve(ADDR, async () => 10)).toBe(12)
+    })
+
+    it("uses the reseed after reset, not the seed the reset invalidated", async () => {
+        const m = new NonceManager()
+        let fetches = 0
+        let started: () => void
+        const startedP = new Promise<void>(r => (started = r))
+        let releaseFirst: (v: number) => void
+        const fetchNext = () => {
+            fetches++
+            if (fetches === 1) {
+                started()
+                return new Promise<number>(r => (releaseFirst = r))
+            }
+            return Promise.resolve(20)
+        }
+
+        const inflight = m.reserve(ADDR, fetchNext)
+        await startedP
+        m.reset(ADDR)
+        releaseFirst!(10)
+
+        expect(await inflight).toBe(20)
+        expect(await m.reserve(ADDR, async () => 10)).toBe(21)
+    })
+
+    it("repeats an unknown-outcome nonce instead of allocating the next one", async () => {
+        const m = new NonceManager()
+        expect(await m.reserve(ADDR, async () => 10)).toBe(10)
+        m.noteUnknown(ADDR, 10)
+
+        expect(m.peek(ADDR)).toBe(10)
+        expect(await m.reserve(ADDR, async () => 50)).toBe(10)
+        expect(await m.reserve(ADDR, async () => 50)).toBe(10)
+
+        m.accept(ADDR, 10)
+        expect(await m.reserve(ADDR, async () => 50)).toBe(11)
+    })
+
+    it("reissues a refused nonce, then continues the sequence", async () => {
+        const m = new NonceManager()
+        expect(await m.reserve(ADDR, async () => 10)).toBe(10)
+        m.release(ADDR, 10)
+
+        expect(m.peek(ADDR)).toBe(10)
+        expect(await m.reserve(ADDR, async () => 99)).toBe(10)
+        expect(await m.reserve(ADDR, async () => 99)).toBe(11)
+    })
+
+    it("reissues a refused nonce without skipping one that is still in flight", async () => {
+        const m = new NonceManager()
+        expect(await m.reserve(ADDR, async () => 10)).toBe(10)
+        expect(await m.reserve(ADDR, async () => 10)).toBe(11)
+        m.release(ADDR, 10)
+
+        expect(await m.reserve(ADDR, async () => 99)).toBe(10)
+        expect(await m.reserve(ADDR, async () => 99)).toBe(12)
+    })
+
+    it("ignores an outcome for a nonce it did not issue", async () => {
+        const m = new NonceManager()
+        expect(await m.reserve(ADDR, async () => 10)).toBe(10)
+        m.noteUnknown(ADDR, 3)
+        m.release(ADDR, 3)
+        expect(await m.reserve(ADDR, async () => 10)).toBe(11)
+    })
+
+    it("reset drops an outstanding nonce and reseeds", async () => {
+        const m = new NonceManager()
+        expect(await m.reserve(ADDR, async () => 10)).toBe(10)
+        m.noteUnknown(ADDR, 10)
+        m.reset(ADDR)
+        expect(await m.reserve(ADDR, async () => 10)).toBe(10)
+        expect(await m.reserve(ADDR, async () => 10)).toBe(11)
+    })
+
+    it("seed() overrides an outstanding nonce", async () => {
+        const m = new NonceManager()
+        expect(await m.reserve(ADDR, async () => 10)).toBe(10)
+        m.noteUnknown(ADDR, 10)
+        m.seed(ADDR, 40)
+        expect(await m.reserve(ADDR, async () => 0)).toBe(40)
     })
 })

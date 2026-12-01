@@ -97,7 +97,11 @@ export type SkippedReason = "manual" | "rejected"
  * later (in `"manual"` mode) is on `validityData`.
  */
 export interface ProgrammaticTxResult {
-    /** `true` if the transaction was broadcast to the network. */
+    /**
+     * `true` only when the broadcast RPC returned 200, or when `wait`
+     * observed a terminal on-chain state. A lost acknowledgement throws
+     * instead of reporting a send.
+     */
     broadcasted: boolean
     /** Set when `broadcasted` is `false`, explaining why. */
     skippedReason?: SkippedReason
