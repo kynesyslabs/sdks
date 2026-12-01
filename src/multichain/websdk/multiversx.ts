@@ -28,14 +28,16 @@ export class MULTIVERSX extends EGLDCore implements IDefaultChainWeb {
 
     /**
      * Connect a Multiversx wallet. Pass the `keyFile` JSON string as the `privateKey` and its `password` to override the De-Fi wallet prompt.
+     *
+     * `privateKey` is optional because the DeFi extension login does not have one.
+     * The return is `this["wallet"]` so a further subclass can narrow `wallet`.
      */
-    // @ts-expect-error // INFO: Return type error
     override async connectWallet(
         privateKey?: string,
         options?: {
-            password: string
+            password?: string
         },
-    ) {
+    ): Promise<this["wallet"]> {
         if (privateKey && options && options?.password) {
             this.wallet = await this.connectKeyFileWallet(privateKey, options.password)
             return this.wallet

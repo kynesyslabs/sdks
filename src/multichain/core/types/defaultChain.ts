@@ -13,10 +13,11 @@ import {
 } from "@/encryption/secretFields"
 
 export abstract class DefaultChain {
-    provider: any = null
+    // Chain SDKs each use a different provider, signer, and wallet.
+    provider: unknown = null
     name: string = ""
-    signer: any = null
-    wallet: any = null
+    signer: unknown = null
+    wallet: unknown = null
     rpc_url: string = ""
     connected: boolean = false
 
@@ -181,7 +182,7 @@ export abstract class DefaultChain {
         this: T,
         receiver: string,
         amount: string,
-        options?: any,
+        options?: unknown,
     ): Promise<Awaited<ReturnType<T["preparePays"]>>[number]>
     // INFO: The above typescript enforces:
     // Return type should be the same as the return type of the first element of preparePays
@@ -192,12 +193,12 @@ export abstract class DefaultChain {
      * @param options Options
      * @returns An ordered list of signed transactions
      */
-    abstract preparePays(payments: IPayParams[], options: {}): Promise<any[]>
+    abstract preparePays(payments: IPayParams[], options: {}): Promise<unknown[]>
 
     /**
      * Creates a skeleton transaction
      */
-    abstract getEmptyTransaction(): any
+    abstract getEmptyTransaction(): unknown
 
     /**
      * Returns the address of the connected wallet
@@ -242,14 +243,10 @@ export abstract class DefaultChain {
      * @returns The signed transaction
      */
 
-    abstract signTransaction<
-        T extends DefaultChain,
-        Tx extends Parameters<T["signTransactions"]>[0][number],
-    >(
-        this: T,
-        tx: Tx,
-        options?: any,
-    ): Promise<Awaited<ReturnType<T["preparePays"]>>[number]>
+    abstract signTransaction(
+        tx: unknown,
+        options?: unknown,
+    ): Promise<unknown>
 
     /**
      * Signs a list of transactions using the connected wallet. The transaction nonce is incremented for each transaction in order of appearance.
@@ -258,9 +255,9 @@ export abstract class DefaultChain {
      * @param options Options
      */
     abstract signTransactions(
-        transactions: any[],
+        transactions: unknown[],
         options?: { privateKey?: string },
-    ): Promise<any[]>
+    ): Promise<unknown[]>
 }
 
 /**
@@ -296,6 +293,20 @@ export interface IDefaultChainLocal extends DefaultChain {
 // SECTION: Custom Extends to DefaultChain
 
 /**
+ * Gas fields for an EVM transfer skeleton before it is signed.
+ * EIP-1559 chains set `type`, `maxFeePerGas`, and `maxPriorityFeePerGas`.
+ * Legacy chains set `gasPrice`.
+ */
+export interface EvmBaseTransaction {
+    gasLimit: number
+    chainId: number
+    type?: 2
+    maxFeePerGas?: bigint | null
+    maxPriorityFeePerGas?: bigint | null
+    gasPrice?: bigint | null
+}
+
+/**
  * Extension methods for the EVM Default Chain SDK
  */
 export interface IEVMDefaultChain {
@@ -303,18 +314,30 @@ export interface IEVMDefaultChain {
     isEIP1559: boolean
     chainId: number
 
-    prepareBaseTxWithType: () => Promise<any>
+    prepareBaseTxWithType: () => Promise<EvmBaseTransaction>
     getContractInstance: (address: string, abi: string) => Promise<Contract>
-    createRawTransaction: (tx_data: any) => Promise<any>
-    readFromContract: (contract: any, method: string, args: any) => Promise<any>
-    writeToContract: (contract: any, method: string, args: any) => Promise<any>
+    createRawTransaction: (tx_data: unknown) => Promise<unknown>
+    readFromContract: (
+        contract: Contract,
+        method: string,
+        args: readonly unknown[],
+    ) => Promise<unknown>
+    writeToContract: (
+        contract: Contract,
+        method: string,
+        args: readonly unknown[],
+    ) => Promise<string>
     listenForEvent: (
         contract: string,
         abi: Interface | InterfaceAbi,
         event: string,
         timeout: number,
-    ) => Promise<any>
-    listenForAllEvents: (contract: string, abi: Interface | InterfaceAbi, callback: (...args: any[]) => void) => () => void
+    ) => Promise<unknown>
+    listenForAllEvents: (
+        contract: string,
+        abi: Interface | InterfaceAbi,
+        callback: (...args: unknown[]) => void,
+    ) => () => void
     waitForReceipt: (tx_hash: string) => Promise<TransactionReceipt>
 }
 
