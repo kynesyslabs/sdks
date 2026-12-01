@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs"
+import { tmpdir } from "os"
 import { join, relative } from "path"
 
 /**
@@ -59,6 +60,12 @@ describe("the offline specs gate pull requests", () => {
         const scripts = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).scripts
         expect(workflow).toMatch(/run: bun run test:offline$/m)
         expect(scripts["test:offline"]).toContain("--config jest.offline.config.ts")
+        expect(scripts["test"]).toContain("--config jest.offline.config.ts")
+    })
+
+    it("loads the focused-test guard from the offline setup", () => {
+        const setup = readFileSync(join(ROOT, "jest.offline.setup.ts"), "utf8")
+        expect(setup).toContain("assertNoFocusedOfflineTests(")
     })
 })
 
@@ -92,5 +99,89 @@ describe("the offline spec selection", () => {
         } finally {
             process.exit = realExit
         }
+    })
+})
+
+const {
+    assertNoFocusedOfflineTests,
+    findFocusedMarkers,
+    focusedTestViolations,
+    offlineSpecPaths,
+} = require("../../jest.focusedTests")
+
+/** Build a focused-call token without putting one in this file's source. */
+function focusedCall(kind: string): string {
+    return [kind, "only"].join(".")
+}
+
+function aliasCall(parts: string[]): string {
+    return parts.join("")
+}
+
+describe("focused tests fail the offline run", () => {
+    it("detects focused calls and ignores comments, strings, and skips", () => {
+        expect(findFocusedMarkers(`    ${focusedCall("test")}("works", () => {})`)).toEqual([
+            expect.objectContaining({ line: 1, column: 5 }),
+        ])
+        expect(findFocusedMarkers(`    ${focusedCall("describe")}("works", () => {})`)).toHaveLength(1)
+        expect(findFocusedMarkers(`    ${focusedCall("it")}("works", () => {})`)).toHaveLength(1)
+        expect(findFocusedMarkers(`    ${focusedCall("test.concurrent")}("works", () => {})`)).toHaveLength(1)
+        expect(findFocusedMarkers(`    ${focusedCall("describe")}.each([1])("works", () => {})`)).toHaveLength(1)
+        for (const name of [aliasCall(["f", "it"]), aliasCall(["f", "describe"]), aliasCall(["f", "test"])]) {
+            expect(findFocusedMarkers(`    ${name}("works", () => {})`)).toHaveLength(1)
+        }
+
+        expect(findFocusedMarkers(`    // ${focusedCall("test")}("hidden", () => {})`)).toEqual([])
+        expect(findFocusedMarkers(`    /* ${focusedCall("describe")}("hidden", () => {}) */`)).toEqual([])
+        expect(findFocusedMarkers(`    const label = "${focusedCall("it")}"`)).toEqual([])
+        expect(findFocusedMarkers("    const label = `" + focusedCall("test") + "`")).toEqual([])
+        expect(findFocusedMarkers(`    test.skip("works", () => {})`)).toEqual([])
+        expect(findFocusedMarkers(`    test("works", () => {})`)).toEqual([])
+
+        const interpolated = "`${" + focusedCall("test") + '("works", () => {})}`'
+        expect(findFocusedMarkers(interpolated)).toHaveLength(1)
+
+        const block = ["/*", focusedCall("test"), "*/", focusedCall("it") + '("works", () => {})'].join("\n")
+        expect(findFocusedMarkers(block)).toEqual([expect.objectContaining({ line: 4 })])
+
+        const spaced = ["", "", `    ${focusedCall("it")}("works", () => {})`].join("\n")
+        expect(findFocusedMarkers(spaced)).toEqual([
+            expect.objectContaining({
+                line: 3,
+                column: 5,
+                text: `${focusedCall("it")}("works", () => {})`,
+            }),
+        ])
+    })
+
+    it("fails when an offline spec is focused and ignores the networked deny-list", () => {
+        const dir = mkdtempSync(join(tmpdir(), "focused-offline-"))
+        try {
+            mkdirSync(join(dir, "src", "tests"), { recursive: true })
+            writeFileSync(join(dir, "src", "example.spec.ts"), `${focusedCall("test")}("works", () => {})\n`)
+            expect(() => assertNoFocusedOfflineTests(dir)).toThrow(/example\.spec\.ts:1:1/)
+
+            writeFileSync(join(dir, "src", "example.spec.ts"), `test("works", () => {})\n`)
+            writeFileSync(
+                join(dir, "src", "tests", "native.spec.ts"),
+                `${focusedCall("describe")}("networked", () => {})\n`,
+            )
+            expect(focusedTestViolations(dir)).toEqual([])
+        } finally {
+            rmSync(dir, { recursive: true, force: true })
+        }
+    })
+
+    it("finds no focused test in the specs the offline run executes", () => {
+        const specs = offlineSpecPaths()
+        expect(specs.length).toBeGreaterThan(30)
+        expect(specs).toContain("src/tests/encryption/ucrypto.spec.ts")
+        expect(specs).toContain("src/tests/networkInfoUnavailable.spec.ts")
+        expect(specs).toContain("src/tests/txSignatureDomain.spec.ts")
+        expect(specs).toContain("src/tests/l2ps/decryptTxSignature.spec.ts")
+        expect(specs).toContain("src/tests/tlsnNotaryKey.spec.ts")
+        expect(specs.filter(path => path.includes("d402")).length).toBeGreaterThan(0)
+        expect(specs).not.toContain("src/tests/native.spec.ts")
+        expect(focusedTestViolations()).toEqual([])
     })
 })
