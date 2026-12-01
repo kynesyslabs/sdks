@@ -102,7 +102,7 @@ export function generateSecret(): string {
     // A CommonJS require("crypto") throws in the published ESM build.
     const webCrypto = globalThis.crypto
     if (typeof webCrypto?.getRandomValues !== 'function') {
-        throw new Error('No secure random number generator available')
+        throw new TypeError('No secure random number generator available')
     }
 
     const array = new Uint8Array(32)

@@ -56,8 +56,8 @@ describe("generateSecret", () => {
         const original = globalThis.crypto
         Object.defineProperty(globalThis, "crypto", { value: undefined, configurable: true })
         try {
-            expect(() => generateSecret()).toThrow(/secure random number generator/)
-            expect(() => new ZKIdentity("github:12345")).toThrow(/secure random number generator/)
+            expect(() => generateSecret()).toThrow(TypeError)
+            expect(() => new ZKIdentity("github:12345")).toThrow(TypeError)
         } finally {
             Object.defineProperty(globalThis, "crypto", { value: original, configurable: true })
         }

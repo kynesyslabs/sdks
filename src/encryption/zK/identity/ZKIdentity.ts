@@ -107,7 +107,7 @@ function merkleProofFromResponse(
     }
 
     return {
-        siblings: siblings.map(row => row.map(value => String(value))),
+        siblings: siblings.map(row => row.map(String)),
         pathIndices,
         root,
         leaf: typeof leaf === 'string' && leaf.length > 0 ? leaf : commitment,
