@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   cpSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   writeFileSync,
@@ -21,6 +22,13 @@ function npm(args, cwd = packageRoot) {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "inherit"],
   });
+}
+
+const evidenceDirectory = process.env.DEMOS_NATIVE_RELEASE_EVIDENCE;
+function recordEvidence(filename, report) {
+  if (!evidenceDirectory) return;
+  mkdirSync(evidenceDirectory, { recursive: true });
+  writeFileSync(join(evidenceDirectory, filename), JSON.stringify(report, null, 2) + "\n");
 }
 
 const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url)));
@@ -83,8 +91,9 @@ npm([
   "--ignore-scripts",
   join(packDirectory, entry.filename),
 ], consumer);
-verifyConsumerSboms((args) => npm(args, consumer));
+verifyConsumerSboms((args) => npm(args, consumer), recordEvidence);
 const consumerAudit = JSON.parse(npm(["audit", "--omit=dev", "--json"], consumer));
+recordEvidence("audit.json", consumerAudit);
 assert.equal(consumerAudit.metadata.vulnerabilities.total, 0);
 const smokeModule = join(consumer, "smoke.mjs");
 writeFileSync(smokeModule, [
