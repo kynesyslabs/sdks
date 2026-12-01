@@ -114,6 +114,7 @@ export class L2PSChannelTransport {
     /** Serialises drain() so concurrent inbound frames can't interleave. */
     private draining: Promise<void> = Promise.resolve()
     private started = false
+    private outboundInProgress = false
 
     /**
      * An outgoing envelope that has been minted (sequence reserved, signed,
@@ -171,21 +172,26 @@ export class L2PSChannelTransport {
             )
         }
 
-        // Mint + sign + encrypt exactly once. The signed envelope and its
-        // ciphertext are retained so a failed delivery can be re-sent
-        // byte-identically (same sequence, signature and nonce) rather than
-        // burning the sequence and minting a divergent message that leaves
-        // the receiver waiting on a number that will never arrive.
-        const signed = await this.session.sendOutgoing(opts)
-        const encrypted = await this.encrypt(JSON.stringify(signed))
-        this.pending = {
-            signed,
-            encrypted,
-            messageHash: signed.signature.signature, // unique per signed envelope
-            deliveredTo: new Set<string>(),
-        }
+        this.beginOutbound()
+        try {
+            // Mint + sign + encrypt exactly once. The signed envelope and its
+            // ciphertext are retained so a failed delivery can be re-sent
+            // byte-identically (same sequence, signature and nonce) rather than
+            // burning the sequence and minting a divergent message that leaves
+            // the receiver waiting on a number that will never arrive.
+            const signed = await this.session.sendOutgoing(opts)
+            const encrypted = await this.encrypt(JSON.stringify(signed))
+            this.pending = {
+                signed,
+                encrypted,
+                messageHash: signed.signature.signature, // unique per signed envelope
+                deliveredTo: new Set<string>(),
+            }
 
-        return this.deliverPending()
+            return await this.deliverPending()
+        } finally {
+            this.outboundInProgress = false
+        }
     }
 
     /**
@@ -197,7 +203,19 @@ export class L2PSChannelTransport {
      */
     async resendPending(): Promise<ChannelMessage | null> {
         if (!this.pending) return null
-        return this.deliverPending()
+        this.beginOutbound()
+        try {
+            return await this.deliverPending()
+        } finally {
+            this.outboundInProgress = false
+        }
+    }
+
+    private beginOutbound(): void {
+        if (this.outboundInProgress) {
+            throw new Error("L2PSChannelTransport: outbound operation in progress")
+        }
+        this.outboundInProgress = true
     }
 
     /** True while an outgoing envelope is minted but not fully delivered. */

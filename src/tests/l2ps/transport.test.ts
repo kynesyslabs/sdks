@@ -305,6 +305,7 @@ describe("L2PSChannelTransport — idempotent resend", () => {
     it("retains a failed send and resends the exact same envelope", async () => {
         const session = new FakeSession()
         const peer = new FailablePeer()
+        const attempts = jest.spyOn(peer, "send")
         peer.failTargets.add("0xpeer")
         const transport = new L2PSChannelTransport({
             session,
@@ -320,12 +321,42 @@ describe("L2PSChannelTransport — idempotent resend", () => {
         expect(transport.hasPendingSend).toBe(true)
         expect(peer.sent.length).toBe(0)
 
+        const originalBytes = { ...attempts.mock.calls[0][1] }
         peer.failTargets.clear()
         const msg = await transport.resendPending()
+        expect(attempts).toHaveBeenCalledTimes(2)
+        expect(attempts.mock.calls[1][1]).toEqual(originalBytes)
         expect(msg?.sequence).toBe(1)
         expect(transport.hasPendingSend).toBe(false)
         // Same sequence and messageHash as the original mint — no new envelope.
         expect(peer.sent).toEqual([{ to: "0xpeer", messageHash: "0xsig1" }])
+    })
+
+    it("preserves a failed envelope across overlapping sends and retries", async () => {
+        const peer = new FailablePeer()
+        const session = new FakeSession()
+        const transport = new L2PSChannelTransport({
+            session,
+            peer,
+            sharedKey: KEY,
+            recipients: ["0xpeer"],
+        })
+        peer.failTargets.add("0xpeer")
+        const first = expect(
+            transport.send({ type: "offer", body: {} }),
+        ).rejects.toThrow(/failed/)
+        await expect(
+            transport.send({ type: "counter", body: {} }),
+        ).rejects.toThrow(/in progress/)
+        await first
+        expect(session.highestSeen).toBe(1)
+
+        peer.failTargets.clear()
+        const retry = transport.resendPending()
+        await expect(transport.resendPending()).rejects.toThrow(/in progress/)
+        expect((await retry)?.sequence).toBe(1)
+        expect(peer.sent).toHaveLength(1)
+        expect(transport.hasPendingSend).toBe(false)
     })
 
     it("refuses a new send while one is pending, then keeps the sequence gapless", async () => {
