@@ -806,7 +806,7 @@ export class StorageProgram {
      *
      * @param rpcUrl - The RPC endpoint URL (e.g., "https://node.demos.sh")
      * @param storageAddress - The storage program address (stor-{hash})
-     * @param _identity - Legacy parameter. For authenticated reads, use demos.storagePrograms.read().
+     * @param identity - Deprecated. Use demos.storagePrograms.read() with a connected wallet for authenticated reads.
      * @returns Storage program data or null if not found
      *
      * @example
@@ -823,8 +823,11 @@ export class StorageProgram {
     static async getByAddress(
         rpcUrl: string,
         storageAddress: string,
-        _identity?: string,
+        identity?: string,
     ): Promise<StorageProgramData | null> {
+        if (identity !== undefined) {
+            throw new Error("For an authenticated Storage Program read, use demos.storagePrograms.read() with a connected wallet")
+        }
         try {
             const url = this.publicStorageUrl(rpcUrl, encodeURIComponent(storageAddress))
             const { data } = await axios.get<StorageProgramData & { success: boolean }>(
@@ -886,7 +889,7 @@ export class StorageProgram {
      *
      * @param rpcUrl - The RPC endpoint URL
      * @param nameQuery - The name or partial name to search for
-     * @param options - Search options (exactMatch, limit, offset). The legacy identity option does not authenticate this query.
+     * @param options - Search options (exactMatch, limit, offset). Providing an identity rejects the request because this method only supports public search.
      * @returns Array of storage program list items
      *
      * @example
@@ -922,6 +925,9 @@ export class StorageProgram {
             identity?: string
         },
     ): Promise<StorageProgramListItem[]> {
+        if (options?.identity !== undefined) {
+            throw new Error("StorageProgram.searchByName supports only public searches without an identity")
+        }
         try {
             const url = this.publicStorageUrl(rpcUrl, "search")
             url.searchParams.set("q", nameQuery)
