@@ -1,50 +1,50 @@
-import { exec } from 'child_process';
-import { promisify } from 'util';
-import path from 'path';
-import fs from 'fs';
-import { fileURLToPath } from 'url';
-
-const execAsync = promisify(exec);
-
-export class PasskeyGenerator {
-    private scriptPath: string;
+/**
+ * Thrown by {@link PasskeyGenerator.generate} and `Wallet.generatePasskey`.
+ *
+ * Passkey generation is unsupported in this runtime. The previous
+ * implementation executed an unshipped `hmywallet/generate.sh` and then read
+ * `hmywallet/private_key.txt` from the process working directory. This
+ * package does not ship that script, and the bytes it would have written are
+ * unspecified, so the call fails closed instead of inventing key material.
+ * A WebAuthn passkey is created by the platform authenticator.
+ */
+export class PasskeyUnsupportedError extends Error {
+    /** Stable discriminator for callers that branch without `instanceof`. */
+    readonly code = "PASSKEY_UNSUPPORTED" as const
 
     constructor() {
-        // Assuming the generate.sh script is in the same directory as this file
-        // Resolved here, not at import: the root entry pulls this module into
-        // browser bundles, where `url` is a polyfill without fileURLToPath.
-        const moduleDirectory = path.dirname(fileURLToPath(import.meta.url));
-        this.scriptPath = path.join(moduleDirectory, 'hmywallet/generate.sh');
+        super(
+            "Passkey generation is unsupported in this runtime. " +
+                "This package does not ship hmywallet/generate.sh, and a WebAuthn " +
+                "passkey must be created by the platform authenticator. " +
+                "No shell command was run and no key file was read.",
+        )
+        this.name = "PasskeyUnsupportedError"
     }
+}
 
+/**
+ * Historical entry point for passkey material.
+ *
+ * Generation is unsupported. {@link PasskeyGenerator.generate} always
+ * rejects with {@link PasskeyUnsupportedError}. It does not spawn a
+ * process and does not read or write the working directory.
+ */
+export class PasskeyGenerator {
     /**
-     * Generates passkeys using the generate.sh script
-     * @param outputDir The directory where the passkeys should be generated
-     * @param count Number of passkeys to generate (optional, defaults to 1)
-     * @returns Promise<void>
+     * Reject passkey generation.
+     *
+     * The previous body shelled out to an unshipped `hmywallet/generate.sh`
+     * and read `hmywallet/private_key.txt` from `process.cwd()`. That path
+     * is gone. This method does not generate a key: the script's output
+     * format was never specified, and a WebAuthn passkey comes from the
+     * platform authenticator.
+     *
+     * @returns Never resolves.
+     * @throws {PasskeyUnsupportedError} Always. Passkey generation is
+     * unsupported in this runtime.
      */
     async generate(): Promise<string> {
-        try {
-
-            // Execute the generate.sh script with the provided parameters
-            const { stdout, stderr } = await execAsync(
-                `bash "${this.scriptPath}"`
-            );
-
-            if (stderr) {
-                throw new Error(`Script execution error: ${stderr}`);
-            }
-
-            // Log success message
-            console.log(`Successfully generated a passkey!`);
-            // Read the private key from the file
-            const privateKey = fs.readFileSync('hmywallet/private_key.txt', 'utf8');
-            fs.rmSync('hmywallet/private_key.txt');
-            return privateKey;
-
-        } catch (error) {
-            console.error(`Error generating passkeys: ${error}`);
-            throw error;
-        }
+        throw new PasskeyUnsupportedError()
     }
 }

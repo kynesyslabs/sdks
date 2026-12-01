@@ -4,7 +4,7 @@ import * as forge from "node-forge"
 
 import * as websdk from "@/websdk"
 import { DemosTransactions } from "@/websdk"
-import { PasskeyGenerator } from "./passkeys/passkeys"
+import { PasskeyGenerator, PasskeyUnsupportedError } from "./passkeys/passkeys"
 import { Cryptography } from "@/encryption/Cryptography"
 import {
     hideSecretFields,
@@ -13,6 +13,8 @@ import {
 } from "@/encryption/secretFields"
 import { Address } from "@/types/blockchain/WalletTypes"
 import { RPCResponseWithValidityData } from "@/types/communication/rpc"
+
+export { PasskeyUnsupportedError }
 
 export default class Wallet {
     // A wallet class is a singleton class, so we need to make sure that only one instance per id is created.
@@ -142,7 +144,19 @@ export default class Wallet {
         return await demos.broadcast(validityData)
     }
 
-    // REVIEW Passkeys support
+    /**
+     * Passkey generation is unsupported in this runtime.
+     *
+     * This used to shell out to an unshipped `hmywallet/generate.sh` and
+     * read `hmywallet/private_key.txt` from the process working directory.
+     * The script is not part of this package, and the key format it wrote
+     * is unspecified, so the call fails closed instead of inventing a key.
+     * A WebAuthn passkey is created by the platform authenticator.
+     *
+     * No child process is started and the working directory is not read.
+     *
+     * @throws {PasskeyUnsupportedError} Always.
+     */
     async generatePasskey(): Promise<string> {
         const passkeyGenerator = new PasskeyGenerator()
         return await passkeyGenerator.generate()
