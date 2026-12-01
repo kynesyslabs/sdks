@@ -172,7 +172,7 @@
         "micro-ed25519-hdkey": "^0.1.2",
         "mlkem": "^2.7.0",
         "near-api-js": "^4.0.4",
-        "node-forge": "^1.4.0",
+        "node-forge": "^1.4.4",
         "node-seal": "^5.1.7",
         "ntru": "^4.0.4",
         "poseidon-lite": "^0.3.0",
