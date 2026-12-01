@@ -83,7 +83,7 @@ function executableSource(source: string): string {
 }
 
 function methodBody(source: string, name: string): string {
-    const start = source.indexOf(`async ${name}(`)
+    const start = source.indexOf(`${name}(`)
     if (start < 0) {
         throw new Error(`missing ${name}`)
     }
@@ -206,17 +206,16 @@ describe("Wallet.generatePasskey", () => {
             /child_process|node:child_process|from ["']fs["']|from ["']node:fs["']|from ["']path["']|from ["']url["']|fileURLToPath|import\.meta|process\.cwd|readFileSync|readFile\(|rmSync|unlinkSync|execFile|spawnSync|execSync|\bexec\(|\bspawn\(/,
         )
         expect(methodBody(WALLET_SOURCE, "generatePasskey")).toBe(
-            [
-                "{",
-                "        const passkeyGenerator = new PasskeyGenerator()",
-                "        return await passkeyGenerator.generate()",
-                "    }",
-            ].join("\n"),
-        )
-        expect(methodBody(PASSKEYS_SOURCE, "generate")).toBe(
-            ["{", "        throw new PasskeyUnsupportedError()", "    }"].join(
+            ["{", "        return new PasskeyGenerator().generate()", "    }"].join(
                 "\n",
             ),
+        )
+        expect(methodBody(PASSKEYS_SOURCE, "generate")).toBe(
+            [
+                "{",
+                "        return Promise.reject(new PasskeyUnsupportedError())",
+                "    }",
+            ].join("\n"),
         )
     })
 })

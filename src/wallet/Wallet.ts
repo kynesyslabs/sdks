@@ -4,7 +4,7 @@ import * as forge from "node-forge"
 
 import * as websdk from "@/websdk"
 import { DemosTransactions } from "@/websdk"
-import { PasskeyGenerator, PasskeyUnsupportedError } from "./passkeys/passkeys"
+import { PasskeyGenerator } from "./passkeys/passkeys"
 import { Cryptography } from "@/encryption/Cryptography"
 import {
     hideSecretFields,
@@ -14,7 +14,7 @@ import {
 import { Address } from "@/types/blockchain/WalletTypes"
 import { RPCResponseWithValidityData } from "@/types/communication/rpc"
 
-export { PasskeyUnsupportedError }
+export { PasskeyUnsupportedError } from "./passkeys/passkeys"
 
 export default class Wallet {
     // A wallet class is a singleton class, so we need to make sure that only one instance per id is created.
@@ -157,8 +157,7 @@ export default class Wallet {
      *
      * @throws {PasskeyUnsupportedError} Always.
      */
-    async generatePasskey(): Promise<string> {
-        const passkeyGenerator = new PasskeyGenerator()
-        return await passkeyGenerator.generate()
+    generatePasskey(): Promise<string> {
+        return new PasskeyGenerator().generate()
     }
 }

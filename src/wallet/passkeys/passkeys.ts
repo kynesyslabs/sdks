@@ -44,7 +44,7 @@ export class PasskeyGenerator {
      * @throws {PasskeyUnsupportedError} Always. Passkey generation is
      * unsupported in this runtime.
      */
-    async generate(): Promise<string> {
-        throw new PasskeyUnsupportedError()
+    generate(): Promise<string> {
+        return Promise.reject(new PasskeyUnsupportedError())
     }
 }
