@@ -229,10 +229,8 @@ describe("runProgrammaticTx — auto mode & fee cap", () => {
         expect(result.feeOs).toBe(6n * OS_PER_DEM)
     })
 
-    test("no fee in the confirm response counts as 0, so a finite cap passes and the tx broadcasts", async () => {
-        // documentation/programmatic-transactions.md ("What `maxFee` covers")
-        // states this; pinned so the doc and runner stay in step.
-        const vd = {
+    function withoutConfirmedFee(): RPCResponseWithValidityData {
+        return {
             result: 200,
             require_reply: false,
             extra: null,
@@ -245,9 +243,43 @@ describe("runProgrammaticTx — auto mode & fee cap", () => {
                 },
             },
         } as unknown as RPCResponseWithValidityData
+    }
+
+    test.each([undefined, 0, 5])("a missing fee blocks automatic broadcast with cap %p", async maxFee => {
+        const vd = withoutConfirmedFee()
+        const { demos, broadcast, broadcastAndWait } = makeMockDemos(vd)
+        await expect(runProgrammaticTx(demos, vd, { maxFee, wait: true })).rejects.toThrow(/did not report a fee/)
+        expect(broadcast).not.toHaveBeenCalled()
+        expect(broadcastAndWait).not.toHaveBeenCalled()
+    })
+
+    test("a reported zero fee passes a zero cap", async () => {
+        const vd = fakeValidityData({
+            network_fee: 0,
+            rpc_fee: 0,
+            additional_fee: 0,
+        })
+        const { demos, broadcast } = makeMockDemos(vd)
+        await runProgrammaticTx(demos, vd, { maxFee: 0 })
+        expect(broadcast).toHaveBeenCalledTimes(1)
+    })
+
+    test("a callback sees that a missing fee fails a finite cap", async () => {
+        const vd = withoutConfirmedFee()
+        const { demos, broadcast } = makeMockDemos(vd)
+        const result = await runProgrammaticTx(demos, vd, {
+            maxFee: 5,
+            confirm: info => info.withinFeeCap,
+        })
+        expect(result.broadcasted).toBe(false)
+        expect(broadcast).not.toHaveBeenCalled()
+    })
+
+    test.each([null, Infinity])("a disabled cap %p permits a missing fee", async maxFee => {
+        const vd = withoutConfirmedFee()
         const { demos, broadcast } = makeMockDemos(vd)
 
-        const result = await runProgrammaticTx(demos, vd, { maxFee: 0 })
+        const result = await runProgrammaticTx(demos, vd, { maxFee })
 
         expect(broadcast).toHaveBeenCalledTimes(1)
         expect(result.broadcasted).toBe(true)

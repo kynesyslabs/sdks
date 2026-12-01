@@ -134,22 +134,32 @@ function quotedFeeOs(
  *  - `transaction.content.transaction_fee` — the fee carried on the confirmed
  *    transaction itself, which live nodes return with `gas_operation: null`.
  *
- * Returns `0n` when none is present (fee not exposed at confirm time).
+ * Returns `null` when the confirm response exposes no fee.
  */
-export function totalFeeOs(
+function confirmedFeeOs(
     validityData: RPCResponseWithValidityData,
-): bigint {
+): bigint | null {
     const data = validityData?.response?.data
     const quoted = quotedFeeOs(data)
     if (quoted !== null) return quoted
     const fees = (data?.gas_operation?.fees ??
         data?.transaction?.content?.transaction_fee) as TxFee | undefined
-    if (!fees) return 0n
+    if (
+        !fees ||
+        (fees.network_fee == null &&
+            fees.rpc_fee == null &&
+            fees.additional_fee == null)
+    ) return null
     return (
         feeFieldToOs(fees.network_fee) +
         feeFieldToOs(fees.rpc_fee) +
         feeFieldToOs(fees.additional_fee)
     )
+}
+
+/** Total fee in OS, or zero when the node did not expose a fee. */
+export function totalFeeOs(validityData: RPCResponseWithValidityData): bigint {
+    return confirmedFeeOs(validityData) ?? 0n
 }
 
 /**
@@ -273,10 +283,11 @@ export async function runProgrammaticTx(
     const hash = transaction.hash
     const referenceBlock = validityData.response.data.reference_block
 
-    const feeOs = totalFeeOs(validityData)
+    const confirmedFee = confirmedFeeOs(validityData)
+    const feeOs = confirmedFee ?? 0n
     const feeDem = osToDem(feeOs)
     const capOs = resolveCapOs(opts.maxFee)
-    const withinFeeCap = capOs === null || feeOs <= capOs
+    const withinFeeCap = capOs === null || (confirmedFee !== null && confirmedFee <= capOs)
 
     const info: TxConfirmInfo = {
         transaction,
@@ -308,6 +319,11 @@ export async function runProgrammaticTx(
         allowed = await mode(info)
     } else {
         // "auto": enforce the fee ceiling loudly.
+        if (!withinFeeCap && confirmedFee === null) {
+            throw new Error(
+                "[programmatic-tx] confirm response did not report a fee to check against maxFee",
+            )
+        }
         if (!withinFeeCap) {
             throw new FeeCapExceededError(feeOs, capOs as bigint, info)
         }
