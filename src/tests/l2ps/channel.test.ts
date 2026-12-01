@@ -596,6 +596,29 @@ describe("ChannelSession — restart recovery (checkpoint/restore/close)", () =>
         expect(next.sequence).toBe(2)
     })
 
+    it("persists an outgoing message through the callback supplied at restore", async () => {
+        const session = new ChannelSession({
+            channelId: CHANNEL,
+            members: [alice.claim, bob.claim],
+            me: alice.claim,
+            demos: alice.demos,
+        })
+        await session.open()
+        const persist = jest.fn()
+        const restored = ChannelSession.restore(session.checkpoint(), {
+            demos: alice.demos,
+            persist,
+        })
+
+        const message = await restored.sendOutgoing({ type: "offer", body: 1 })
+
+        expect(persist).toHaveBeenCalledTimes(1)
+        expect(persist).toHaveBeenCalledWith(expect.objectContaining({
+            highestSeen: message.sequence,
+            transcript: [message],
+        }))
+    })
+
     it("a restored session still rejects a replay of an already-seen sequence", async () => {
         const a = new ChannelSession({
             channelId: CHANNEL,
