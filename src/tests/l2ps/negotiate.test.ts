@@ -459,6 +459,62 @@ describe("RfqSession — restart recovery (checkpoint/restore/close)", () => {
         expect(snapshots[1].pending).toBeUndefined()
     })
 
+    it.each(["offer", "accept"] as const)(
+        "persists the settled %s before a throwing observer runs",
+        async action => {
+            const snapshots: RfqSessionSnapshot[] = []
+            const events: string[] = []
+            const error = new Error("observer failed")
+            const observer = () => {
+                events.push("observer")
+                throw error
+            }
+            const session = new RfqSession({
+                me: B,
+                send: recordingSend(B),
+                onProposal: action === "offer" ? observer : undefined,
+                onStateChange: action === "accept" ? observer : undefined,
+                persist: async snapshot => {
+                    await Promise.resolve()
+                    snapshots.push(snapshot)
+                    events.push(snapshot.pending ? "pending" : "settled")
+                },
+            })
+            if (action === "accept") session.onIncoming(offerFromA())
+            const sent = action === "offer" ? session.offer({ x: 1 }) : session.accept()
+            await expect(sent).rejects.toBe(error)
+            expect(events).toEqual(["pending", "settled", "observer"])
+            expect(snapshots[1]).toEqual(session.checkpoint())
+            const restored = RfqSession.restore(snapshots[1], { send: recordingSend(B) })
+            expect(restored.outcome()).toEqual(session.outcome())
+            expect(restored.standingProposal).toEqual(session.standingProposal)
+        },
+    )
+
+    it("propagates observer errors without persistence for incoming and outgoing proposals", async () => {
+        const error = new Error("observer failed")
+        const observer = jest.fn(() => { throw error })
+        const receiver = new RfqSession({ me: B, send: recordingSend(B), onProposal: observer })
+        expect(() => receiver.onIncoming(offerFromA())).toThrow(error)
+        expect(receiver.standingProposal?.sender).toBe(A)
+        await expect(receiver.counter({ x: 2 })).rejects.toBe(error)
+        expect(receiver.standingProposal?.sender).toBe(B)
+        expect(observer).toHaveBeenCalledTimes(2)
+    })
+
+    it("propagates terminal observer errors without persistence on either side", async () => {
+        const error = new Error("observer failed")
+        const observer = jest.fn(() => { throw error })
+        const outbound: ChannelMessage[] = []
+        const a = new RfqSession({ me: A, send: recordingSend(A, 100, outbound), onStateChange: observer })
+        const b = new RfqSession({ me: B, send: recordingSend(B), onStateChange: observer })
+        await expect(a.abort()).rejects.toBe(error)
+        expect(() => b.onIncoming(outbound[0])).toThrow(error)
+        expect(a.state).toBe("aborted")
+        expect(b.state).toBe("aborted")
+        expect(observer).toHaveBeenCalledTimes(2)
+    })
+
     it("persists a write-ahead pending marker before a send and restores closed from it", async () => {
         const snapshots: RfqSessionSnapshot[] = []
         const b = new RfqSession({

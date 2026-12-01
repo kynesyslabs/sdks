@@ -84,9 +84,9 @@ export interface RfqSessionOpts {
         body: unknown
         repliesTo?: number
     }) => Promise<ChannelMessage>
-    /** Fired on every state transition (including the terminal one). */
+    /** Fired on each state transition, after settled persistence for outgoing actions. */
     onStateChange?: (outcome: RfqOutcome) => void
-    /** Fired when a fresh proposal (offer/counter) lands, ours or theirs. */
+    /** Fired on a fresh proposal, after settled persistence for outgoing proposals. */
     onProposal?: (proposal: StandingProposal) => void
     /**
      * Write-ahead persistence hook (see `ChannelSessionOpts.persist`). It is
@@ -395,6 +395,7 @@ export class RfqSession {
         return this.trackSend(
             { type: "accept", body, repliesTo: accepted.sequence },
             msg => this.settleAccepted(accepted, msg),
+            this.onStateChange,
         )
     }
 
@@ -405,6 +406,7 @@ export class RfqSession {
         return this.trackSend(
             { type: "reject", body },
             () => this.settle({ state: "rejected", reason }),
+            this.onStateChange,
         )
     }
 
@@ -415,6 +417,7 @@ export class RfqSession {
         return this.trackSend(
             { type: "abort", body },
             () => this.settle({ state: "aborted", reason }),
+            this.onStateChange,
         )
     }
 
@@ -442,7 +445,7 @@ export class RfqSession {
                         `RfqSession: inbound offer (seq ${msg.sequence}) but a proposal already stands (seq ${this._standing.sequence})`,
                     )
                 this.acceptProposal(msg)
-                break
+                return
             }
             case "counter": {
                 // A counter replaces the standing proposal — illegal before
@@ -452,7 +455,7 @@ export class RfqSession {
                         `RfqSession: inbound counter (seq ${msg.sequence}) but no standing offer to counter`,
                     )
                 this.acceptProposal(msg)
-                break
+                return
             }
             case "accept": {
                 const seq = (msg.body as RfqAcceptBody)?.acceptedSequence
@@ -489,7 +492,10 @@ export class RfqSession {
                 })
                 break
             }
+            default:
+                return
         }
+        this.onStateChange?.(this._outcome)
     }
 
     private assertIncomingScope(msg: ChannelMessage): void {
@@ -538,14 +544,14 @@ export class RfqSession {
             }
             this.proposals.set(msg.sequence, proposal)
             this._standing = proposal
-            this.onProposal?.(proposal)
-        })
+            return proposal
+        }, this.onProposal)
     }
 
     private settleAccepted(
         accepted: StandingProposal,
         accept: ChannelMessage,
-    ): void {
+    ): RfqOutcome {
         if (accept.channelId !== accepted.channelId ||
             (this.channelId && accept.channelId !== this.channelId))
             throw new Error("RfqSession: acceptance changed channel")
@@ -565,7 +571,7 @@ export class RfqSession {
         const acceptMessageHash = envelopeHashHex(
             stripChannelMessageSignature(accept),
         )
-        this.settle({
+        return this.settle({
             state: "accepted",
             channelId: accepted.channelId,
             acceptedProposalHash: accepted.messageHash,
@@ -575,16 +581,17 @@ export class RfqSession {
         })
     }
 
-    private settle(outcome: RfqOutcome): void {
+    private settle(outcome: RfqOutcome): RfqOutcome {
         this._state = outcome.state
         this._outcome = outcome
-        this.onStateChange?.(outcome)
+        return outcome
     }
 
     /** Only one action may own the pending marker, until its settled write finishes. */
-    private async trackSend(
+    private async trackSend<T>(
         opts: Parameters<RfqSessionOpts["send"]>[0],
-        apply: (msg: ChannelMessage) => void,
+        apply: (msg: ChannelMessage) => T,
+        observer: ((value: T) => void) | undefined,
     ): Promise<ChannelMessage> {
         if (this._pending)
             throw new Error("RfqSession: another send is in flight")
@@ -599,8 +606,9 @@ export class RfqSession {
                 }
             }
             const msg = await this.sendFn(opts)
-            apply(msg)
-            await this.persistSettled()
+            const value = apply(msg)
+            if (this.persist) await this.persistSettled()
+            observer?.call(this, value)
             return msg
         } finally {
             this._pending = false
