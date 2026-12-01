@@ -248,4 +248,50 @@ describe("scripts/smoke-package-exports.mjs", () => {
             other: "import",
         })
     })
+
+    it("unpacks a tarball inside the destination and rejects path escape", () => {
+        const result = JSON.parse(
+            runModule(`
+                import { gzipSync } from "node:zlib"
+                import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+                import { tmpdir } from "node:os"
+                import { join } from "node:path"
+
+                function entry(name, contents) {
+                    const body = Buffer.from(contents)
+                    const header = Buffer.alloc(512)
+                    header.write(name)
+                    const size = body.length.toString(8).padStart(11, "0")
+                    header.write(size, 124)
+                    header[156] = 48
+                    const pad = (512 - (body.length % 512)) % 512
+                    return Buffer.concat([header, body, Buffer.alloc(pad)])
+                }
+
+                const root = mkdtempSync(join(tmpdir(), "smoke-tar-"))
+                const good = join(root, "good.tgz")
+                writeFileSync(good, gzipSync(Buffer.concat([
+                    entry("package/hello.txt", "ok"),
+                    Buffer.alloc(1024),
+                ])))
+                const dest = join(root, "out")
+                smoke.extractTarball(good, dest)
+                const text = readFileSync(join(dest, "package/hello.txt"), "utf8")
+                let escaped = false
+                try {
+                    const bad = join(root, "bad.tgz")
+                    writeFileSync(bad, gzipSync(Buffer.concat([
+                        entry("../evil.txt", "no"),
+                        Buffer.alloc(1024),
+                    ])))
+                    smoke.extractTarball(bad, join(root, "bad-out"))
+                } catch (error) {
+                    escaped = /escapes destination/u.test(String(error.message))
+                }
+                process.stdout.write(JSON.stringify({ text, escaped }))
+            `),
+        ) as { text: string; escaped: boolean }
+
+        expect(result).toEqual({ text: "ok", escaped: true })
+    })
 })

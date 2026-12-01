@@ -17,16 +17,20 @@ import {
     closeSync,
     existsSync,
     lstatSync,
+    mkdirSync,
     openSync,
     readFileSync,
     readdirSync,
+    realpathSync,
     statSync,
+    writeFileSync,
 } from "node:fs"
 import { promises as fs } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import process from "node:process"
 import { fileURLToPath } from "node:url"
+import { gunzipSync } from "node:zlib"
 
 /** Conditions Node applies to an `import` in this process. */
 const ESM_CONDITIONS = new Set(["node", "import", "default"])
@@ -306,23 +310,41 @@ function reportMissing(missing) {
 }
 
 /**
- * @returns {string[]}
+ * Absolute path to npm-cli.js for this Node install. Never resolved through PATH.
+ *
+ * @returns {string}
  */
-function npmInvocation() {
-    if (process.env.npm_execpath) {
-        return [process.execPath, process.env.npm_execpath]
+function resolveNpmCli() {
+    const fromEnv = process.env.npm_execpath
+    if (
+        typeof fromEnv === "string" &&
+        path.isAbsolute(fromEnv) &&
+        isFile(fromEnv)
+    ) {
+        return fromEnv
     }
-    const sibling = path.resolve(
-        path.dirname(process.execPath),
-        "..",
-        "lib",
-        "node_modules",
-        "npm",
-        "bin",
-        "npm-cli.js",
+    const nodeBinaries = new Set([process.execPath])
+    try {
+        nodeBinaries.add(realpathSync(process.execPath))
+    } catch {
+        // process.execPath is already the binary to search beside.
+    }
+    for (const nodeBinary of nodeBinaries) {
+        const cli = path.resolve(
+            path.dirname(nodeBinary),
+            "..",
+            "lib",
+            "node_modules",
+            "npm",
+            "bin",
+            "npm-cli.js",
+        )
+        if (isFile(cli)) return cli
+    }
+    throw new Error(
+        "smoke-package-exports: npm-cli.js was not found next to node. " +
+            "Set npm_execpath to an absolute path.",
     )
-    if (existsSync(sibling)) return [process.execPath, sibling]
-    return ["npm"]
 }
 
 /**
@@ -330,11 +352,10 @@ function npmInvocation() {
  * @param {string} destination
  */
 function packPackage(packageRoot, destination) {
-    const invocation = npmInvocation()
     const stdout = execFileSync(
-        invocation[0],
+        process.execPath,
         [
-            ...invocation.slice(1),
+            resolveNpmCli(),
             "pack",
             "--json",
             "--pack-destination",
@@ -356,20 +377,128 @@ function packPackage(packageRoot, destination) {
 }
 
 /**
+ * Unpack a gzipped ustar archive. Entry paths stay inside `destination`.
+ *
  * @param {string} tarball
  * @param {string} destination
  */
-function extractTarball(tarball, destination) {
-    execFileSync("tar", ["-xzf", tarball, "-C", destination], {
-        stdio: "inherit",
-    })
-    const extracted = path.join(destination, "package")
-    if (!isFile(path.join(extracted, "package.json"))) {
+export function extractTarball(tarball, destination) {
+    const archive = gunzipSync(readFileSync(tarball))
+    let offset = 0
+    let pendingName = null
+    while (offset + 512 <= archive.length) {
+        const header = archive.subarray(offset, offset + 512)
+        offset += 512
+        if (header.every(byte => byte === 0)) break
+        const size = readTarOctal(header, 124, 12)
+        const typeflag = header[156]
+        const dataEnd = offset + size
+        if (dataEnd > archive.length) {
+            throw new Error("smoke-package-exports: truncated tar entry")
+        }
+        const payload = archive.subarray(offset, dataEnd)
+        offset += Math.ceil(size / 512) * 512
+        if (typeflag === 76 || typeflag === 120) {
+            pendingName =
+                typeflag === 76
+                    ? payload.toString("utf8").replace(/\0+$/u, "")
+                    : paxPath(payload)
+            continue
+        }
+        const entryName = pendingName || readTarName(header)
+        pendingName = null
+        if (typeflag === 103) continue
+        const isDirectory = typeflag === 53 || entryName.endsWith("/")
+        const target = safeTarPath(destination, entryName)
+        if (isDirectory) {
+            mkdirSync(target, { recursive: true })
+            continue
+        }
+        if (typeflag !== 0 && typeflag !== 48) continue
+        mkdirSync(path.dirname(target), { recursive: true })
+        writeFileSync(target, payload)
+    }
+    return destination
+}
+
+/**
+ * @param {Buffer} header
+ * @param {number} start
+ * @param {number} length
+ */
+function readTarOctal(header, start, length) {
+    const text = header
+        .subarray(start, start + length)
+        .toString("utf8")
+        .replace(/\0.*/u, "")
+        .trim()
+    if (!text) return 0
+    const value = Number.parseInt(text, 8)
+    if (!Number.isFinite(value) || value < 0) {
+        throw new Error("smoke-package-exports: bad tar size")
+    }
+    return value
+}
+
+/**
+ * @param {Buffer} header
+ */
+function readTarName(header) {
+    const name = header.subarray(0, 100).toString("utf8").replace(/\0.*/u, "")
+    const prefix = header
+        .subarray(345, 500)
+        .toString("utf8")
+        .replace(/\0.*/u, "")
+    return prefix ? `${prefix}/${name}` : name
+}
+
+/**
+ * @param {Buffer} payload
+ */
+function paxPath(payload) {
+    const text = payload.toString("utf8")
+    let offset = 0
+    let found = null
+    while (offset < text.length) {
+        const space = text.indexOf(" ", offset)
+        if (space < 0) break
+        const length = Number(text.slice(offset, space))
+        if (!Number.isInteger(length) || length <= 0) break
+        const record = text.slice(offset, offset + length)
+        const separator = record.indexOf("=")
+        const key = record.slice(space - offset + 1, separator)
+        if (key === "path") {
+            found = record.slice(separator + 1).replace(/\n$/u, "")
+        }
+        offset += length
+    }
+    return found
+}
+
+/**
+ * @param {string} destination
+ * @param {string} entryName
+ */
+function safeTarPath(destination, entryName) {
+    if (
+        !entryName ||
+        entryName.includes("\0") ||
+        path.isAbsolute(entryName) ||
+        path.win32.isAbsolute(entryName)
+    ) {
         throw new Error(
-            "smoke-package-exports: packed tarball has no package.json",
+            `smoke-package-exports: unsafe tar entry ${entryName}`,
         )
     }
-    return extracted
+    const root = path.resolve(destination)
+    const resolved = path.resolve(root, entryName)
+    const relative = path.relative(root, resolved)
+    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+        throw new Error(
+            `smoke-package-exports: tar entry escapes destination: ${entryName}`,
+        )
+    }
+    return resolved
 }
 
 /**
@@ -539,7 +668,13 @@ async function smoke(packageRoot) {
         const tarball = packPackage(packageRoot, temporaryRoot)
         const extractDir = path.join(temporaryRoot, "extract")
         await fs.mkdir(extractDir)
-        const extracted = extractTarball(tarball, extractDir)
+        const extractedRoot = extractTarball(tarball, extractDir)
+        const extracted = path.join(extractedRoot, "package")
+        if (!isFile(path.join(extracted, "package.json"))) {
+            throw new Error(
+                "smoke-package-exports: packed tarball has no package.json",
+            )
+        }
         const packedMissing = missingExportTargets(extracted, subpaths)
         if (packedMissing.length > 0) {
             console.error(
