@@ -164,10 +164,8 @@ export class RfqSession {
 
     private _state: RfqState = "open"
     private _closed = false
-    /** In-flight `sendFn` calls. A checkpoint while one is pending would be
-     * non-final: the message was emitted to the peer but the local state not
-     * yet settled, so a restore from it could re-drive and reuse a sequence. */
-    private _pending = 0
+    /** Covers write-ahead persistence, delivery, local transition and settled persistence. */
+    private _pending = false
     private _standing: StandingProposal | null = null
     /** Every proposal seen, by sequence — so `accept` can resolve its terms. */
     private readonly proposals = new Map<number, StandingProposal>()
@@ -238,11 +236,9 @@ export class RfqSession {
      * `persist` hook (see `RfqSessionOpts.persist`) over polling `checkpoint()`.
      */
     checkpoint(): RfqSessionSnapshot {
-        // A send in flight has already reached the peer but not yet settled
-        // locally. Snapshotting here would persist an "open" negotiation the
-        // peer already sees as accepted/ended; a restore would re-drive it and
-        // mint a duplicate message at a reused sequence. Refuse until it settles.
-        if (this._pending > 0)
+        // A checkpoint must not overwrite either write belonging to an active
+        // action. The peer may already have received a terminal message.
+        if (this._pending)
             throw new Error(
                 "RfqSession: cannot checkpoint while a send is in flight",
             )
@@ -354,9 +350,10 @@ export class RfqSession {
     /**
      * Release the session. After `close()` no further offer/counter/accept/
      * reject/abort is allowed and inbound messages are ignored; `outcome()`
-     * and `checkpoint()` still read the final state. Idempotent, and a no-op
-     * distinction from the CH-5 terminal states — this is local shutdown, not
-     * a negotiated end.
+     * still reads the state. A send already handed to the transport finishes
+     * its transition. Until then, `checkpoint()` and overlapping outbound
+     * actions are refused. Closing is idempotent and releases the session
+     * locally, independently of the negotiated outcome.
      */
     close(): void {
         this._closed = true
@@ -395,34 +392,30 @@ export class RfqSession {
             )
         const accepted = this._standing
         const body: RfqAcceptBody = { acceptedSequence: accepted.sequence }
-        const msg = await this.trackSend({
-            type: "accept",
-            body,
-            repliesTo: accepted.sequence,
-        })
-        this.settleAccepted(accepted, msg)
-        await this.persistSettled()
-        return msg
+        return this.trackSend(
+            { type: "accept", body, repliesTo: accepted.sequence },
+            msg => this.settleAccepted(accepted, msg),
+        )
     }
 
     /** Reject the negotiation — terminal (CH-5). */
     async reject(reason?: string): Promise<ChannelMessage> {
         this.assertOpen("reject")
         const body: RfqEndBody = reason ? { reason } : {}
-        const msg = await this.trackSend({ type: "reject", body })
-        this.settle({ state: "rejected", reason })
-        await this.persistSettled()
-        return msg
+        return this.trackSend(
+            { type: "reject", body },
+            () => this.settle({ state: "rejected", reason }),
+        )
     }
 
     /** Abort the negotiation — terminal (CH-5). */
     async abort(reason?: string): Promise<ChannelMessage> {
         this.assertOpen("abort")
         const body: RfqEndBody = reason ? { reason } : {}
-        const msg = await this.trackSend({ type: "abort", body })
-        this.settle({ state: "aborted", reason })
-        await this.persistSettled()
-        return msg
+        return this.trackSend(
+            { type: "abort", body },
+            () => this.settle({ state: "aborted", reason }),
+        )
     }
 
     /**
@@ -527,27 +520,26 @@ export class RfqSession {
         repliesTo?: number,
     ): Promise<ChannelMessage> {
         const body: RfqProposalBody = { terms }
-        const msg = await this.trackSend({ type, body, repliesTo })
-        if (this.channelId && msg.channelId !== this.channelId)
-            throw new Error("RfqSession: proposal changed channel")
-        if (!sameRfqMembers([msg.sender], [this.me]))
-            throw new Error(
-                "RfqSession: proposal sender is not this session's identity",
-            )
-        if (msg.type !== type)
-            throw new Error(`RfqSession: send returned ${msg.type}, expected ${type}`)
-        const proposal: StandingProposal = {
-            channelId: msg.channelId,
-            messageHash: envelopeHashHex(stripChannelMessageSignature(msg)),
-            sequence: msg.sequence,
-            sender: this.me,
-            terms,
-        }
-        this.proposals.set(msg.sequence, proposal)
-        this._standing = proposal
-        this.onProposal?.(proposal)
-        await this.persistSettled()
-        return msg
+        return this.trackSend({ type, body, repliesTo }, msg => {
+            if (this.channelId && msg.channelId !== this.channelId)
+                throw new Error("RfqSession: proposal changed channel")
+            if (!sameRfqMembers([msg.sender], [this.me]))
+                throw new Error(
+                    "RfqSession: proposal sender is not this session's identity",
+                )
+            if (msg.type !== type)
+                throw new Error(`RfqSession: send returned ${msg.type}, expected ${type}`)
+            const proposal: StandingProposal = {
+                channelId: msg.channelId,
+                messageHash: envelopeHashHex(stripChannelMessageSignature(msg)),
+                sequence: msg.sequence,
+                sender: this.me,
+                terms,
+            }
+            this.proposals.set(msg.sequence, proposal)
+            this._standing = proposal
+            this.onProposal?.(proposal)
+        })
     }
 
     private settleAccepted(
@@ -589,27 +581,29 @@ export class RfqSession {
         this.onStateChange?.(outcome)
     }
 
-    /**
-     * Deliver through `sendFn` while counting the call as in-flight, so a
-     * `checkpoint()` taken across the await refuses rather than persisting a
-     * state the peer has already moved past. The state mutation that follows
-     * each send runs synchronously after the await, so it is atomic with the
-     * counter dropping back to zero.
-     */
-    private async trackSend(opts: {
-        type: ChannelMessageType
-        body: unknown
-        repliesTo?: number
-    }): Promise<ChannelMessage> {
-        // Write-ahead: record that this message is leaving, BEFORE it does, so a
-        // crash before the local transition cannot re-open or re-drive it on
-        // restore (the `pending` marker makes restore() fail closed).
-        if (this.persist) await this.persist(this.snapshotData({ type: opts.type }))
-        this._pending++
+    /** Only one action may own the pending marker, until its settled write finishes. */
+    private async trackSend(
+        opts: Parameters<RfqSessionOpts["send"]>[0],
+        apply: (msg: ChannelMessage) => void,
+    ): Promise<ChannelMessage> {
+        if (this._pending)
+            throw new Error("RfqSession: another send is in flight")
+        this._pending = true
         try {
-            return await this.sendFn(opts)
+            if (this.persist) {
+                await this.persist(this.snapshotData({ type: opts.type }))
+                if (this._closed) {
+                    // Shutdown preceded delivery, so the marker can be cleared.
+                    await this.persistSettled()
+                    throw new Error("RfqSession: cannot send — session is closed")
+                }
+            }
+            const msg = await this.sendFn(opts)
+            apply(msg)
+            await this.persistSettled()
+            return msg
         } finally {
-            this._pending--
+            this._pending = false
         }
     }
 

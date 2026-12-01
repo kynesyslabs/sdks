@@ -358,8 +358,11 @@ describe("RfqSession — restart recovery (checkpoint/restore/close)", () => {
         // so a checkpoint now would be non-final — it must refuse.
         expect(() => a.checkpoint()).toThrow(/send is in flight/)
 
+        a.close()
+        expect(() => a.checkpoint()).toThrow(/send is in flight/)
         release()
         await pending
+        expect(a.checkpoint().closed).toBe(true)
         // Once the send settles, a checkpoint is allowed and is final.
         expect(() => a.checkpoint()).not.toThrow()
         expect(a.standingProposal?.sequence).toBe(101)
@@ -397,6 +400,63 @@ describe("RfqSession — restart recovery (checkpoint/restore/close)", () => {
         await expect(b2.offer({ x: 1 })).rejects.toThrow(/session is closed/)
         b2.onIncoming(offerFromA(1))
         expect(b2.standingProposal).toBeNull()
+    })
+
+    it("blocks overlapping actions and checkpoints until settled persistence finishes", async () => {
+        const snapshots: RfqSessionSnapshot[] = []
+        let releaseWrite!: () => void
+        let enteredSettledWrite!: () => void
+        const settledWrite = new Promise<void>(resolve => { enteredSettledWrite = resolve })
+        const send = jest.fn(recordingSend(A))
+        const a = new RfqSession({
+            me: A,
+            send,
+            persist: snapshot => {
+                snapshots.push(snapshot)
+                if (!snapshot.pending) enteredSettledWrite()
+                return new Promise<void>(resolve => { releaseWrite = resolve })
+            },
+        })
+        const offer = a.offer({ x: 1 })
+        expect(() => a.checkpoint()).toThrow(/send is in flight/)
+        await expect(a.abort()).rejects.toThrow(/send is in flight/)
+        expect(send).not.toHaveBeenCalled()
+        expect(snapshots.map(s => s.pending?.type)).toEqual(["offer"])
+
+        releaseWrite()
+        await settledWrite
+        expect(() => a.checkpoint()).toThrow(/send is in flight/)
+        await expect(a.abort()).rejects.toThrow(/send is in flight/)
+        expect(send).toHaveBeenCalledTimes(1)
+        releaseWrite()
+        await offer
+        expect(a.checkpoint()).toEqual(snapshots[1])
+        expect(snapshots[1].standing?.sequence).toBe(101)
+    })
+
+    it("closes during write-ahead persistence without starting delivery", async () => {
+        let releaseWrite!: () => void
+        const write = new Promise<void>(resolve => { releaseWrite = resolve })
+        const snapshots: RfqSessionSnapshot[] = []
+        const send = jest.fn(recordingSend(B))
+        const b = new RfqSession({
+            me: B,
+            send,
+            persist: snapshot => {
+                snapshots.push(snapshot)
+                return snapshot.pending ? write : undefined
+            },
+        })
+        const offer = b.offer({ x: 1 })
+        b.close()
+        expect(() => b.checkpoint()).toThrow(/send is in flight/)
+        releaseWrite()
+        await expect(offer).rejects.toThrow(/session is closed/)
+        expect(send).not.toHaveBeenCalled()
+        expect(snapshots).toHaveLength(2)
+        expect(snapshots[1]).toEqual(b.checkpoint())
+        expect(snapshots[1].closed).toBe(true)
+        expect(snapshots[1].pending).toBeUndefined()
     })
 
     it("persists a write-ahead pending marker before a send and restores closed from it", async () => {
