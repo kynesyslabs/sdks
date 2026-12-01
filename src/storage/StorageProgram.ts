@@ -846,11 +846,11 @@ export class StorageProgram {
     }
 
     /**
-     * Get all storage programs owned by an address
+     * Get public storage program metadata for an owner
      *
      * @param rpcUrl - The RPC endpoint URL
      * @param owner - The owner's address
-     * @param identity - Optional requester identity for ACL filtering
+     * @param identity - Deprecated. Omit this argument for a public owner listing.
      * @returns Array of storage program list items
      *
      * @example
@@ -867,21 +867,36 @@ export class StorageProgram {
         owner: string,
         identity?: string,
     ): Promise<StorageProgramListItem[]> {
-        try {
-            const result = await this.nodeCall<StorageProgramListItem[]>(
-                rpcUrl,
-                "getStorageProgramsByOwner",
-                { owner, requesterAddress: identity },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return []
-            }
-
-            return result.response
-        } catch (error) {
-            return []
+        if (identity !== undefined) {
+            throw new Error("StorageProgram.getByOwner supports only public listings without an identity")
         }
+        const { data } = await axios.post<{ result: number; response: unknown }>(
+            rpcUrl,
+            {
+                method: "gcr_routine",
+                params: [{ method: "getStorageProgramsByOwner", params: [owner] }],
+            },
+        )
+        if (data?.result !== 200 || !Array.isArray(data.response)) {
+            throw new Error("Demos storage owner query returned an invalid program list")
+        }
+
+        return data.response.map(item => {
+            if (
+                !item ||
+                typeof item.storageAddress !== "string" ||
+                typeof item.programName !== "string" ||
+                (item.encoding !== "json" && item.encoding !== "binary") ||
+                !Number.isSafeInteger(item.sizeBytes) || item.sizeBytes < 0 ||
+                typeof item.storageLocation !== "string" ||
+                typeof item.createdAt !== "string" ||
+                typeof item.updatedAt !== "string"
+            ) {
+                throw new Error("Demos storage owner query returned invalid program metadata")
+            }
+            const { storageAddress, programName, encoding, sizeBytes, storageLocation, createdAt, updatedAt } = item
+            return { storageAddress, programName, encoding, sizeBytes, storageLocation, createdAt, updatedAt }
+        })
     }
 
     /**
