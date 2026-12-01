@@ -603,6 +603,45 @@ describe("RfqSession — restart recovery (checkpoint/restore/close)", () => {
         ).toThrow(/does not match/)
     })
 
+    async function acceptedSnapshot(): Promise<RfqSessionSnapshot> {
+        const session = new RfqSession({ me: B, members: [A, B], channelId: "ch", send: recordingSend(B) })
+        session.onIncoming(offerFromA())
+        await session.accept()
+        return JSON.parse(JSON.stringify(session.checkpoint()))
+    }
+
+    it.each(["channelId", "messageHash", "sender"])("refuses truncated proposal metadata (%s)", async field => {
+        const snapshot = await acceptedSnapshot()
+        Reflect.deleteProperty(snapshot.proposals[0], field)
+        expect(() => RfqSession.restore(snapshot, { send: recordingSend(B) })).toThrow()
+    })
+
+    it.each(["acceptedSequence", "channelId", "acceptedProposalHash", "acceptMessageHash"])(
+        "refuses an accepted snapshot missing its %s reference", async field => {
+            const snapshot = await acceptedSnapshot()
+            Reflect.deleteProperty(snapshot.outcome, field)
+            expect(() => RfqSession.restore(snapshot, { send: recordingSend(B) })).toThrow(/accepted proposal reference/)
+        },
+    )
+
+    it("refuses stale standing metadata in a restored negotiation", async () => {
+        const session = new RfqSession({ me: B, send: recordingSend(B) })
+        session.onIncoming(offerFromA())
+        await session.counter({ qty: 3 })
+        const snapshot = session.checkpoint()
+        snapshot.standing = snapshot.proposals[0]
+        expect(() => RfqSession.restore(snapshot, { send: recordingSend(B) })).toThrow(/stale/)
+    })
+
+    it("resolves opaque terms from the proposal and preserves extension fields", async () => {
+        const snapshot = await acceptedSnapshot()
+        Object.assign(snapshot.standing!, { terms: null, extension: "future" })
+        Object.assign(snapshot.outcome, { agreedTerms: null, extension: 10 })
+        const restored = RfqSession.restore(snapshot, { send: recordingSend(B) })
+        expect(restored.standingProposal).toMatchObject({ terms: { sku: "X", qty: 2 }, extension: "future" })
+        expect(restored.outcome()).toMatchObject({ agreedTerms: { sku: "X", qty: 2 }, extension: 10 })
+    })
+
     it("refuses a restore whose standing proposal is not in the proposal list", () => {
         const standing = { channelId: "ch", messageHash: "h", sequence: 5, sender: A, terms: {} }
         expect(() =>

@@ -19,7 +19,7 @@
  */
 
 import type { ChannelMessage, ChannelMessageType } from "./types"
-import type { ClaimReference } from "../../identity/cci"
+import { parseClaimRef, type ClaimReference } from "../../identity/cci"
 import { envelopeHashHex, stripChannelMessageSignature } from "./canonical"
 import {
     canonicalRfqMembers,
@@ -285,6 +285,9 @@ export class RfqSession {
 
         // Re-validate the proposal list: each a well-formed proposal with a
         // unique positive sequence.
+        const isMessageHash = (value: unknown): boolean =>
+            typeof value === "string" && /^[0-9a-f]{64}$/.test(value)
+        parseClaimRef(snapshot.me)
         const seenSequences = new Set<number>()
         for (const proposal of snapshot.proposals) {
             if (!proposal || typeof proposal !== "object")
@@ -296,6 +299,14 @@ export class RfqSession {
                 throw new Error(
                     `RfqSession.restore: invalid proposal sequence ${proposal.sequence}`,
                 )
+            parseClaimRef(proposal.sender)
+            if (
+                typeof proposal.channelId !== "string" || !proposal.channelId ||
+                (snapshot.channelId !== undefined && proposal.channelId !== snapshot.channelId) ||
+                !isMessageHash(proposal.messageHash) ||
+                (snapshot.members && !isRfqMember(snapshot.members, proposal.sender))
+            )
+                throw new Error("RfqSession.restore: invalid proposal metadata")
             if (seenSequences.has(proposal.sequence))
                 throw new Error(
                     `RfqSession.restore: duplicate proposal sequence ${proposal.sequence}`,
@@ -304,28 +315,32 @@ export class RfqSession {
         }
         // The standing proposal, when set, must be one of the recorded
         // proposals (same sequence and identity) — not an injected one.
-        if (snapshot.standing !== null) {
-            const match = snapshot.proposals.find(
-                p => p.sequence === snapshot.standing!.sequence,
-            )
-            if (
-                !match ||
-                match.messageHash !== snapshot.standing.messageHash ||
-                match.channelId !== snapshot.standing.channelId
-            )
-                throw new Error(
-                    "RfqSession.restore: standing proposal is not in the proposal list",
-                )
-        }
-        // An accepted negotiation must reference a known proposal.
-        if (
-            snapshot.state === "accepted" &&
-            snapshot.outcome.acceptedSequence !== undefined &&
-            !seenSequences.has(snapshot.outcome.acceptedSequence)
-        )
+        const latest = snapshot.proposals[snapshot.proposals.length - 1]
+        const standing = snapshot.standing
+        const standingMatches = latest
+            ? standing &&
+              latest.sequence === standing.sequence &&
+              latest.messageHash === standing.messageHash &&
+              latest.channelId === standing.channelId &&
+              latest.sender === standing.sender
+            : standing === null
+        if (!standingMatches)
             throw new Error(
-                "RfqSession.restore: accepted outcome references an unknown proposal",
+                "RfqSession.restore: standing proposal is not in the proposal list or is stale",
             )
+        let outcome = snapshot.outcome
+        if (outcome.state === "accepted") {
+            const accepted = snapshot.proposals.find(p => p.sequence === outcome.acceptedSequence)
+            if (
+                !accepted ||
+                outcome.channelId !== accepted.channelId ||
+                outcome.acceptedProposalHash !== accepted.messageHash ||
+                !isMessageHash(outcome.acceptMessageHash)
+            )
+                throw new Error("RfqSession.restore: invalid accepted proposal reference")
+            // Terms are opaque. Resolve repeated copies from the recorded proposal.
+            outcome = { ...outcome, agreedTerms: accepted.terms }
+        }
 
         const session = new RfqSession({
             channelId: snapshot.channelId,
@@ -337,10 +352,10 @@ export class RfqSession {
             ...(opts.persist !== undefined && { persist: opts.persist }),
         })
         session._state = snapshot.state
-        session._standing = snapshot.standing
+        session._standing = latest ? { ...snapshot.standing, ...latest } : null
         for (const proposal of snapshot.proposals)
             session.proposals.set(proposal.sequence, proposal)
-        session._outcome = snapshot.outcome
+        session._outcome = outcome
         // A send was in flight when the snapshot was taken: fail closed so a
         // restart never re-drives it or re-opens an accepted deal.
         session._closed = snapshot.closed === true || snapshot.pending !== undefined
