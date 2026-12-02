@@ -11,11 +11,11 @@ interface Details {
 }
 
 interface Extended {
-    xm: any[]
-    nfts: any[]
-    web2: any[]
-    other: any[]
-    tokens: any[]
+    xm: unknown[]
+    nfts: unknown[]
+    web2: unknown[]
+    other: unknown[]
+    tokens: unknown[]
 }
 
 /**

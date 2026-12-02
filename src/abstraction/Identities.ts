@@ -99,6 +99,14 @@ async function keylessWeb2IdentityActive(demos: Demos): Promise<boolean> {
     }
 }
 
+function rpcErrorText(value: unknown): string | undefined {
+    if (!value || typeof value !== "object" || !("error" in value)) return undefined
+    const error = (value as { error?: unknown }).error
+    if (typeof error === "string") return error || undefined
+    if (error == null || error === false) return undefined
+    return String(error)
+}
+
 async function assertWeb2ProofPathOpen(demos: Demos, context: string): Promise<void> {
     if (KEYLESS_WEB2_CONTEXTS.has(context) && (await keylessWeb2IdentityActive(demos))) {
         throw new Error(
@@ -1035,7 +1043,7 @@ export class Identities {
     async getUserPoints(
         demos: Demos,
         address?: string,
-    ): Promise<RPCResponseWithValidityData> {
+    ): Promise<RPCResponse> {
         required(
             address || demos.walletConnected,
             "No address provided and no wallet connected",
@@ -1118,7 +1126,7 @@ export class Identities {
 
         // INFO: If the response is 200, return the inner gcr object in response key
         if (response.result == 200) {
-            return response.response
+            return response.response as Account[]
         }
 
         // INFO: If the response is not 200, return full response
@@ -1760,7 +1768,7 @@ export class Identities {
     async getHumanPassportScore(
         demos: Demos,
         address: string,
-    ): Promise<RPCResponseWithValidityData> {
+    ): Promise<RPCResponse> {
         const request = {
             method: "gcr_routine",
             params: [
@@ -1880,7 +1888,8 @@ export class Identities {
             throw new Error(`Failed to get Human Passport identities: unexpected status ${response.result}`)
         }
 
-        return response.response || []
+        const identities = response.response
+        return (identities ? identities : []) as SavedHumanPassportIdentity[]
     }
 
     /**
@@ -1985,8 +1994,8 @@ export class Identities {
         // Handle RPC failure responses
         if (response?.result !== 200) {
             const errorMessage =
-                response?.extra?.error ||
-                response?.response?.error ||
+                rpcErrorText(response?.extra) ||
+                rpcErrorText(response?.response) ||
                 "Failed to fetch Ethos score"
             throw new Error(errorMessage)
         }

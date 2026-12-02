@@ -76,7 +76,7 @@ export type StorageProgramOperation =
 
 /**
  * Storage encoding format
- * - json: Structured key-value data (Record<string, any>)
+ * - json: Structured key-value data (Record<string, unknown>)
  * - binary: Raw binary data (base64 encoded string)
  */
 export type StorageEncoding = "json" | "binary"
@@ -169,7 +169,7 @@ export interface StorageProgramPayload {
 
     /**
      * Encoding format for the data
-     * - json: data field contains Record<string, any>
+     * - json: data field contains Record<string, unknown>
      * - binary: data field contains base64 string
      * @default "json"
      */
@@ -177,11 +177,11 @@ export interface StorageProgramPayload {
 
     /**
      * Data to store
-     * - For json encoding: Record<string, any> (max 64 nesting levels)
+     * - For json encoding: Record<string, unknown> (max 64 nesting levels)
      * - For binary encoding: base64 encoded string
      * Max size: 1MB for both
      */
-    data?: Record<string, any> | string
+    data?: Record<string, unknown> | string
 
     /**
      * Robust access control configuration (new)

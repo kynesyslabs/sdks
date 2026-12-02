@@ -115,7 +115,11 @@ export class ContractInstance<T = any> implements IContractInstance<T> {
             }]
         } as any)
 
-        return result.result === 200 ? result.response.events : []
+        const body = result.response
+        const events = body && typeof body === "object"
+            ? (body as { events?: unknown }).events
+            : undefined
+        return result.result === 200 && Array.isArray(events) ? events : []
     }
 
     /**

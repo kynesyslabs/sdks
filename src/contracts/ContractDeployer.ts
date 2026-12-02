@@ -11,7 +11,7 @@ import {
 } from './types/ContractABI'
 import { ContractInstance } from './ContractInstance'
 import { ContractDeployPayload } from '../types/blockchain/TransactionSubtypes/ContractDeployTransaction'
-import { RPCRequest } from '../types/communication/rpc'
+import { RPCRequest, rpcRecord } from '../types/communication/rpc'
 import { uint8ArrayToHex } from '../encryption/unifiedCrypto'
 import { resolveNonce } from '@/utils'
 import * as skeletons from '../websdk/utils/skeletons'
@@ -58,17 +58,20 @@ export class ContractDeployer {
                 params: [tx]
             } as RPCRequest)
 
+            const body = rpcRecord(rpcResult.response)
             if (rpcResult.result !== 200) {
+                const error = body?.error
                 return {
                     success: false,
-                    error: rpcResult.response?.error || 'Deployment failed'
+                    error: (typeof error === "string" && error) || 'Deployment failed'
                 }
             }
 
+            const transactionHash = body?.transactionHash as string
             // Wait for confirmation if requested
             if (options.waitForConfirmation !== false) {
                 const confirmation = await this.waitForDeployment(
-                    rpcResult.response.transactionHash,
+                    transactionHash,
                     options.confirmations || 1
                 )
 
@@ -82,16 +85,17 @@ export class ContractDeployer {
                 return {
                     success: true,
                     contractAddress: confirmation.contractAddress,
-                    deploymentTx: rpcResult.response.transactionHash,
+                    deploymentTx: transactionHash,
                     gasUsed: confirmation.gasUsed,
                     blockHeight: confirmation.blockHeight
                 }
             }
 
+            const contractAddress = body?.contractAddress
             return {
                 success: true,
-                deploymentTx: rpcResult.response.transactionHash,
-                contractAddress: rpcResult.response.contractAddress
+                deploymentTx: transactionHash,
+                contractAddress: typeof contractAddress === "string" ? contractAddress : undefined
             }
 
         } catch (error) {
@@ -194,9 +198,10 @@ export class ContractDeployer {
                 params: [txHash]
             } as RPCRequest)
 
-            if (result.result === 200 && result.response) {
-                const receipt = result.response
-                if (receipt.confirmations >= confirmations) {
+            const receipt = rpcRecord(result.response)
+            if (result.result === 200 && receipt) {
+                const seen = receipt.confirmations
+                if (typeof seen === "number" && seen >= confirmations) {
                     return {
                         success: true,
                         contractAddress: receipt.contractAddress,

@@ -424,7 +424,12 @@ export const DemosTransactions = {
      * @returns The validity data of the transaction containing the gas information.
      */
     confirm: async function (transaction: Transaction, demos: Demos) {
-        let response = await demos.call("execute", "", transaction, "confirmTx")
+        const response = (await demos.call(
+            "execute",
+            "",
+            transaction,
+            "confirmTx",
+        )) as RPCResponseWithValidityData
         // If the tx is not valid, we notify the user
         if (!response.response.data.valid) {
             throw new Error(
@@ -433,7 +438,7 @@ export const DemosTransactions = {
             )
         }
 
-        return response as RPCResponseWithValidityData
+        return response
     },
     /**
      * Broadcasts a transaction for execution with one submission attempt.
@@ -473,14 +478,17 @@ export const DemosTransactions = {
             "broadcastTx",
         )
 
-        try {
-            return {
-                ...res,
-                response: JSON.parse(res.response),
+        if (typeof res.response === "string") {
+            try {
+                return {
+                    ...res,
+                    response: JSON.parse(res.response) as unknown,
+                }
+            } catch (error) {
+                return res
             }
-        } catch (error) {
-            return res
         }
+        return res
     },
 
     /**

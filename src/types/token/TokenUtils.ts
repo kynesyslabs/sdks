@@ -338,5 +338,5 @@ export function hasPermission(
         return false
     }
 
-    return entry.permissions.includes(permission as any)
+    return entry.permissions.some(granted => granted === permission)
 }

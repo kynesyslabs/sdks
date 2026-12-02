@@ -159,6 +159,11 @@ export class Web2Proxy {
             payload: canonicalPayload, // can be undefined ⇒ no body
             authorization: options?.authorization,
         })
+        const reply = response.response as Partial<IWeb2Result> & {
+            sessionId?: string
+            targetUrl?: string
+            timestamp?: number
+        }
 
         const web2Payload: IWeb2Payload = {
             message: {
@@ -171,15 +176,14 @@ export class Web2Proxy {
                         sessionId: this._sessionId,
                         targetUrl: freshWeb2Request.raw.url,
                         timestamp: Date.now(),
-                        status: response.response.status,
-                        headers: response.response.headers,
-                        responseHash: response.response.responseHash,
-                        responseHeadersHash:
-                            response.response.responseHeadersHash,
-                        ...(response.response.requestHash
-                            ? { requestHash: response.response.requestHash }
+                        status: reply.status,
+                        headers: reply.headers,
+                        responseHash: reply.responseHash,
+                        responseHeadersHash: reply.responseHeadersHash,
+                        ...(reply.requestHash
+                            ? { requestHash: reply.requestHash }
                             : {}),
-                        statusText: response.response.statusText,
+                        statusText: reply.statusText,
                     },
                 },
             },
@@ -206,7 +210,7 @@ export class Web2Proxy {
         await this._demos.broadcast(validityData)
 
         const result: IWeb2Result = {
-            ...response.response,
+            ...(reply as IWeb2Result),
             txHash,
         }
         return result
@@ -240,7 +244,8 @@ export const web2Calls = {
             web2Request: freshWeb2Request,
         })
 
-        const sessionId = response.response?.dahr?.sessionId
+        const reply = response.response as { dahr?: { sessionId?: string } } | null
+        const sessionId = reply?.dahr?.sessionId
         if (!sessionId) {
             throw new Error("Failed to create proxy session")
         }

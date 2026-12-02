@@ -28,8 +28,8 @@ export interface RawTransaction {
     hash: string
     content: NonNullable<string>
     type: TransactionContent["type"]
-    from: any
-    to: any
+    from: unknown
+    to: unknown
     amount: number | string
     nonce: number
     timestamp: number

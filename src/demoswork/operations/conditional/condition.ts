@@ -32,7 +32,7 @@ export class Condition implements ICondition {
         }
     }
 
-    parseData(data: DemosWorkOutputKey | any) {
+    parseData(data: unknown) {
         // INFO: Converts the conditional data to the script format
         if (data instanceof Condition) {
             // INFO: Copy condition work to this condition
@@ -48,7 +48,7 @@ export class Condition implements ICondition {
 
         try {
             // check "type" key in data
-            if (data.type && data.type === DataTypes.work) {
+            if (isWorkReference(data)) {
                 this.work.set(data.src.self.id, data.src.self)
 
                 return {
@@ -67,4 +67,14 @@ export class Condition implements ICondition {
             value: data,
         }
     }
+}
+
+function isWorkReference(data: unknown): data is DemosWorkOutputKey {
+    if (typeof data !== "object" || data === null) return false
+    const candidate = data as { type?: unknown; src?: { self?: { id?: unknown }; key?: unknown } }
+    return (
+        candidate.type === DataTypes.work &&
+        typeof candidate.src?.self?.id === "string" &&
+        typeof candidate.src.key === "string"
+    )
 }
