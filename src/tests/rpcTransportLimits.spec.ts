@@ -1,7 +1,7 @@
 import http from "http"
 import type { AddressInfo } from "net"
 import axios, { AxiosAdapter, AxiosError, CanceledError } from "axios"
-import { Demos, TransportError } from "@/websdk"
+import { BroadcastOutcomeUnknownError, Demos, TransportError } from "@/websdk"
 import { DemosTransactions } from "@/websdk/DemosTransactions"
 
 /**
@@ -52,6 +52,13 @@ async function fakeNode(handler: Handler) {
 
 type FakeNode = Awaited<ReturnType<typeof fakeNode>>
 
+function validityFor(hash: string) {
+    return {
+        rpc_public_key: { type: "ed25519", data: "test-node" },
+        data: { valid: true, transaction: { hash } },
+    }
+}
+
 const NODE_REPLY = {
     result: 200,
     response: 7,
@@ -99,18 +106,22 @@ describe.each(["http", "fetch"])(
 
         it("rejects a node that never answers once the deadline passes", async () => {
             const node = await startNode(neverAnswer)
-            const started = Date.now()
+            const schedule = jest.spyOn(global, "setTimeout")
+            try {
+                const err = await doPost(node.url, { timeoutMs: 300 }).catch(e => e)
 
-            const err = await doPost(node.url, { timeoutMs: 300 }).catch(e => e)
-
-            expect(err).toBeInstanceOf(TransportError)
-            expect(err.cause.code).toBe("ECONNABORTED")
-            expect(err.message).toMatch(/ECONNABORTED/)
-            expect(Date.now() - started).toBeLessThan(3_000)
-            // A timed-out attempt may already have reached the node, so it is
-            // not sent again.
-            expect(err.attempts).toBe(1)
-            expect(node.posts).toBe(1)
+                expect(schedule).toHaveBeenCalledWith(expect.any(Function), 300)
+                expect(err).toBeInstanceOf(TransportError)
+                expect(err.cause.code).toBe("ECONNABORTED")
+                expect(err.cause.message).toBe("timeout of 300ms exceeded")
+                expect(err.message).toMatch(/ECONNABORTED/)
+                // The deadline may expire before the server receives the POST.
+                // Either way, a timed-out request must never be retried.
+                expect(err.attempts).toBe(1)
+                expect(node.posts).toBeLessThanOrEqual(1)
+            } finally {
+                schedule.mockRestore()
+            }
         }, 8_000)
 
         it("rejects a reply that keeps trickling in past the deadline", async () => {
@@ -579,6 +590,108 @@ describe("the default deadline on public calls", () => {
             demos.getAddressNonce("0x" + "ab".repeat(32)),
         ).resolves.toBe(7)
     }, 8_000)
+
+    it.each(["reset", "502", "408", "malformed"])("reports the original hash after a lost broadcast reply (%s)", async fault => {
+        const node = await startNode((req, _body, res) => {
+            if (fault === "reset") {
+                req.socket.destroy()
+            } else if (fault === "malformed") {
+                res.end("not an RPC acknowledgement")
+            } else {
+                res.writeHead(Number(fault)).end()
+            }
+        })
+        const demos = new Demos()
+        ;(demos as any).rpc_url = node.url
+        await demos.connectWallet(demos.newMnemonic())
+        const hash = "b".repeat(64)
+        const result = await DemosTransactions.broadcast({
+            response: validityFor(hash),
+        } as any, demos)
+        expect(node.posts).toBe(1)
+        expect(result.response).toBeInstanceOf(BroadcastOutcomeUnknownError)
+        expect(result.response.txHash).toBe(hash)
+    })
+
+    it.each([
+        ["http", 307],
+        ["fetch", 308],
+    ] as const)("does not follow a %s broadcast redirect (%i)", async (adapter, status) => {
+        axios.defaults.adapter = adapter
+        const destination = await startNode(answer)
+        const node = await startNode((_req, _body, res) =>
+            res.writeHead(status, { Location: destination.url }).end(),
+        )
+        const demos = new Demos()
+        ;(demos as any).rpc_url = node.url
+        const result = await demos.rpcCall({
+            method: "execute",
+            params: [{
+                extra: "broadcastTx",
+                data: { response: validityFor("test-hash") },
+            }],
+        })
+        expect(node.posts).toBe(1)
+        expect(destination.posts).toBe(0)
+        expect(result.response).toBeInstanceOf(BroadcastOutcomeUnknownError)
+        expect(result.response.txHash).toBe("test-hash")
+    })
+
+    it("uses fetch for browser broadcasts even when Axios defaults to XHR", async () => {
+        const node = await startNode(answer)
+        const demos = new Demos()
+        ;(demos as any).rpc_url = node.url
+        axios.defaults.adapter = "xhr"
+        const previous = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest")
+        Object.defineProperty(globalThis, "XMLHttpRequest", {
+            configurable: true, value: class {},
+        })
+        try {
+            const result = await demos.rpcCall({
+                method: "execute", params: [{ extra: "broadcastTx" }],
+            })
+            expect(result.result).toBe(200)
+            expect(node.posts).toBe(1)
+        } finally {
+            if (previous) {
+                Object.defineProperty(globalThis, "XMLHttpRequest", previous)
+            } else {
+                Reflect.deleteProperty(globalThis, "XMLHttpRequest")
+            }
+        }
+    })
+
+    it.each(["call", "rpcCall"])("recovers a direct validity payload hash through %s", async entry => {
+        const node = await startNode(req => req.socket.destroy())
+        const demos = new Demos()
+        ;(demos as any).rpc_url = node.url
+        const hash = "d".repeat(64)
+        const validity = validityFor(hash)
+        await demos.connectWallet(demos.newMnemonic())
+        const result = entry === "call"
+            ? await demos.call("execute", "", validity, "broadcastTx")
+            : await demos.rpcCall({
+                method: "execute",
+                params: [{ extra: "broadcastTx", data: validity }],
+            })
+        expect(node.posts).toBe(1)
+        expect(result.response).toBeInstanceOf(BroadcastOutcomeUnknownError)
+        expect(result.response.txHash).toBe(hash)
+    })
+
+    it("does not repeat an explicit broadcast refusal in rpcCall", async () => {
+        const node = await startNode((_req, _body, res) =>
+            res.end(JSON.stringify({ result: 400, response: "Refused" })),
+        )
+        const demos = new Demos()
+        ;(demos as any).rpc_url = node.url
+        const result = await demos.rpcCall({
+            method: "execute",
+            params: [{ extra: "broadcastTx" }],
+        }, false, 2, 1)
+        expect(node.posts).toBe(1)
+        expect(result.result).toBe(400)
+    })
 
     it("does not resend a broadcast that timed out, and broadcastAndWait polls for its outcome", async () => {
         let executes = 0

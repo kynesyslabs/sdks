@@ -118,6 +118,26 @@ export class SubDemPrecisionError extends Error {
     }
 }
 
+/**
+ * Thrown before anything is signed when the connected node never answered
+ * `getNetworkInfo`. The SDK used to assume a pre-fork node in that case and
+ * then failed with a misleading `SubDemPrecisionError` or a signature the
+ * node rejects; every live network reports its forks, so a missing answer
+ * means the node is down, rate-limiting this client, or not a Demos node.
+ */
+export class NetworkInfoUnavailableError extends Error {
+    /** The RPC the SDK asked. */
+    readonly rpcUrl: string | null
+
+    constructor(rpcUrl: string | null) {
+        super(
+            `Could not read the network rules (getNetworkInfo) from ${rpcUrl ?? "the connected node"}: the node did not answer or refused the request (down, rate-limited, or not a Demos node). Nothing was signed; retry, or connect to another node.`,
+        )
+        this.name = "NetworkInfoUnavailableError"
+        this.rpcUrl = rpcUrl
+    }
+}
+
 /** Whether the network backs validator seats with NFTs (`nftValidatorGating`). */
 export function isNftValidatorGatingActive(info: NetworkInfo | null | undefined): boolean {
     return info?.forks?.nftValidatorGating?.activated === true
