@@ -1,5 +1,6 @@
 import { Demos } from "@/websdk"
 import { D402Client } from "@/d402/client/D402Client"
+import { useLegacyNetwork } from "./legacyNetwork"
 
 /**
  * A d402 payment built by the client has to be signable, and settling it has
@@ -22,9 +23,11 @@ interface NodeScript {
 
 async function clientWithNode(script: NodeScript = {}) {
     const demos = new Demos()
+    useLegacyNetwork(demos)
     const calls: string[] = []
     ;(demos as any).nodeCall = async (message: string, data: any) => {
         calls.push(`nodeCall:${message}`)
+        if (message === "getLastBlockNumber") return 100
         if (message === "getAddressNonce") return 4
         if (message === "getTxByHash" && script.lookupError) {
             return { result: 500, response: { code: "ECONNRESET" }, require_reply: false, extra: null }

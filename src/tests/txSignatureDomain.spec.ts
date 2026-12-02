@@ -7,6 +7,7 @@ import {
 } from "@/websdk/utils/txSignaturePreimage"
 import { Cryptography } from "@/encryption"
 import { hexToUint8Array } from "@/encryption/unifiedCrypto"
+import { NetworkInfoUnavailableError } from "@/denomination"
 
 const HASH = "7c".repeat(32)
 
@@ -20,6 +21,7 @@ function demosSeeing(networkInfo: unknown) {
         networkInfo as never,
     )
     jest.spyOn(demos, "getAddressNonce").mockResolvedValue(0)
+    jest.spyOn(demos, "getLastBlockNumber").mockResolvedValue(100)
     return demos
 }
 
@@ -85,13 +87,59 @@ describe("what the signer commits to", () => {
         )
     })
 
-    it("keeps signing legacy bytes when the node cannot be reached", async () => {
-        // getNetworkInfo returning null is the unreachable/pre-fork node
-        // case: signing the new preimage there would produce transactions the
-        // node rejects, so the fallback has to be the legacy shape.
-        const { hash, seen } = await signedBytesFor(null)
+    it("signs nothing when the node cannot be reached", async () => {
+        // Guessing either preimage for a node that never answered produces a
+        // transaction it may reject; the caller gets a clear error instead.
+        await expect(signedBytesFor(null)).rejects.toBeInstanceOf(
+            NetworkInfoUnavailableError,
+        )
+    })
+})
 
-        expect(new TextDecoder().decode(seen[0])).toBe(hash)
+describe("the signed reference block", () => {
+    async function connected() {
+        const demos = demosSeeing(PRE_FORK)
+        await demos.connectWallet(
+            "test test test test test test test test test test test junk",
+            { algorithm: "ed25519" },
+        )
+        return demos
+    }
+
+    it("is the node's block height, read again for every signature", async () => {
+        const demos = await connected()
+        const tx = await demos.pay("0x" + "ab".repeat(32), 1_000_000_000n)
+        expect(tx.content.reference_block).toBe(100)
+
+        jest.spyOn(demos, "getLastBlockNumber").mockResolvedValue(107)
+        const hashBefore = tx.hash
+        const again = await demos.sign(tx)
+        expect(again.content.reference_block).toBe(107)
+        expect(again.hash).not.toBe(hashBefore)
+    })
+
+    it("refuses to sign when the node gives no block height", async () => {
+        const demos = await connected()
+        for (const reply of [null, "100", 1.5, -1, { result: 500 }]) {
+            jest.spyOn(demos, "getLastBlockNumber").mockResolvedValue(
+                reply as never,
+            )
+            await expect(
+                demos.pay("0x" + "ab".repeat(32), 1_000_000_000n),
+            ).rejects.toThrow("no valid block height")
+        }
+    })
+
+    it("is required by the deprecated signer, which cannot read it", async () => {
+        const demos = await connected()
+        const built = await demos.pay("0x" + "ab".repeat(32), 1_000_000_000n)
+        await expect(
+            DemosTransactions.sign(
+                built,
+                { publicKey: new Uint8Array(32), privateKey: new Uint8Array(64) } as never,
+                { algorithm: "ed25519" } as never,
+            ),
+        ).rejects.toThrow("referenceBlock")
     })
 })
 
@@ -123,7 +171,7 @@ describe("the deprecated standalone signer", () => {
                 privateKey: (demos as never as { keypair: { privateKey: Uint8Array } })
                     .keypair.privateKey,
             } as never,
-            options,
+            { ...options, referenceBlock: 100 },
         )
     }
 

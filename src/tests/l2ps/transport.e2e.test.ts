@@ -46,6 +46,7 @@ class Relay {
     private handlers = new Map<string, (p: IncomingMessagePayload) => void>()
     private held: { to: string; payload: IncomingMessagePayload }[] = []
     hold = false
+    loseNextAcknowledgement = false
 
     endpoint(selfId: string): L2PSMessagingPeerLike {
         return {
@@ -61,6 +62,10 @@ class Relay {
                 }
                 if (this.hold) this.held.push({ to, payload })
                 else this.dispatch(to, payload)
+                if (this.loseNextAcknowledgement) {
+                    this.loseNextAcknowledgement = false
+                    throw new Error("acknowledgement lost")
+                }
                 return { messageHash, l2psStatus: "submitted" as const }
             },
             onMessage: handler => this.handlers.set(selfId, handler),
@@ -185,6 +190,29 @@ describe("L2PSChannelTransport — E2E with real identities", () => {
         // Both transcripts agree on the three messages in sequence.
         expect(aSes.messages().map(m => m.sequence)).toEqual([1, 2, 3])
         expect(bSes.messages().map(m => m.sequence)).toEqual([1, 2, 3])
+    })
+
+    it("applies a buffered peer reply after retrying a delivered offer", async () => {
+        const relay = new Relay()
+        const { aSes, bSes, aTx, bTx, aRecv, bRecv, aErr, bErr } = wire(relay)
+        await aSes.open()
+        await bSes.open()
+        aTx.start()
+        bTx.start()
+
+        relay.loseNextAcknowledgement = true
+        await expect(aTx.send({ type: "offer", body: {} })).rejects.toThrow(/acknowledgement lost/)
+        await waitFor(() => bRecv.length === 1, "bob to handle the delivered offer")
+        await bTx.send({ type: "counter", body: {}, repliesTo: 1 })
+        await waitFor(() => aTx.bufferedCount === 1, "alice to buffer the reply")
+        await aTx.resendPending()
+
+        await waitFor(() => aRecv.length === 1, "alice to apply the buffered reply")
+        expect(aRecv).toEqual([2])
+        expect(bRecv).toEqual([1])
+        expect(aTx.bufferedCount).toBe(0)
+        expect(aErr).toEqual([])
+        expect(bErr).toEqual([])
     })
 
     it("reorders a burst delivered out of order (offline-queue replay)", async () => {

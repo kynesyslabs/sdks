@@ -12,7 +12,8 @@ import {
     txSignaturePreimage,
 } from "./utils/txSignaturePreimage"
 import { personalMessagePreimage } from "./utils/personalMessage"
-import { TransportError } from "./TransportError"
+import { BroadcastOutcomeUnknownError, TransportError } from "./TransportError"
+import { NodeCallError } from "./NodeCallError"
 
 // NOTE Including custom libraries from Demos
 import { DemosTransactions } from "./DemosTransactions"
@@ -36,6 +37,16 @@ import type {
     NetworkUpgradeProposal,
     ProposalVoteInfo,
 } from "@/types/blockchain/NetworkParameters"
+import type {
+    BlockSegment,
+    ChainIdentity,
+    FinalizedHead,
+    StorageProgramLimits,
+    StorageProof,
+    TransactionProof,
+    TransactionStatus,
+    ValidatorSet,
+} from "@/types/blockchain/finality"
 import {
     RPCRequest,
     RPCResponse,
@@ -74,6 +85,7 @@ import { OS_PER_DEM, demToOs, parseOsString } from "@/denomination"
 import { assertValidNonce, resolveNonce } from "@/utils"
 import { serializeTransactionContent } from "@/denomination/serializerGate"
 import {
+    NetworkInfoUnavailableError,
     SubDemPrecisionError,
     isNftValidatorGatingActive,
     type ForkStatus,
@@ -95,8 +107,16 @@ import {
 } from "@/storage"
 import { StorageProgramResponse } from "@/storage/StorageProgram"
 
-async function sleep(ms: number) {
-    return new Promise(resolve => setTimeout(resolve, ms))
+async function sleep(ms: number, signal?: AbortSignal) {
+    return new Promise<void>(resolve => {
+        const done = () => {
+            clearTimeout(timer)
+            signal?.removeEventListener("abort", done)
+            resolve()
+        }
+        const timer = setTimeout(done, signal?.aborted ? 0 : ms)
+        signal?.addEventListener("abort", done)
+    })
 }
 
 /**
@@ -129,6 +149,13 @@ function checkRecoveryPhrase(phrase: string): boolean {
         )
     }
     return false
+}
+
+function isTransactionBroadcast(request: RPCRequest): boolean {
+    return (
+        request.method === "execute" &&
+        request.params?.[0]?.extra === "broadcastTx"
+    )
 }
 
 type WalletConnectionOptions = {
@@ -882,6 +909,9 @@ export class Demos {
      * @param opts.pollIntervalMs - Delay between polls. Defaults to 500.
      * @param opts.failFastOnBroadcastError - Reject immediately if the broadcast
      *   RPC errors, instead of polling for a terminal status.
+     * @param opts.waitForResultCommitment - Also wait, within the same timeout,
+     *   until the node reports the block committing the result
+     *   (`status.resultCommittedInBlock`). Defaults to false.
      * @returns `{ hash, broadcast, status }` — the transaction hash, the
      *   broadcast RPC response and the terminal on-chain status.
      */
@@ -891,6 +921,7 @@ export class Demos {
             timeoutMs?: number
             pollIntervalMs?: number
             failFastOnBroadcastError?: boolean
+            waitForResultCommitment?: boolean
         },
     ) {
         return DemosTransactions.broadcastAndWait(validationData, this, opts)
@@ -1018,11 +1049,15 @@ export class Demos {
             }
         }
 
+        // Read for every signature and never kept from the caller: the node
+        // counts the transaction's lifetime from this signed height.
+        raw_tx.content.reference_block = await this._signingReferenceBlock()
+
         // P4 commit 3: route hashing through the dual-format serializerGate
         // with the cached fork status. The first `sign()` call after
         // `connect()` triggers `getNetworkInfo`; subsequent signs reuse
-        // the cached result. On RPC failure the cache stays in
-        // "assume pre-fork" mode for the instance's lifetime.
+        // the cached result. A node that never answered throws
+        // NetworkInfoUnavailableError here, before anything is signed.
         const isPostFork = await this._isPostForkCached()
         const serialized = serializeTransactionContent(
             raw_tx.content,
@@ -1359,9 +1394,12 @@ export class Demos {
              * and trim a JSON string.
              */
             rawBody?: boolean
+            /** Stops the attempt in flight (ERR_CANCELED) and any retry. */
+            signal?: AbortSignal
         } = {},
     ): Promise<{ data: T }> {
-        const maxRetries = opts.retries ?? 4
+        const broadcast = isTransactionBroadcast(request)
+        const maxRetries = broadcast ? 0 : opts.retries ?? 4
         const baseSleepMs = opts.baseSleepMs ?? 250
         // An override that is not a usable limit (0, negative, NaN, or past
         // the largest timer delay, which Node clamps to 1 ms) would fail every
@@ -1406,11 +1444,23 @@ export class Demos {
                     ),
                 timeoutMs,
             )
+            const onAbort = () => stop("canceled", AxiosError.ERR_CANCELED)
+            opts.signal?.addEventListener("abort", onAbort)
+            if (opts.signal?.aborted) onAbort()
             try {
                 const response = await axios
                     .post<T>(url, request, {
                         headers,
                         signal: controller.signal,
+                        ...(broadcast && {
+                            maxRedirects: 0,
+                            fetchOptions: { redirect: "error" as const },
+                            // XHR follows 307/308 with another POST and cannot
+                            // disable redirects. Use fetch for browser submissions.
+                            ...(typeof XMLHttpRequest !== "undefined" && {
+                                adapter: "fetch",
+                            }),
+                        }),
                         ...(opts.rawBody
                             ? { transformRequest: [(data: unknown) => data] }
                             : {}),
@@ -1431,6 +1481,15 @@ export class Demos {
                         },
                     })
                     .finally(() => clearTimeout(timer))
+                if (broadcast) {
+                    const reply = response.data as Partial<RPCResponse>
+                    if (
+                        !Number.isInteger(reply?.result) ||
+                        !Object.prototype.hasOwnProperty.call(reply, "response")
+                    ) {
+                        throw new Error("Invalid broadcast acknowledgement")
+                    }
+                }
                 return { data: response.data }
             } catch (caught: any) {
                 const error = stopped
@@ -1486,7 +1545,9 @@ export class Demos {
                     }
                 }
 
-                await sleep(waitMs)
+                await sleep(waitMs, opts.signal)
+            } finally {
+                opts.signal?.removeEventListener("abort", onAbort)
             }
         }
 
@@ -1499,6 +1560,25 @@ export class Demos {
             (lastError as any)?.response?.status ??
             (lastError as any)?.message ??
             "unknown"
+        if (broadcast) {
+            const cause = lastError as AxiosError
+            const status = cause?.response?.status
+            const definitelyUnsent = [
+                "ECONNREFUSED",
+                "ENOTFOUND",
+                "EAI_AGAIN",
+            ].includes(cause?.code)
+            const refused = status >= 400 && status < 500 && status !== 408
+            if (!definitelyUnsent && !refused) {
+                const payload = request.params[0].data
+                // Match the node's broadcastTx selection of wrapped or direct validity data.
+                const validity = payload?.response?.rpc_public_key
+                    ? payload.response
+                    : payload
+                const hash = validity?.data?.transaction?.hash
+                throw new BroadcastOutcomeUnknownError(hash, lastError)
+            }
+        }
         throw new TransportError(
             `Demos RPC POST to ${url} failed after ${attempts} attempt(s): ${reason}`,
             { cause: lastError, attempts },
@@ -1511,6 +1591,7 @@ export class Demos {
         retries = 0,
         sleepTime = 250,
         allowedErrorCodes: number[] = [],
+        options: { signal?: AbortSignal } = {},
     ): Promise<RPCResponse> {
         let publicKey = ""
         let signature = ""
@@ -1555,7 +1636,7 @@ export class Demos {
                 this.rpc_url,
                 request,
                 headers,
-                { baseSleepMs: sleepTime },
+                { baseSleepMs: sleepTime, signal: options.signal },
             )
 
             if (
@@ -1565,14 +1646,15 @@ export class Demos {
                 return response.data
             }
 
-            if (retries > 0) {
-                await sleep(sleepTime)
+            if (retries > 0 && !isTransactionBroadcast(request)) {
+                await sleep(sleepTime, options.signal)
                 return await this.rpcCall(
                     request,
                     isAuthenticated,
                     retries - 1,
                     sleepTime,
                     allowedErrorCodes,
+                    options,
                 )
             }
 
@@ -1599,6 +1681,7 @@ export class Demos {
         extra: any = "",
         sender: any = null,
         receiver: any = null,
+        options: { signal?: AbortSignal } = {},
     ) {
         // NOTE: Didn't tear apart the transmission object during the http
         // rewrite just in case we need to come back to it.
@@ -1667,6 +1750,7 @@ export class Demos {
                     signature: pubkey_signature,
                     timestamp: auth_timestamp,
                 },
+                { signal: options.signal },
             )
 
             if (method == "nodeCall") {
@@ -1858,6 +1942,23 @@ export class Demos {
      */
     async getLastBlockNumber(): Promise<number> {
         return (await this.nodeCall("getLastBlockNumber")) as number
+    }
+
+    /**
+     * The chain head a transaction is signed against.
+     *
+     * @throws When the node gives no non-negative integer height: a
+     * transaction without a valid reference block is refused, so nothing is
+     * signed.
+     */
+    private async _signingReferenceBlock(): Promise<number> {
+        const head: unknown = await this.getLastBlockNumber()
+        if (Number.isSafeInteger(head) && (head as number) >= 0) {
+            return head as number
+        }
+        throw new Error(
+            "sign: the node returned no valid block height, so the transaction's reference block cannot be set",
+        )
     }
 
     /**
@@ -2384,11 +2485,16 @@ export class Demos {
         if (!this._autoNonce) {
             return undefined
         }
-        return () =>
-            this._nonceManager.reserve(
+        return async () => {
+            // Read the rules first: sign() refuses a node that never reported
+            // them, and a nonce reserved before that refusal would be skipped
+            // by the retry.
+            await this._isPostForkCached()
+            return this._nonceManager.reserve(
                 address,
                 async () => (await this.getAddressNonce(address)) + 1,
             )
+        }
     }
 
     /**
@@ -2404,11 +2510,13 @@ export class Demos {
         if (!this._autoNonce) {
             return undefined
         }
-        return () =>
-            this._nonceManager.reserve(
+        return async () => {
+            await this._isPostForkCached()
+            return this._nonceManager.reserve(
                 l2psNonceKey(address, l2psUid),
                 async () => (await this.getL2PSNonce(address, l2psUid)) + 1,
             )
+        }
     }
 
     /**
@@ -2449,6 +2557,89 @@ export class Demos {
     async getStakedAmount(address: string): Promise<string> {
         const v = await this.nodeCall("getStakedAmount", { address })
         return typeof v === "string" ? v : "0"
+    }
+
+    // SECTION Finality and storage proof reads (kynesyslabs/node
+    // v1.0.0-rc.14 and later). Each returns what the connected RPC claims;
+    // nothing here checks a signature, hash or Merkle path.
+
+    /**
+     * A node call that keeps the node's verdict: the body on result 200, a
+     * `NodeCallError` otherwise. Transport failures throw `TransportError`
+     * instead of becoming a 500 body, so they never read as a refusal.
+     */
+    private async _nodeCallAnswer<T>(
+        message: string,
+        data: Record<string, unknown> = {},
+    ): Promise<T> {
+        required(this.rpc_url, "Not connected to a node")
+        // The node reads only `message` and `data` of a nodeCall, as
+        // `bodyBoundNodeCall` sends it.
+        const { data: reply } = await this._doPost<RPCResponse>(
+            this.rpc_url,
+            { method: "nodeCall", params: [{ message, data }] },
+            { "Content-Type": "application/json" },
+        )
+        if (typeof reply?.result !== "number") {
+            throw new TypeError(`Demos RPC returned no valid ${message} reply`)
+        }
+        if (reply.result !== 200) throw new NodeCallError(message, reply)
+        const body = reply.response
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+            throw new TypeError(`Demos RPC returned no valid ${message} answer`)
+        }
+        return body as T
+    }
+
+    /** The chain id and genesis hashes the node enforces. */
+    async getChainIdentity(): Promise<ChainIdentity> {
+        return this._nodeCallAnswer("getChainIdentity")
+    }
+
+    /** The node's finalized head with its signatures; `nodeSynced` says if it lags. */
+    async getFinalizedHead(): Promise<FinalizedHead> {
+        return this._nodeCallAnswer("getFinalizedHead")
+    }
+
+    /** Signed headers `from..to`; the answer's `to` is the last one served. */
+    async getBlockSegment(from: number, to: number): Promise<BlockSegment> {
+        return this._nodeCallAnswer("getBlockSegment", { from, to })
+    }
+
+    /** The validator set after block `blockNumber`. */
+    async getValidatorSet(blockNumber: number): Promise<ValidatorSet> {
+        return this._nodeCallAnswer("getValidatorSet", { blockNumber })
+    }
+
+    /**
+     * A transaction's state, the height searched and, after the finalityProofs
+     * fork, the block committing its result. A hash the node does not hold
+     * throws `NodeCallError` 404 not_found (503 node_not_synced while behind);
+     * its `response.checkedThroughBlock` is the height searched.
+     */
+    async getTransactionStatus(hash: string): Promise<TransactionStatus> {
+        return this._nodeCallAnswer("getTransactionStatus", { hash })
+    }
+
+    /** A transaction's result leaf, audit path and the blocks it ties to. */
+    async getTransactionProof(hash: string): Promise<TransactionProof> {
+        return this._nodeCallAnswer("getTransactionProof", { hash })
+    }
+
+    /** Sparse Merkle proofs for 1-16 storage programs at a recent block (default the head). */
+    async getStorageProof(
+        storageAddresses: string[],
+        blockNumber?: number,
+    ): Promise<StorageProof> {
+        return this._nodeCallAnswer("getStorageProof", {
+            storageAddresses,
+            blockNumber,
+        })
+    }
+
+    /** The storage size, depth, pricing and proof limits the node enforces. */
+    async getStorageProgramLimits(): Promise<StorageProgramLimits> {
+        return this._nodeCallAnswer("getStorageProgramLimits")
     }
 
     // SECTION Governance (stackable-genesis, Phase 1)
@@ -2522,9 +2713,10 @@ export class Demos {
      *
      * On RPC failure (404, malformed response, network error), this method
      * returns the last answer it got from the same node, if any, and retries
-     * after the failure TTL. Only a node that never answered yields `null`,
-     * in which case the SDK assumes the pre-fork wire format. Each case
-     * emits a `console.warn` once per `Demos` instance.
+     * after the failure TTL. Only a node that never answered yields `null`;
+     * signing then throws `NetworkInfoUnavailableError` instead of guessing
+     * the node's rules. Each case emits a `console.warn` once per `Demos`
+     * instance.
      *
      * @returns The fork-status payload, the last one from this node when a
      * refresh failed, or `null` if the node never answered.
@@ -2614,7 +2806,7 @@ export class Demos {
         if (!this._cachedNetworkInfoWarned) {
             this._cachedNetworkInfoWarned = true
             console.warn(
-                "getNetworkInfo unavailable on target node — assuming pre-fork wire format. Upgrade the node to a post-fork-aware version (>= the version that ships with forkHandlers). This fallback path is deprecated and will be removed in v4.",
+                "getNetworkInfo unavailable on target node (down, rate-limited, or not a Demos node); signing will fail with NetworkInfoUnavailableError until it answers.",
             )
         }
         return null
@@ -2655,7 +2847,8 @@ export class Demos {
      */
     private async _isPostForkCached(): Promise<boolean> {
         const info = await this.getNetworkInfo()
-        return Boolean(info?.forks?.osDenomination?.activated)
+        if (!info) throw new NetworkInfoUnavailableError(this.rpc_url ?? null)
+        return Boolean(info.forks?.osDenomination?.activated)
     }
 
     /**
@@ -2667,7 +2860,8 @@ export class Demos {
      */
     private async _isSignatureDomainActiveCached(): Promise<boolean> {
         const info = await this.getNetworkInfo()
-        return Boolean(info?.forks?.signatureDomain?.activated)
+        if (!info) throw new NetworkInfoUnavailableError(this.rpc_url ?? null)
+        return Boolean(info.forks?.signatureDomain?.activated)
     }
 
     /**

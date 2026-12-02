@@ -11,7 +11,7 @@ A JavaScript/TypeScript SDK providing a unified interface for interacting with t
 
 Services that need only native DEM, Storage Programs, identity reads and DAHR
 should use the separately packaged `@demosnetwork/demos-native` client under
-[`packages/demos-native`](./packages/demos-native). Its independent manifest
+[`packages/demos-native`](https://github.com/kynesyslabs/sdks/tree/main/packages/demos-native). Its independent manifest
 does not install the multichain, PQC, bridge or TLSNotary dependency graph.
 
 ***IMPORTANT*** This SDK is built with bun and performs the best with bun
@@ -61,8 +61,7 @@ yarn add @kynesyslabs/demosdk
 ### Basic Import
 
 ```typescript
-import { Demos } from "@kynesyslabs/demosdk/websdk"
-import { prepareXMPayload } from "@kynesyslabs/demosdk/xm-websdk"
+import { Demos, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
 import { DemosWork } from "@kynesyslabs/demosdk/demoswork"
 ```
 
@@ -113,15 +112,17 @@ console.log("Wallet address:", address)
 For new mnemonic wallets, use `connectWallet(mnemonic)` with the phrase string.
 Converting the phrase to BIP39 seed bytes or a `DemosWebAuth` keypair derives a
 different address. Existing wallets must keep their original derivation and input
-type. See [mnemonic restoration and compatibility vectors](documentation/websdk.md#connecting-a-wallet).
+type. See [mnemonic restoration and compatibility vectors](https://github.com/kynesyslabs/sdks/blob/main/documentation/websdk.md#connecting-a-wallet).
 
 ### Native Transaction Example
 
 ```typescript
 // Send native DEM tokens
+import { denomination } from "@kynesyslabs/demosdk"
+
 const tx = await demos.transfer(
   "0x6690580a02d2da2fefa86e414e92a1146ad5357fd71d594cc561776576857ac5",
-  100 // amount in DEM
+  denomination.demToOs(100) // 100 DEM -> OS bigint via the SDK helper (preferred since 3.0.0-rc.1; OS_PER_DEM = 10^9). A bare `number` is still accepted as legacy DEM.
 )
 
 // Confirm and broadcast transaction
@@ -134,7 +135,7 @@ const result = await demos.broadcast(validityData)
 On a network with L2PS settlement (interface v1), every L2PS transfer carries
 a Poseidon commitment to `(from, to, amount, fee, nonce, salt)` and the
 sender's ed25519 signature over
-`l2ps-settlement:v1:<chainId>:<l2psUid>:<commitment>`. Validators outside the
+`l2ps-settlement:v2:<chainId>:<l2psUid>:<commitment>`. Validators outside the
 subnet check the signature and a batch proof against the commitment; only
 subnet members see the receiver and the amount.
 
@@ -173,11 +174,11 @@ await demos.broadcast(validity)
 - `fee` defaults to the fee the SDK stamps on a native send for the connected
   node (`network_fee + rpc_fee + additional_fee`); the sender pays
   `amount + fee`. A given fee below that is refused, as settlement would.
-- `nonce` defaults to the sender's next L1 nonce (or the auto-nonce
-  reservation). Transfers of one signer in a batch need consecutive nonces,
-  and an L1 transaction that takes the nonce first voids the transfer.
+- For a settled transfer, `nonce` defaults to the sender's next nonce in
+  `l2psUid`. With auto-nonce enabled, the SDK reserves nonces separately for
+  each subnet. L1 transactions use an independent sequence.
 - `settle: false` builds the old transfer, without a commitment, for networks
-  that have not activated settlement.
+  that have not activated settlement. This mode uses the sender's L1 nonce.
 - The pure helpers `l2psSettlementCommitment`, `l2psSettlementMessage`,
   `l2psAccountLimbs` and `l2psSettlementSalt` mirror the node's encoding byte
   for byte.

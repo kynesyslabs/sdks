@@ -2,6 +2,7 @@ import { Demos } from "@/websdk"
 import { Identities } from "@/abstraction"
 import { GCRGeneration } from "@/websdk/GCRGeneration"
 import type { HumanPassportClaim } from "@/types/abstraction"
+import { useLegacyNetwork } from "../legacyNetwork"
 
 /**
  * Nodes store the Human Passport score the assign carries instead of asking
@@ -21,8 +22,11 @@ const CLAIM: HumanPassportClaim = {
 
 async function signingDemos(): Promise<{ demos: Demos; signed: any[] }> {
     const demos = new Demos()
+    useLegacyNetwork(demos)
     ;(demos as any).nodeCall = async (message: string) =>
-        message === "getAddressNonce" ? 3 : null
+        message === "getLastBlockNumber"
+            ? 100
+            : message === "getAddressNonce" ? 3 : null
     await demos.connectWallet(demos.newMnemonic())
 
     const signed: any[] = []
@@ -38,6 +42,7 @@ describe("Human Passport claim", () => {
 
     it("asks the node's getHumanPassportClaim routine and returns its claim", async () => {
         const demos = new Demos()
+        useLegacyNetwork(demos)
         const rpc = jest
             .spyOn(demos, "rpcCall")
             .mockResolvedValue({ result: 200, response: CLAIM, require_reply: false, extra: null })
@@ -54,6 +59,7 @@ describe("Human Passport claim", () => {
 
     it("throws the node's reason when there is no claim", async () => {
         const demos = new Demos()
+        useLegacyNetwork(demos)
         jest.spyOn(demos, "rpcCall").mockResolvedValue({
             result: 400,
             response: null,

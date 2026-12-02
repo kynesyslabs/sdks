@@ -3,6 +3,17 @@
 ## Unreleased
 
 ### Breaking
+- Signed reference block. `sign()` reads the chain height from the connected
+  node and writes it to `content.reference_block` before hashing, so it is
+  covered by the transaction hash and signature. A node that enforces it
+  refuses a transaction without the field, so transactions from older SDK
+  versions are refused. A transaction is valid for the node's reference-block
+  window counted from the height it was signed at, not from when it is
+  confirmed: one that is signed and held past the window must be signed again.
+  `sign()` throws when the node returns no block height. The deprecated
+  `DemosTransactions.sign` cannot read the height and now requires
+  `options.referenceBlock`. `L2PS.encryptTx` returns an unsigned wrapper; pass
+  the transaction that carries it through `sign()`.
 - TLSNotary at launch (`tlsnVerified`). `addWeb2IdentityViaTLSN` no longer
   needs `{ legacy: true }` on a network where `tlsnVerified` is active; it
   refuses the `telegram` context there (use `addTelegramIdentity`). On a
@@ -48,6 +59,20 @@
   Do not use the fixed `TLSNOTARY_PROXY_PORT` (55688) or the `proxyUrl` from
   `tlsnotary.getInfo`: nodes still report it for old clients but no longer
   listen on it.
+- `L2PS.decryptTx` refuses an inner transaction that is unsigned or is not
+  signed by the key in `content.from` over the transaction hash.
+  `content.from_ed25519_address` and `ed25519_signature` are not checked by
+  `decryptTx`. A caller that needs the account address must check that it
+  matches `content.from` itself, as the node does.
+  - Unsigned inner transactions are now refused: sign them before `encryptTx`.
+  - On a network with the node's `signatureDomain` fork, pass
+    `decryptTx(tx, { chainId })`; legacy bare-hash signatures need no option.
+  - An inner transaction signed by a key other than `content.from` is
+    refused. The node's L2PS instant-messaging envelopes (`from` is the
+    client's key; the node signs the content with its own key) are built
+    this way, so a node on this SDK version can no longer read them through
+    `decryptTx`, including envelopes already stored in history. The node
+    needs a matching change when it moves to this version.
 
 ### Added
 - TLSNotary: the `X-Demos-Bind: demos-tlsn:v1:<context|store>:<sender>:<request tx hash>`
@@ -75,6 +100,23 @@
   node refusal (e.g. `404 no_result_commitment`) throws the new exported
   `NodeCallError` with the result code, `extra.reason` and body; `nodeCall`
   and `call` are unchanged.
+- Finality and storage proof reads on the websdk `Demos` (nodes from
+  v1.0.0-rc.14): `getChainIdentity`, `getFinalizedHead`, `getBlockSegment`,
+  `getValidatorSet`, `getTransactionStatus`, `getTransactionProof`,
+  `getStorageProof` and `getStorageProgramLimits`, with their answer types.
+  They return what the connected RPC claims; the SDK does not verify them yet.
+  A node refusal (e.g. `404 no_result_commitment`) throws the new
+  `NodeCallError` with the result code, `extra.reason` and body; `nodeCall`
+  and `call` return what they did before. `call` and `rpcCall` take an
+  optional trailing `{ signal }` (an `AbortSignal`) that cancels their
+  request: the attempt in flight stops, a pending wait before a retry ends at
+  once, and no retry is sent.
+- `broadcastAndWait({ waitForResultCommitment: true })` also waits for
+  `status.resultCommittedInBlock`. Off by default. The wait stops at
+  `timeoutMs` and throws `BroadcastTimeoutError` (last seen state `included`
+  or `failed`) if no commitment arrived by then; a status read still running
+  at that moment is cancelled. The `status` type gains optional `code`, `message`, `checkedThroughBlock` and
+  `resultCommittedInBlock`; existing fields are unchanged.
 
 ### Deprecated
 - Mnemonic wallets have one documented path: `Demos.connectWallet(mnemonic)`.
@@ -99,6 +141,15 @@
   the optional `encoding` parameter; wrap it as `.map(s => Hashing.sha256(s))`.
 - Web2 identity proof URLs must be ASCII; percent-encode non-ASCII path and
   query characters and use the punycode (`xn--`) form for hostnames.
+
+### Changed
+- **Behaviour change:** `demos.run.*` / `runProgrammaticTx` now refuse,
+  without broadcasting, already-confirmed validity data for a native send
+  that carries `attrs.total_fee` (#174). Nodes with kynesyslabs/node#1174
+  quote every valid native send, so
+  `runProgrammaticTx(demos, await demos.confirm(nativeSendTx))` throws
+  there: pass the transaction (or a thunk returning it) so the runner
+  confirms it.
 
 ### Fixed
 - Objects that hold seeds or private keys no longer expose them through
@@ -137,6 +188,20 @@
     when `trimmed.length` is 128 and `validateMnemonic(trimmed, english)` is
     false;
   - `sha3_512(trimmed)`, over its UTF-8 bytes, in every other case.
+
+  When both the trimmed string's JavaScript `length` and its UTF-8 byte length
+  differ from 128, the following also recovers a wallet previously opened with
+  that exact phrase. Keep its original spelling and Unicode characters.
+
+  ```ts
+  const trimmed = phrase.trim()
+  await demos.connectWallet(new TextEncoder().encode(trimmed))
+  ```
+
+  These lengths can differ for multibyte text. Use the digest recipe above
+  when either length is 128, because the legacy path for a string with
+  JavaScript length 128 differs and a 128-byte array is treated as a prehashed
+  master seed.
 
   These recipes reproduce the derivation used from 2.3.16 (commit `1d90dba`)
   to 4.0.21; earlier builds derived differently.
@@ -193,6 +258,18 @@
   running the `nonceEnforcement` upgrade requires (confirmed + 1 + pending)
   and no longer quote error strings; tests drive a DAHR request and cover the
   nonce lag until it is included.
+- `demos.run.*` reports (`feeOs` / `feeDem`) and checks `maxFee` against the
+  fee the node says it will charge for a native send,
+  `transaction.attrs.total_fee`, when the confirm response carries it; nodes
+  without it keep the summed `transaction_fee` fields (#174). A `total_fee`
+  on anything other than a native send (including `tlsn_request` and
+  `tlsn_store`) is ignored. A native send quote that is not a base-10
+  integer string throws, and so does one whose echoed `network_fee` is
+  neither a number nor a string (its unit, DEM or OS, is told from that
+  field's type). A fee field sent as a string without a decimal point must
+  match the same base-10 pattern as sent, untrimmed: hex, signed, zero-padded,
+  space-padded and blank forms throw instead of being read by `BigInt` (a
+  blank one was read as zero).
 
 ## 4.0.17
 

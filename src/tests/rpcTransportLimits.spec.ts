@@ -1,7 +1,7 @@
 import http from "http"
 import type { AddressInfo } from "net"
-import axios, { AxiosAdapter, CanceledError } from "axios"
-import { Demos, TransportError } from "@/websdk"
+import axios, { AxiosAdapter, AxiosError, CanceledError } from "axios"
+import { BroadcastOutcomeUnknownError, Demos, TransportError } from "@/websdk"
 import { DemosTransactions } from "@/websdk/DemosTransactions"
 
 /**
@@ -52,6 +52,13 @@ async function fakeNode(handler: Handler) {
 
 type FakeNode = Awaited<ReturnType<typeof fakeNode>>
 
+function validityFor(hash: string) {
+    return {
+        rpc_public_key: { type: "ed25519", data: "test-node" },
+        data: { valid: true, transaction: { hash } },
+    }
+}
+
 const NODE_REPLY = {
     result: 200,
     response: 7,
@@ -62,7 +69,7 @@ const answer = (_req, _body, res: http.ServerResponse) =>
     res.end(JSON.stringify(NODE_REPLY))
 const neverAnswer = () => undefined
 
-function doPost(url: string, opts: Record<string, number> = {}) {
+function doPost(url: string, opts: Record<string, unknown> = {}) {
     return (new Demos() as any)._doPost(
         url,
         { method: "nodeCall", params: [] },
@@ -99,18 +106,22 @@ describe.each(["http", "fetch"])(
 
         it("rejects a node that never answers once the deadline passes", async () => {
             const node = await startNode(neverAnswer)
-            const started = Date.now()
+            const schedule = jest.spyOn(global, "setTimeout")
+            try {
+                const err = await doPost(node.url, { timeoutMs: 300 }).catch(e => e)
 
-            const err = await doPost(node.url, { timeoutMs: 300 }).catch(e => e)
-
-            expect(err).toBeInstanceOf(TransportError)
-            expect(err.cause.code).toBe("ECONNABORTED")
-            expect(err.message).toMatch(/ECONNABORTED/)
-            expect(Date.now() - started).toBeLessThan(3_000)
-            // A timed-out attempt may already have reached the node, so it is
-            // not sent again.
-            expect(err.attempts).toBe(1)
-            expect(node.posts).toBe(1)
+                expect(schedule).toHaveBeenCalledWith(expect.any(Function), 300)
+                expect(err).toBeInstanceOf(TransportError)
+                expect(err.cause.code).toBe("ECONNABORTED")
+                expect(err.cause.message).toBe("timeout of 300ms exceeded")
+                expect(err.message).toMatch(/ECONNABORTED/)
+                // The deadline may expire before the server receives the POST.
+                // Either way, a timed-out request must never be retried.
+                expect(err.attempts).toBe(1)
+                expect(node.posts).toBeLessThanOrEqual(1)
+            } finally {
+                schedule.mockRestore()
+            }
         }, 8_000)
 
         it("rejects a reply that keeps trickling in past the deadline", async () => {
@@ -251,6 +262,88 @@ describe.each(["http", "fetch"])(
                 doPost(node.url, { timeoutMs: 0, maxResponseBytes: -1 }),
             ).resolves.toEqual({ data: NODE_REPLY })
         }, 8_000)
+
+        describe("with an abort signal", () => {
+            const unavailable: Handler = (_req, _body, res) => {
+                res.statusCode = 503
+                res.end("unavailable")
+            }
+
+            it("stops the attempt in flight when aborted, and does not retry", async () => {
+                const ctl = new AbortController()
+                // The first post gets a retryable 503; the retry is held open
+                // and aborted once it arrives.
+                const node = await startNode((req, body, res) => {
+                    if (node.posts === 1) return unavailable(req, body, res)
+                    ctl.abort()
+                })
+                const started = Date.now()
+
+                const err = await doPost(node.url, {
+                    signal: ctl.signal,
+                    retries: 4,
+                    baseSleepMs: 10,
+                    timeoutMs: 30_000,
+                }).catch(e => e)
+
+                expect(err).toBeInstanceOf(TransportError)
+                expect(err.cause.code).toBe("ERR_CANCELED")
+                expect(err.attempts).toBe(2)
+                expect(Date.now() - started).toBeLessThan(3_000)
+                await new Promise(r => setTimeout(r, 200))
+                expect(node.posts).toBe(2)
+            }, 8_000)
+
+            it("sends nothing more when aborted between retries", async () => {
+                const ctl = new AbortController()
+                const node = await startNode((req, body, res) => {
+                    unavailable(req, body, res)
+                    // Abort while _doPost sleeps before its retry.
+                    setTimeout(() => ctl.abort(), 100)
+                })
+
+                const err = await doPost(node.url, {
+                    signal: ctl.signal,
+                    retries: 4,
+                    baseSleepMs: 400,
+                }).catch(e => e)
+
+                expect(err).toBeInstanceOf(TransportError)
+                expect(err.cause.code).toBe("ERR_CANCELED")
+                await new Promise(r => setTimeout(r, 200))
+                expect(node.posts).toBe(1)
+            }, 8_000)
+
+            it("throws at once, sending nothing, when already aborted", async () => {
+                const node = await startNode(answer)
+                const ctl = new AbortController()
+                ctl.abort()
+
+                const err = await doPost(node.url, {
+                    signal: ctl.signal,
+                }).catch(e => e)
+
+                expect(err).toBeInstanceOf(TransportError)
+                expect(err.cause.code).toBe("ERR_CANCELED")
+                expect(node.posts).toBe(0)
+            }, 8_000)
+
+            it("leaves no abort listener behind once the call settles", async () => {
+                const node = await startNode(answer)
+                const ctl = new AbortController()
+                const add = jest.spyOn(ctl.signal, "addEventListener")
+                const remove = jest.spyOn(ctl.signal, "removeEventListener")
+
+                await expect(
+                    doPost(node.url, { signal: ctl.signal }),
+                ).resolves.toEqual({ data: NODE_REPLY })
+                expect(add).toHaveBeenCalledTimes(1)
+                expect(remove).toHaveBeenCalledWith(
+                    "abort",
+                    add.mock.calls[0][1],
+                )
+            }, 8_000)
+        })
     },
 )
 
@@ -306,6 +399,168 @@ describe("_doPost size cap on an adapter that ignores maxContentLength", () => {
     }, 8_000)
 })
 
+describe("a signal passed to call and rpcCall", () => {
+    // The node holds each post open and aborts the caller's signal once it
+    // arrives, so only the signal can end the call before the deadline.
+    async function heldOpen() {
+        const ctl = new AbortController()
+        const node = await startNode(() => ctl.abort())
+        ;(Demos as any)._RPC_TIMEOUT_MS = 2_000
+        const demos = new Demos()
+        ;(demos as any).rpc_url = node.url
+        return { ctl, node, demos }
+    }
+
+    it("cancels a call() request", async () => {
+        const { ctl, node, demos } = await heldOpen()
+
+        const envelope: any = await demos.call(
+            "nodeCall",
+            "getTransactionStatus",
+            { hash: "a".repeat(64) },
+            "",
+            null,
+            null,
+            { signal: ctl.signal },
+        )
+
+        expect(envelope.result).toBe(500)
+        expect(envelope.response).toBeInstanceOf(TransportError)
+        expect(envelope.response.cause.code).toBe("ERR_CANCELED")
+        expect(node.posts).toBe(1)
+    }, 8_000)
+
+    it("cancels an rpcCall() request", async () => {
+        const { ctl, node, demos } = await heldOpen()
+        const log = jest.spyOn(console, "error").mockImplementation(() => {})
+
+        const envelope: any = await demos.rpcCall(
+            { method: "nodeCall", params: [] },
+            false,
+            0,
+            250,
+            [],
+            { signal: ctl.signal },
+        )
+        log.mockRestore()
+
+        expect(envelope.result).toBe(500)
+        expect(envelope.response).toBeInstanceOf(TransportError)
+        expect(envelope.response.cause.code).toBe("ERR_CANCELED")
+        expect(node.posts).toBe(1)
+    }, 8_000)
+})
+
+describe("an abort during a retry wait", () => {
+    // On a fake clock, a stand-in adapter answers each post at once. The read
+    // then waits 5 s before its retry, and the abort comes 1 s into that wait.
+    let posts = 0
+    const reply = (config, data: unknown) => ({
+        data,
+        status: 200,
+        statusText: "OK",
+        headers: {},
+        config,
+    })
+    const refused = (config): never => {
+        throw new AxiosError("connect ECONNREFUSED", "ECONNREFUSED", config)
+    }
+
+    beforeEach(() => {
+        posts = 0
+        jest.useFakeTimers()
+    })
+    afterEach(() => jest.useRealTimers())
+
+    it("ends _doPost's backoff at once, and sends no retry", async () => {
+        // Every post fails with a retryable connection error.
+        axios.defaults.adapter = async config => {
+            posts++
+            return refused(config)
+        }
+        const ctl = new AbortController()
+        let err: any
+        void doPost("http://127.0.0.1:9", {
+            signal: ctl.signal,
+            retries: 4,
+            baseSleepMs: 5_000,
+        }).catch(e => (err = e))
+        await jest.advanceTimersByTimeAsync(1_000)
+        expect(posts).toBe(1)
+        expect(err).toBeUndefined()
+
+        ctl.abort()
+        await jest.advanceTimersByTimeAsync(5)
+
+        expect(err).toBeInstanceOf(TransportError)
+        expect(err.cause.code).toBe("ERR_CANCELED")
+        expect(posts).toBe(1)
+        expect(jest.getTimerCount()).toBe(0)
+    })
+
+    it("ends rpcCall's retry wait at once, and sends no retry", async () => {
+        // Every post gets a non-200 result, which rpcCall retries itself.
+        axios.defaults.adapter = async config => {
+            posts++
+            return reply(config, {
+                result: 400,
+                response: "busy",
+                require_reply: false,
+                extra: null,
+            })
+        }
+        const log = jest.spyOn(console, "error").mockImplementation(() => {})
+        const demos = new Demos()
+        ;(demos as any).rpc_url = "http://127.0.0.1:9"
+        const ctl = new AbortController()
+        let envelope: any
+        void demos
+            .rpcCall({ method: "nodeCall", params: [] }, false, 3, 5_000, [], {
+                signal: ctl.signal,
+            })
+            .then(e => (envelope = e))
+        await jest.advanceTimersByTimeAsync(1_000)
+        expect(posts).toBe(1)
+        expect(envelope).toBeUndefined()
+
+        ctl.abort()
+        await jest.advanceTimersByTimeAsync(5)
+        log.mockRestore()
+
+        expect(envelope?.result).toBe(500)
+        expect(envelope.response).toBeInstanceOf(TransportError)
+        expect(envelope.response.cause.code).toBe("ERR_CANCELED")
+        expect(posts).toBe(1)
+        expect(jest.getTimerCount()).toBe(0)
+    })
+
+    it("leaves no listener or timer behind when the wait runs out", async () => {
+        // The first post fails with a retryable error, the retry is answered.
+        axios.defaults.adapter = async config =>
+            ++posts === 1 ? refused(config) : reply(config, NODE_REPLY)
+        const ctl = new AbortController()
+        const add = jest.spyOn(ctl.signal, "addEventListener")
+        const remove = jest.spyOn(ctl.signal, "removeEventListener")
+
+        const read = doPost("http://127.0.0.1:9", {
+            signal: ctl.signal,
+            retries: 4,
+            baseSleepMs: 5_000,
+        })
+        await jest.advanceTimersByTimeAsync(5_000)
+
+        await expect(read).resolves.toEqual({ data: NODE_REPLY })
+        expect(posts).toBe(2)
+        // One listener per attempt and one for the wait between them.
+        const added = add.mock.calls.map(call => call[1])
+        expect(added).toHaveLength(3)
+        expect(remove.mock.calls.map(call => call[1])).toEqual(
+            expect.arrayContaining(added),
+        )
+        expect(jest.getTimerCount()).toBe(0)
+    })
+})
+
 describe("the default deadline on public calls", () => {
     it("settles getAddressNonce when the node never answers", async () => {
         const node = await startNode(neverAnswer)
@@ -335,6 +590,108 @@ describe("the default deadline on public calls", () => {
             demos.getAddressNonce("0x" + "ab".repeat(32)),
         ).resolves.toBe(7)
     }, 8_000)
+
+    it.each(["reset", "502", "408", "malformed"])("reports the original hash after a lost broadcast reply (%s)", async fault => {
+        const node = await startNode((req, _body, res) => {
+            if (fault === "reset") {
+                req.socket.destroy()
+            } else if (fault === "malformed") {
+                res.end("not an RPC acknowledgement")
+            } else {
+                res.writeHead(Number(fault)).end()
+            }
+        })
+        const demos = new Demos()
+        ;(demos as any).rpc_url = node.url
+        await demos.connectWallet(demos.newMnemonic())
+        const hash = "b".repeat(64)
+        const result = await DemosTransactions.broadcast({
+            response: validityFor(hash),
+        } as any, demos)
+        expect(node.posts).toBe(1)
+        expect(result.response).toBeInstanceOf(BroadcastOutcomeUnknownError)
+        expect(result.response.txHash).toBe(hash)
+    })
+
+    it.each([
+        ["http", 307],
+        ["fetch", 308],
+    ] as const)("does not follow a %s broadcast redirect (%i)", async (adapter, status) => {
+        axios.defaults.adapter = adapter
+        const destination = await startNode(answer)
+        const node = await startNode((_req, _body, res) =>
+            res.writeHead(status, { Location: destination.url }).end(),
+        )
+        const demos = new Demos()
+        ;(demos as any).rpc_url = node.url
+        const result = await demos.rpcCall({
+            method: "execute",
+            params: [{
+                extra: "broadcastTx",
+                data: { response: validityFor("test-hash") },
+            }],
+        })
+        expect(node.posts).toBe(1)
+        expect(destination.posts).toBe(0)
+        expect(result.response).toBeInstanceOf(BroadcastOutcomeUnknownError)
+        expect(result.response.txHash).toBe("test-hash")
+    })
+
+    it("uses fetch for browser broadcasts even when Axios defaults to XHR", async () => {
+        const node = await startNode(answer)
+        const demos = new Demos()
+        ;(demos as any).rpc_url = node.url
+        axios.defaults.adapter = "xhr"
+        const previous = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest")
+        Object.defineProperty(globalThis, "XMLHttpRequest", {
+            configurable: true, value: class {},
+        })
+        try {
+            const result = await demos.rpcCall({
+                method: "execute", params: [{ extra: "broadcastTx" }],
+            })
+            expect(result.result).toBe(200)
+            expect(node.posts).toBe(1)
+        } finally {
+            if (previous) {
+                Object.defineProperty(globalThis, "XMLHttpRequest", previous)
+            } else {
+                Reflect.deleteProperty(globalThis, "XMLHttpRequest")
+            }
+        }
+    })
+
+    it.each(["call", "rpcCall"])("recovers a direct validity payload hash through %s", async entry => {
+        const node = await startNode(req => req.socket.destroy())
+        const demos = new Demos()
+        ;(demos as any).rpc_url = node.url
+        const hash = "d".repeat(64)
+        const validity = validityFor(hash)
+        await demos.connectWallet(demos.newMnemonic())
+        const result = entry === "call"
+            ? await demos.call("execute", "", validity, "broadcastTx")
+            : await demos.rpcCall({
+                method: "execute",
+                params: [{ extra: "broadcastTx", data: validity }],
+            })
+        expect(node.posts).toBe(1)
+        expect(result.response).toBeInstanceOf(BroadcastOutcomeUnknownError)
+        expect(result.response.txHash).toBe(hash)
+    })
+
+    it("does not repeat an explicit broadcast refusal in rpcCall", async () => {
+        const node = await startNode((_req, _body, res) =>
+            res.end(JSON.stringify({ result: 400, response: "Refused" })),
+        )
+        const demos = new Demos()
+        ;(demos as any).rpc_url = node.url
+        const result = await demos.rpcCall({
+            method: "execute",
+            params: [{ extra: "broadcastTx" }],
+        }, false, 2, 1)
+        expect(node.posts).toBe(1)
+        expect(result.result).toBe(400)
+    })
 
     it("does not resend a broadcast that timed out, and broadcastAndWait polls for its outcome", async () => {
         let executes = 0
