@@ -31,6 +31,10 @@
       "types": "./dist/messaging.d.ts",
       "default": "./dist/messaging.js"
     },
+    "./channel-codec": {
+      "types": "./dist/channel-codec.d.ts",
+      "default": "./dist/channel-codec.js"
+    },
     "./types": {
       "types": "./dist/types.d.ts",
       "default": "./dist/types.js"
