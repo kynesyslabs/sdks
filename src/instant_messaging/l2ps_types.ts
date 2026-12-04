@@ -79,7 +79,7 @@ export interface RegisterMessage extends ProtocolFrame<"register"> {
         publicKey: string
         /** L2PS network UID to join */
         l2psUid: string
-        /** Proof: sign("register:{publicKey}:{timestamp}") */
+        /** Proof: sign("register:{l2psUid}:{publicKey}:{timestamp}") */
         proof: string
     }
 }
