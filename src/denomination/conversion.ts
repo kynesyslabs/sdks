@@ -111,6 +111,9 @@ export function osToDem(os: bigint): string {
  * whitespace-only, or is not a whole-number base-10 string — for example
  * a decimal fraction (`"1.5"`), an exponent (`"1e3"`), a radix prefix
  * (`"0x10"`), or arbitrary text (`"abc"`). OS amounts are whole numbers.
+ * The message echoes at most 32 characters of the offending value,
+ * replaces control characters with `?`, and appends the original length
+ * when the value was truncated.
  *
  * @example parseOsString("1000000000") // => 1_000_000_000n
  * @example parseOsString(" 00100 ")    // => 100n
@@ -122,10 +125,39 @@ export function parseOsString(osString: string): bigint {
     const trimmed = osString.trim()
     if (!/^[+-]?\d+$/.test(trimmed)) {
         throw new Error(
-            `parseOsString: OS amounts must be whole numbers (base-10 integer strings); got ${JSON.stringify(osString)}`,
+            `parseOsString: OS amounts must be whole numbers (base-10 integer strings); got ${formatInvalidOsString(osString)}`,
         )
     }
     return BigInt(trimmed)
+}
+
+/** Maximum number of input characters echoed in an invalid-value error. */
+const INVALID_OS_PREVIEW_LENGTH = 32
+
+/**
+ * Render a bounded, log-safe preview of an invalid `parseOsString` input.
+ *
+ * The slice happens **before** escaping so a multi-megabyte value cannot
+ * allocate a multi-megabyte diagnostic. Control and line-separator
+ * characters are replaced with `?` so caller-supplied bytes cannot alter
+ * or forge log lines. When the value is truncated its original length is
+ * appended, which keeps a long invalid value diagnosable without echoing
+ * all of it.
+ *
+ * @internal
+ */
+function formatInvalidOsString(value: string): string {
+    const truncated = value.length > INVALID_OS_PREVIEW_LENGTH
+    const head = truncated
+        ? value.slice(0, INVALID_OS_PREVIEW_LENGTH)
+        : value
+    const escaped = head
+        .replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, "?")
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"')
+    return truncated
+        ? `"${escaped}..." (length ${value.length})`
+        : `"${escaped}"`
 }
 
 /**
