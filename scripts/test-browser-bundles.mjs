@@ -69,7 +69,12 @@ const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "applic
 async function openInChromium(dir) {
     const { chromium } = createRequire(path.join(app, "package.json"))("playwright-core")
     const server = createServer((req, res) => {
-        const file = path.join(dir, req.url === "/" ? "index.html" : decodeURIComponent(req.url.split("?")[0]))
+        const root = path.resolve(dir)
+        const file = path.resolve(root, "." + (req.url === "/" ? "/index.html" : decodeURIComponent(req.url.split("?")[0])))
+        if (!file.startsWith(root + path.sep)) {
+            res.writeHead(404).end()
+            return
+        }
         try {
             const body = readFileSync(file)
             res.writeHead(200, { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream" }).end(body)
