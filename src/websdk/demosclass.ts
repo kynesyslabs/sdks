@@ -8,7 +8,9 @@ import axios, { AxiosError } from "axios"
 import { Buffer } from "buffer"
 import * as skeletons from "./utils/skeletons"
 import {
+    assertL2psUid,
     isTransactionSignaturePreimage,
+    l2psTxSignaturePreimage,
     txSignaturePreimage,
 } from "./utils/txSignaturePreimage"
 import { personalMessagePreimage } from "./utils/personalMessage"
@@ -932,10 +934,29 @@ export class Demos {
      *
      * @param raw_tx - The transaction to sign
      * @param options - The dual-signing options
+     * @param options.l2ps - Sign the inner transaction of an L2PS transfer
+     *   for subnet `uid` on chain `chainId` only. The signature (and the
+     *   ed25519 one when dual-signing) then covers
+     *   `demos-l2ps:v1:<chainId>:<uid>:<hash>` and is valid for that subnet
+     *   only. `uid` must be non-empty, at most 128 characters and without
+     *   `:`; otherwise nothing is signed. Only nodes that accept the L2PS
+     *   signature domain take such an inner transaction.
      * @returns The signed transaction
      */
-    async sign(raw_tx: Transaction, options?: { nonce?: number }) {
+    async sign(
+        raw_tx: Transaction,
+        options?: { nonce?: number; l2ps?: { uid: string; chainId: number } },
+    ) {
         required(this.keypair, "Wallet not connected")
+        const l2ps = options?.l2ps
+        if (l2ps !== undefined) {
+            // The preimage checks the uid again; checked here too so that
+            // nothing is changed on the transaction before a refusal.
+            assertL2psUid(l2ps?.uid)
+            if (!(Number.isSafeInteger(l2ps.chainId) && l2ps.chainId >= 0)) {
+                throw new Error("sign: options.l2ps needs a chain id")
+            }
+        }
         if (options?.nonce !== undefined) {
             raw_tx.content.nonce = assertValidNonce(options.nonce)
         }
@@ -1077,12 +1098,15 @@ export class Demos {
         // The signed bytes are domain-separated once the node has activated
         // `signatureDomain`: a signature then says it is a Demos transaction
         // on one named chain, instead of being indistinguishable from a
-        // signature over any other 64-hex string.
-        const signedBytes = txSignaturePreimage(
-            raw_tx.hash,
-            await this._chainIdCached(),
-            await this._isSignatureDomainActiveCached(),
-        )
+        // signature over any other 64-hex string. An L2PS inner transaction
+        // signed for its subnet only has its own domain.
+        const signedBytes = l2ps
+            ? l2psTxSignaturePreimage(raw_tx.hash, l2ps.chainId, l2ps.uid)
+            : txSignaturePreimage(
+                  raw_tx.hash,
+                  await this._chainIdCached(),
+                  await this._isSignatureDomainActiveCached(),
+              )
         const signature = await this.crypto.sign(this.algorithm, signedBytes)
 
         // INFO: We only dual-sign when signing with PQC keypairs

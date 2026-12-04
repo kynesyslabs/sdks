@@ -179,6 +179,16 @@ await demos.broadcast(validity)
   each subnet. L1 transactions use an independent sequence.
 - `settle: false` builds the old transfer, without a commitment, for networks
   that have not activated settlement. This mode uses the sender's L1 nonce.
+- `innerSignatureDomain` picks what the inner transaction's own signature
+  covers, in either mode. `"l1"` (the default) is the L1 transaction preimage
+  `demos.sign` uses. `"l2ps"` signs the inner transaction under its own
+  domain, `demos-l2ps:v1:<chainId>:<l2psUid>:<hash>`
+  (`l2psTxSignaturePreimage`), and that signature is valid for this subnet
+  only. Use `"l2ps"` only
+  against nodes that accept the L2PS signature domain (past the
+  `signatureDomain` fork); other nodes refuse such a transfer.
+- `l2ps.decryptTx(encrypted, { chainId })` opens inner transactions signed
+  under either domain.
 - The pure helpers `l2psSettlementCommitment`, `l2psSettlementMessage`,
   `l2psAccountLimbs` and `l2psSettlementSalt` mirror the node's encoding byte
   for byte.

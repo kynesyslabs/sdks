@@ -20,6 +20,9 @@ import type { Demos } from "@/websdk/demosclass"
 import { demToOs, parseOsString } from "@/denomination/conversion"
 import { OS_PER_DEM } from "@/denomination"
 import { resolveNonce } from "@/utils"
+import { assertL2psUid } from "@/websdk/utils/txSignaturePreimage"
+
+export { L2PS_UID_MAX_LENGTH } from "@/websdk/utils/txSignaturePreimage"
 
 export const L2PS_SETTLEMENT_VERSION = 1
 export const L2PS_SETTLEMENT_SIGNATURE_DOMAIN = "l2ps-settlement:v2:"
@@ -105,21 +108,6 @@ export function l2psSettlementMessage(
     )
 }
 
-/** Longest subnet uid a node settles; it becomes a key in the signer's stored L2PS nonces. */
-export const L2PS_UID_MAX_LENGTH = 128
-
-function assertL2psUid(l2psUid: string): void {
-    // A colon in the uid would let one message parse as another subnet's.
-    if (
-        typeof l2psUid !== "string" ||
-        l2psUid.length === 0 ||
-        l2psUid.length > L2PS_UID_MAX_LENGTH ||
-        l2psUid.includes(":")
-    ) {
-        throw new Error("invalid L2PS uid")
-    }
-}
-
 /** Fresh salt from the platform CSPRNG. */
 export function l2psSettlementSalt(): bigint {
     const bytes = randomBytes(L2PS_SETTLEMENT_SALT_BYTES)
@@ -151,6 +139,16 @@ export interface SettledL2PSTransferOptions {
      * fee and amount handling) for networks without the settlement fork.
      */
     settle?: boolean
+    /**
+     * The domain the inner transaction's own signature is made under, with
+     * or without settlement.
+     * - `"l1"` (default): the L1 transaction preimage `Demos.sign` signs.
+     * - `"l2ps"`: `demos-l2ps:v1:<chainId>:<l2psUid>:<hash>`
+     *   (`l2psTxSignaturePreimage`), valid for this subnet only. Needs a node
+     *   past the `signatureDomain` fork that accepts the L2PS signature
+     *   domain; a node without it refuses the transfer.
+     */
+    innerSignatureDomain?: "l1" | "l2ps"
 }
 
 /**
@@ -158,6 +156,8 @@ export interface SettledL2PSTransferOptions {
  * `L2PS.encryptTx`. With settlement (the default) `data[1].settlement`
  * carries the fee, salt, commitment and the sender's signature over the
  * settlement message, and `content.nonce` is the nonce the commitment binds.
+ * With `innerSignatureDomain: "l2ps"` the inner transaction is signed under
+ * its own domain, `demos-l2ps:v1:<chainId>:<l2psUid>:<hash>`.
  */
 export async function buildSettledL2PSTransfer(
     demos: Demos,
@@ -169,6 +169,10 @@ export async function buildSettledL2PSTransfer(
     // must name the same key.
     if (settle && demos.algorithm !== "ed25519") {
         throw new Error("L2PS settlement needs an ed25519 wallet")
+    }
+    const innerDomain = options.innerSignatureDomain ?? "l1"
+    if (innerDomain !== "l1" && innerDomain !== "l2ps") {
+        throw new Error(`unknown innerSignatureDomain: ${String(innerDomain)}`)
     }
 
     const from = (await demos.getEd25519Address()).toLowerCase()
@@ -191,6 +195,11 @@ export async function buildSettledL2PSTransfer(
         throw new Error("L2PS settlement needs a node past the osDenomination fork")
     }
     await internals._assertAmountAcceptableOnTargetNode(amount)
+    // A node takes the L2PS domain only past signatureDomain; checked before
+    // any nonce is reserved.
+    if (innerDomain === "l2ps" && !(await internals._isSignatureDomainActiveCached())) {
+        throw new Error("innerSignatureDomain \"l2ps\" needs a node past the signatureDomain fork")
+    }
 
     // A settled transfer spends the sender's nonce in this subnet, not the L1
     // one; a node without settlement still sequences L2PS sends on L1.
@@ -216,15 +225,20 @@ export async function buildSettledL2PSTransfer(
     }
     tx.content.data = ["native", payload] as unknown as Transaction["content"]["data"]
 
-    if (!settle) return demos.sign(tx)
+    if (!settle && innerDomain === "l1") return demos.sign(tx)
 
     const chainId = options.chainId ?? (await demos.getNetworkInfo())?.chainId
     if (typeof chainId !== "number") {
         throw new Error("the node reports no chain id; pass options.chainId")
     }
+    // The same chain id binds the settlement message and the inner signature.
+    const innerSigning =
+        innerDomain === "l2ps" ? { l2ps: { uid: options.l2psUid, chainId } } : undefined
+    if (!settle) return demos.sign(tx, innerSigning)
+
     // Settlement refuses a fee below the native transfer fee, so a given fee
     // is checked against it too, not only the default.
-    const nativeFee = await nativeTransferFee(demos, tx)
+    const nativeFee = await nativeTransferFee(demos, tx, innerSigning)
     const fee: bigint = options.fee ?? nativeFee
     if (fee < nativeFee) {
         throw new Error(`fee ${fee} is below the native transfer fee ${nativeFee}`)
@@ -250,7 +264,7 @@ export async function buildSettledL2PSTransfer(
     }
     payload.settlement = settlement
 
-    const signed = await demos.sign(tx)
+    const signed = await demos.sign(tx, innerSigning)
     // sign() re-reads the node's fee parameters; if they moved since the
     // probe, a default fee no longer matches what the send pays, and a given
     // fee may have fallen below the floor.
@@ -269,8 +283,12 @@ function normalizeAccount(address: string): string {
 }
 
 /** The fee sign() stamps on this native send: the node's or the derived one. */
-async function nativeTransferFee(demos: Demos, tx: Transaction): Promise<bigint> {
-    return stampedFee(await demos.sign(structuredClone(tx)))
+async function nativeTransferFee(
+    demos: Demos,
+    tx: Transaction,
+    signing?: Parameters<Demos["sign"]>[1],
+): Promise<bigint> {
+    return stampedFee(await demos.sign(structuredClone(tx), signing))
 }
 
 function stampedFee(tx: Transaction): bigint {

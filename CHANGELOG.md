@@ -87,6 +87,18 @@
   `l2ps-settlement:v1:<chainId>:<l2psUid>:<commitment>`), plus the pure
   encoding helpers, pinned to the node's shared vectors. `settle: false`
   keeps the pre-settlement transfer for networks without the fork.
+- L2PS: the inner transaction of an L2PS transfer can be signed under its own
+  domain. `buildSettledL2PSTransfer` takes `innerSignatureDomain: "l1" |
+  "l2ps"` (default `"l1"`, unchanged output). With `"l2ps"` the inner
+  signature covers `demos-l2ps:v1:<chainId>:<l2psUid>:<hash>` and is valid
+  for this subnet only; the builder refuses it for a node
+  not past `signatureDomain`, and nodes without L2PS signature domain support
+  refuse such a transfer. `Demos.sign(tx, { l2ps: { uid, chainId } })` signs
+  under that domain; it and `l2psTxSignaturePreimage` refuse a uid that is
+  empty, over 128 characters or contains `:` ("invalid L2PS uid").
+  `l2psTxSignaturePreimage` and `L2PS_TX_SIGNATURE_DOMAIN`
+  are exported from `l2ps`. `L2PS.decryptTx` given a `chainId` opens inner
+  transactions signed under either domain.
 - `Demos.bodyBoundNodeCall(message, data)`: a nodeCall signed over its exact
   body with the account's ed25519 key and naming the connected node as
   audience, as nodes require for `requestTLSNproxy`. `bodyBoundAuthHeaders`,
@@ -141,6 +153,10 @@
   the optional `encoding` parameter; wrap it as `.map(s => Hashing.sha256(s))`.
 - Web2 identity proof URLs must be ASCII; percent-encode non-ASCII path and
   query characters and use the punycode (`xn--`) form for hostnames.
+- `signMessage` without `personal` or `raw: true` refuses a message of the
+  form `demos-l2ps:v1:<chainId>:<uid>:<64 hex>`, as it does the L1
+  transaction preimages: a signature over it is an L2PS inner transaction
+  signature.
 
 ### Changed
 - **Behaviour change:** `demos.run.*` / `runProgrammaticTx` now refuse,
