@@ -102,14 +102,30 @@ export function osToDem(os: bigint): string {
  * Parse a wire-format OS string into a `bigint`.
  *
  * The wire format is always the OS amount as a base-10 integer string.
+ * Surrounding whitespace and leading zeros are accepted (callers such as
+ * the IPFS quote normaliser rely on re-parsing non-canonical node
+ * responses), and an optional leading `+`/`-` is accepted for
+ * compatibility with `BigInt` integer syntax.
+ *
+ * Throws an `Error` naming this function if the input is empty or
+ * whitespace-only, or is not a whole-number base-10 string — for example
+ * a decimal fraction (`"1.5"`), an exponent (`"1e3"`), a radix prefix
+ * (`"0x10"`), or arbitrary text (`"abc"`). OS amounts are whole numbers.
  *
  * @example parseOsString("1000000000") // => 1_000_000_000n
+ * @example parseOsString(" 00100 ")    // => 100n
  *
  * @param osString - OS amount as a decimal integer string.
  * @returns OS amount as `bigint`.
  */
 export function parseOsString(osString: string): bigint {
-    return BigInt(osString)
+    const trimmed = osString.trim()
+    if (!/^[+-]?\d+$/.test(trimmed)) {
+        throw new Error(
+            `parseOsString: OS amounts must be whole numbers (base-10 integer strings); got ${JSON.stringify(osString)}`,
+        )
+    }
+    return BigInt(trimmed)
 }
 
 /**
