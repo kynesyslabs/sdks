@@ -42,7 +42,7 @@ async function webpackEach() {
     const failed = []
     for (const { subpath } of BROWSER_ENTRIES) {
         const spec = subpath === "." ? "@kynesyslabs/demosdk" : `@kynesyslabs/demosdk/${subpath.slice(2)}`
-        const name = subpath === "." ? "root" : subpath.slice(2).replace(/\//g, "-")
+        const name = subpath === "." ? "root" : subpath.slice(2).replaceAll("/", "-")
         const entry = path.join(app, `entry-${name}.js`)
         writeFileSync(entry, `import * as m from "${spec}"\nglobalThis.__m = Object.keys(m)\n`)
         const errors = await new Promise(resolve =>
@@ -51,7 +51,8 @@ async function webpackEach() {
                 (err, stats) => resolve(err ? [String(err)] : stats.toJson({ all: false, errors: true }).errors.map(e => e.message)),
             ),
         )
-        console.log(`webpack ${subpath}: ${errors.length ? `${errors.length} errors` : "ok"}`)
+        const verdict = errors.length ? `${errors.length} errors` : "ok"
+        console.log(`webpack ${subpath}: ${verdict}`)
         if (errors.length) failed.push(`${subpath}: ${errors[0].split("\n")[0]}`)
     }
     return failed

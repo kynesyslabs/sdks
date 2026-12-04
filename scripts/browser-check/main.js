@@ -32,7 +32,9 @@ async function run() {
 }
 
 const out = document.getElementById("out")
+// A promise chain, not top-level await: the check builds with Vite's default
+// target, as a consumer's site would, and that target has no top-level await.
 run().then(
     r => { out.textContent = JSON.stringify(r) },
-    e => { out.textContent = JSON.stringify({ ok: false, error: String((e && e.stack) || e) }) },
+    e => { out.textContent = JSON.stringify({ ok: false, error: String(e?.stack ?? e) }) },
 )

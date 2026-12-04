@@ -42,5 +42,5 @@ export const BROWSER_ENTRIES = [
 
 /** The bundle file of an entry, flat in build/browser so every module resolves "./wasm/" and the worker next to it. */
 export function browserFile(subpath) {
-    return subpath === "." ? "index.js" : `${subpath.slice(2).replace(/\//g, "-")}.js`
+    return subpath === "." ? "index.js" : `${subpath.slice(2).replaceAll("/", "-")}.js`
 }
