@@ -120,6 +120,58 @@ describe("parseOsString input validation", () => {
     })
 })
 
+describe("parseOsString diagnostic bounds", () => {
+    const PREVIEW_LENGTH = 32
+
+    function messageFor(input: string): string {
+        try {
+            parseOsString(input)
+        } catch (error) {
+            return (error as Error).message
+        }
+        throw new Error("expected parseOsString to throw")
+    }
+
+    test("caps a large invalid value and reports its original length", () => {
+        const input = "9".repeat(5_001) + "x"
+        const message = messageFor(input)
+
+        expect(message).toContain(
+            "parseOsString: OS amounts must be whole numbers",
+        )
+        expect(message).toContain(`got "${"9".repeat(PREVIEW_LENGTH)}..."`)
+        expect(message).toContain(`(length ${input.length})`)
+        expect(message.length).toBeLessThan(200)
+    })
+
+    test("validates the whole input after a long valid prefix", () => {
+        const input = "7".repeat(5_000) + "x"
+        expect(() => parseOsString(input)).toThrow(
+            /parseOsString: OS amounts must be whole numbers/,
+        )
+    })
+
+    test("still accepts a long wholly valid value", () => {
+        const input = "7".repeat(5_000)
+        expect(parseOsString(input)).toBe(BigInt(input))
+    })
+
+    test("does not echo caller-supplied control characters", () => {
+        const input = 'abc\u0000\u0007\u001b\u202e[31m"\\'
+        const message = messageFor(input)
+
+        expect(message).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/)
+        expect(message).not.toContain("\u202e")
+        expect(message).not.toContain("\\u0000")
+        expect(message).not.toContain("\\u001b")
+        expect(message).toContain("abc????[31m")
+        // Quotes and backslashes stay escaped so the preview cannot break
+        // out of its delimiters.
+        expect(message).toContain('\\"')
+        expect(message).toContain("\\\\")
+    })
+})
+
 describe("formatDem", () => {
     test("formats with unit", () => {
         expect(formatDem(1_000_000_000n)).toBe("1.0 DEM")
