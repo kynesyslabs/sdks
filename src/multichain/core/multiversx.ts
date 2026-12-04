@@ -20,6 +20,42 @@ import {
     IPayOptions,
     required,
 } from "@/multichain/core"
+import BigNumber from "bignumber.js"
+import { ChainDisconnectedError, InvalidAmountError, InvalidChainAddressError, InvalidChainKeyError } from "./chainErrors"
+import { assertNonEmptySecret, assertRpcReady, rethrowChainGuard } from "./chainGuards"
+import { axiosRpcConfig } from "./rpcLimits"
+
+function assertEgldAddress(address: string): Address {
+    if (typeof address !== "string" || address.trim() === "") {
+        throw new InvalidChainAddressError("egld", "MultiversX address is empty")
+    }
+    let parsed: Address
+    try {
+        parsed = new Address(address.trim())
+    } catch {
+        throw new InvalidChainAddressError("egld", "MultiversX address is invalid")
+    }
+    if (parsed.isEmpty() || parsed.equals(Address.Zero())) {
+        throw new InvalidChainAddressError("egld", "MultiversX address is the zero address")
+    }
+    return parsed
+}
+
+function assertEgldAmount(amount: number | string): string {
+    const raw = typeof amount === "number" ? String(amount) : String(amount ?? "").trim()
+    const value = new BigNumber(raw)
+    if (!value.isFinite() || value.lte(0)) {
+        throw new InvalidAmountError("egld", "EGLD amount must be greater than zero")
+    }
+    const rawUnits = value.shiftedBy(18)
+    if (!rawUnits.isInteger()) {
+        throw new InvalidAmountError(
+            "egld",
+            "EGLD amount has more than 18 decimal places",
+        )
+    }
+    return raw
+}
 
 export class MULTIVERSX extends DefaultChain {
     declare provider: INetworkProvider
@@ -37,11 +73,17 @@ export class MULTIVERSX extends DefaultChain {
 
     setRPC(rpc_url: string) {
         this.rpc_url = rpc_url
-        this.provider = new ApiNetworkProvider(this.rpc_url)
+        this.provider = new ApiNetworkProvider(this.rpc_url, {
+            ...axiosRpcConfig(),
+            clientName: "demosdk",
+        })
     }
 
     async connect() {
-        required(this.provider, "Provider not connected")
+        if (!this.rpc_url || !this.provider) {
+            this.connected = false
+            return false
+        }
         try {
             const networkConfig = await this.provider.getNetworkConfig()
             this.chainId = networkConfig.ChainID
@@ -56,29 +98,49 @@ export class MULTIVERSX extends DefaultChain {
     }
 
     async connectKeyFileWallet(keyFile: string, password: string) {
+        const file = assertNonEmptySecret("egld", keyFile, "MultiversX wallet key")
+        let parsed: any
         try {
             // INFO: Parse the keyFile JSON string
-            keyFile = JSON.parse(keyFile)
+            parsed = JSON.parse(file)
         } catch (error) {
-            throw new Error("Failed to load the wallet. Invalid KeyFile!")
+            rethrowChainGuard(error)
+            throw new InvalidChainKeyError(
+                "egld",
+                "Failed to load the wallet. Invalid KeyFile!",
+            )
         }
 
-        return UserSigner.fromWallet(keyFile, password)
+        try {
+            return UserSigner.fromWallet(parsed, password)
+        } catch (error) {
+            rethrowChainGuard(error)
+            throw new InvalidChainKeyError(
+                "egld",
+                "Failed to load the wallet. Invalid KeyFile!",
+            )
+        }
     }
 
     async connectWallet(privateKey: string, options?: { password?: string }) {
         // INFO: This method is overriden in the web sdk
         // to connect with the extension wallet
+        const secret = assertNonEmptySecret("egld", privateKey, "MultiversX private key")
 
         // Check if privateKey is a raw hex string (64 hex characters)
-        const isRawHexKey = /^[0-9a-fA-F]{64}$/.test(privateKey);
+        const isRawHexKey = /^[0-9a-fA-F]{64}$/.test(secret);
 
         if (isRawHexKey) {
-            const secretKey = UserSecretKey.fromString(privateKey);
-            this.wallet = new UserSigner(secretKey);
+            try {
+                const secretKey = UserSecretKey.fromString(secret);
+                this.wallet = new UserSigner(secretKey);
+            } catch (error) {
+                rethrowChainGuard(error)
+                throw new InvalidChainKeyError("egld", "MultiversX private key is invalid")
+            }
         } else {
             this.wallet = await this.connectKeyFileWallet(
-                privateKey,
+                secret,
                 options?.password ?? '',
             )
         }
@@ -94,17 +156,19 @@ export class MULTIVERSX extends DefaultChain {
     // SECTION: ReadsIntegrated 
 
     async getBalance(address: string): Promise<string> {
-        required(address, "address is required to get the balance")
-
-        const Iaddress = new Address(address)
+        const Iaddress = assertEgldAddress(address)
+        assertRpcReady("egld", this.rpc_url, this.provider)
         const account = await this.provider.getAccount(Iaddress)
 
         return account.balance.toString()
     }
 
     async getTokenBalance(token_id: string) {
-        required(this.provider)
-        required(this.wallet)
+        if (typeof token_id !== "string" || token_id.trim() === "") {
+            throw new InvalidChainAddressError("egld", "MultiversX token id is empty")
+        }
+        assertRpcReady("egld", this.rpc_url, this.provider)
+        required(this.wallet, "Wallet not connected")
 
         const walletAddress = this.getAddress()
         const address = new Address(walletAddress)
@@ -117,8 +181,8 @@ export class MULTIVERSX extends DefaultChain {
     }
 
     async getNFTs() {
-        required(this.provider)
-        required(this.wallet)
+        assertRpcReady("egld", this.rpc_url, this.provider)
+        required(this.wallet, "Wallet not connected")
 
         const address = this.getAddress()
         const account = new Address(address)
@@ -126,6 +190,9 @@ export class MULTIVERSX extends DefaultChain {
     }
 
     override async signMessage(message: string, options?: { privateKey?: string }): Promise<string> {
+        if (options?.privateKey !== undefined) {
+            assertNonEmptySecret("egld", options.privateKey, "MultiversX private key")
+        }
         required(this.wallet || options?.privateKey, "Wallet not connected")
         let wallet = this.wallet as UserSigner;
         const signedMessage = wallet.sign(Buffer.from(message))
@@ -158,7 +225,7 @@ export class MULTIVERSX extends DefaultChain {
     }
 
     protected async addTxNonces(transactions: Transaction[]) {
-        required(this.provider, "Provider not connected")
+        assertRpcReady("egld", this.rpc_url, this.provider)
 
         // INFO: Retrieve account on network to get nonce
         const senderBech32 = this.getAddress()
@@ -189,6 +256,9 @@ export class MULTIVERSX extends DefaultChain {
         transactions: Transaction[],
         options?: EGLDSignTxOptions,
     ): Promise<IPlainTransactionObject[]> {
+        if (options?.privateKey !== undefined) {
+            assertNonEmptySecret("egld", options.privateKey, "MultiversX private key")
+        }
         required(this.wallet || options?.privateKey, "Wallet not connected")
 
         // INFO: Override wallet connection
@@ -218,14 +288,25 @@ export class MULTIVERSX extends DefaultChain {
     }
 
     async preparePays(payments: IPayOptions[]) {
-        required(this.wallet)
+        const transfers = payments.map(payment => ({
+            receiver: assertEgldAddress(payment.address),
+            amount: assertEgldAmount(payment.amount),
+        }))
+        assertRpcReady("egld", this.rpc_url, this.provider)
+        if (!this.chainId) {
+            throw new ChainDisconnectedError(
+                "egld",
+                "MultiversX is not connected. Call connect() before preparing a transfer.",
+            )
+        }
+        required(this.wallet, "Wallet not connected")
 
         const sender = this.getAddress()
         const senderAddress = new Address(sender)
 
-        const transactions = payments.map(payment => {
+        const transactions = transfers.map(payment => {
             const transfer = TokenTransfer.egldFromAmount(payment.amount)
-            const receiverAddress = new Address(payment.address)
+            const receiverAddress = payment.receiver
             const factory = new TransferTransactionsFactory(new GasEstimator())
 
             return factory.createEGLDTransfer({
