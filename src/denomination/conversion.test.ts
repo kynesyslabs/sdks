@@ -88,6 +88,38 @@ describe("wire format", () => {
     })
 })
 
+describe("parseOsString input validation", () => {
+    // Preserve the integer shapes callers already rely on: canonical
+    // digits, leading zeros, an optional sign, and surrounding whitespace
+    // (the IPFS quote path deliberately normalises " 12345 ").
+    test("accepts whole-number strings, leading zeros, and surrounding whitespace", () => {
+        expect(parseOsString("0")).toBe(0n)
+        expect(parseOsString("1500000000")).toBe(1_500_000_000n)
+        expect(parseOsString("00100")).toBe(100n)
+        expect(parseOsString(" 12345 ")).toBe(12_345n)
+        expect(parseOsString("\t42\n")).toBe(42n)
+        expect(parseOsString("+7")).toBe(7n)
+        expect(parseOsString("-7")).toBe(-7n)
+    })
+
+    test.each([
+        ["decimal", "1.5"],
+        ["exponent", "1e3"],
+        ["non-number", "abc"],
+        ["radix prefix", "0x10"],
+        ["empty", ""],
+        ["whitespace-only", "   "],
+    ])("rejects %s input with a named, actionable error", (_kind, input) => {
+        expect(() => parseOsString(input)).toThrow(
+            /parseOsString: OS amounts must be whole numbers/,
+        )
+    })
+
+    test("rejection message names the function and the offending value", () => {
+        expect(() => parseOsString("1.5")).toThrow('got "1.5"')
+    })
+})
+
 describe("formatDem", () => {
     test("formats with unit", () => {
         expect(formatDem(1_000_000_000n)).toBe("1.0 DEM")
