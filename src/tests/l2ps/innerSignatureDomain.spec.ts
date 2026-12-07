@@ -252,6 +252,31 @@ describe("Demos.sign with options.l2ps", () => {
         expect(signer).not.toHaveBeenCalled()
     })
 
+    it("refuses an L2PS target or a node on another chain than the one pinned at connect", async () => {
+        const demos = await connectedDemos()
+        const internals = demos as unknown as { _expectedChainId?: number }
+        const signer = jest.spyOn(demos.crypto, "sign")
+
+        internals._expectedChainId = CHAIN_ID
+        const tx = await nativeTx(demos)
+        const before = structuredClone(tx)
+        await expect(demos.sign(tx, { l2ps: { uid: UID, chainId: CHAIN_ID + 1 } })).rejects.toThrow(
+            /expectedChainId/,
+        )
+        expect(tx).toEqual(before)
+
+        // The node reports CHAIN_ID; a pin on another id refuses even a matching target.
+        internals._expectedChainId = CHAIN_ID + 1
+        await expect(
+            demos.sign(await nativeTx(demos), { l2ps: { uid: UID, chainId: CHAIN_ID + 1 } }),
+        ).rejects.toThrow(/expectedChainId/)
+        expect(signer).not.toHaveBeenCalled()
+
+        internals._expectedChainId = CHAIN_ID
+        const signed = await demos.sign(await nativeTx(demos), { l2ps: { uid: UID, chainId: CHAIN_ID } })
+        expect(signedOver(signed, l2psTxSignaturePreimage(signed.hash, CHAIN_ID, UID))).toBe(true)
+    })
+
     it("signs for a subnet uid of 128 characters", async () => {
         const demos = await connectedDemos()
         const tx = await demos.sign(await nativeTx(demos), { l2ps: { uid: UID_128, chainId: CHAIN_ID } })

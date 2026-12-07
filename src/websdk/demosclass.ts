@@ -1045,6 +1045,11 @@ export class Demos {
             if (!(Number.isSafeInteger(l2ps.chainId) && l2ps.chainId >= 0)) {
                 throw new Error("sign: options.l2ps needs a chain id")
             }
+            if (this._expectedChainId !== undefined && l2ps.chainId !== this._expectedChainId) {
+                throw new Error(
+                    `sign: options.l2ps.chainId ${l2ps.chainId} does not match expectedChainId ${this._expectedChainId} pinned at connect. Nothing was signed.`,
+                )
+            }
         }
         if (options?.nonce !== undefined) {
             raw_tx.content.nonce = assertValidNonce(options.nonce)
@@ -1189,6 +1194,11 @@ export class Demos {
         // on one named chain, instead of being indistinguishable from a
         // signature over any other 64-hex string. An L2PS inner transaction
         // signed for its subnet only has its own domain.
+        if (l2ps && this._expectedChainId !== undefined) {
+            // The connection's pin holds for the L2PS form too: a node on
+            // another chain is refused here as it is for an L1 signature.
+            await this._chainIdCached()
+        }
         const signedBytes = l2ps
             ? l2psTxSignaturePreimage(raw_tx.hash, l2ps.chainId, l2ps.uid)
             : txSignaturePreimage(
