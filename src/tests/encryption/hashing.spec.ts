@@ -130,8 +130,7 @@ describe("GCR identity edit proof hashes", () => {
                 timestamp: 1,
                 data: ["identity", {
                     method,
-                    // The kind of identity the method names, as the SDK sets it.
-                    context: method.split("_identity_")[0],
+                    context: "twitter",
                     payload: {
                         context: "twitter",
                         username: "jose",
