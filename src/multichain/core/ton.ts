@@ -16,7 +16,7 @@ import { KeyPair, mnemonicToPrivateKey, mnemonicValidate, sign, signVerify } fro
 import { IPayOptions, required } from "."
 import { DefaultChain } from "./types/defaultChain"
 import { InvalidAmountError, InvalidChainAddressError, InvalidChainKeyError } from "./chainErrors"
-import { assertNonEmptySecret, assertRpcReady, rethrowChainGuard } from "./chainGuards"
+import { assertNonEmptySecret, assertRpcReady, rethrowChainGuard, verifyInputWithinBounds } from "./chainGuards"
 import { chainRpcLimits, limitingAxiosAdapter } from "./rpcLimits"
 
 async function tonKeyPair(mnemonics: string): Promise<KeyPair> {
@@ -168,6 +168,7 @@ export class TON extends DefaultChain {
     }
 
     override async verifyMessage(message: string, signature: string, publicKey: string): Promise<boolean> {
+        if (!verifyInputWithinBounds(message, signature, publicKey)) return false
         const messageBuffer = Buffer.from(message, 'utf-8');
         const signatureBuffer = Buffer.from(signature, 'base64');
         const publicKeyBuffer = Buffer.from(publicKey, 'hex');

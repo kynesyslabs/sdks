@@ -20,7 +20,7 @@ import * as naclUtilNamespace from "tweetnacl-util"
 import { derivePath } from "ed25519-hd-key"
 
 import { InvalidAmountError, InvalidChainAddressError, InvalidChainKeyError } from "./chainErrors"
-import { assertNonEmptySecret, assertRpcReady, rethrowChainGuard } from "./chainGuards"
+import { assertNonEmptySecret, assertRpcReady, rethrowChainGuard, verifyInputWithinBounds } from "./chainGuards"
 import { installBoundedJsonRpc } from "./rpcLimits"
 
 type NearUtils = typeof import("@near-js/utils")
@@ -352,6 +352,7 @@ export class NEAR extends DefaultChain {
         signature: string,
         publicKey: string,
     ): Promise<boolean> {
+        if (!verifyInputWithinBounds(message, signature, publicKey)) return false
         const signatureDecoded = utils.serialize.base_decode(signature);
         const publicKeyObject = utils.key_pair.PublicKey.from(publicKey);
         const publicKeyDecoded = new Uint8Array(publicKeyObject.data);

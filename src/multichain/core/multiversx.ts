@@ -22,7 +22,7 @@ import {
 } from "@/multichain/core"
 import BigNumber from "bignumber.js"
 import { ChainDisconnectedError, InvalidAmountError, InvalidChainAddressError, InvalidChainKeyError } from "./chainErrors"
-import { assertNonEmptySecret, assertRpcReady, rethrowChainGuard } from "./chainGuards"
+import { assertNonEmptySecret, assertRpcReady, rethrowChainGuard, verifyInputWithinBounds } from "./chainGuards"
 import { axiosRpcConfig } from "./rpcLimits"
 
 function assertEgldAddress(address: string): Address {
@@ -202,6 +202,7 @@ export class MULTIVERSX extends DefaultChain {
     }
 
     override async verifyMessage(message: string, signature: string, publicKey: string): Promise<boolean> {
+        if (!verifyInputWithinBounds(message, signature, publicKey)) return false
         const decodedAddress = bech32.decode(publicKey);
         const publicKeyBuffer = Buffer.from(bech32.fromWords(decodedAddress.words));
         const address = new Address(publicKeyBuffer);
