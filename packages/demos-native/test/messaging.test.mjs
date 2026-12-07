@@ -202,9 +202,29 @@ test("registration is refused on a node that is not the configured one", async (
   });
   await assert.rejects(buyer.connect(), /is not the configured node key/);
   assert.deepEqual(signed, []);
+  assert.equal(buyer.isConnected, false);
   const pinned = peer(server.url, SELLER, { nodeKey: "EE".repeat(32) });
   t.after(() => pinned.disconnect());
   await pinned.connect();
+});
+
+test("a node that sends no hello is closed and not retried by connect", async (t) => {
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(server, "listening");
+  const sockets = [];
+  server.on("connection", (socket) => sockets.push(socket));
+  const url = `ws://127.0.0.1:${server.address().port}`;
+  const buyer = peer(url, BUYER, { connectTimeoutMs: 200, maxReconnectAttempts: 3, baseReconnectDelayMs: 10 });
+  t.after(async () => {
+    buyer.disconnect();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  await assert.rejects(buyer.connect(), /sent no hello/);
+  assert.equal(buyer.isConnected, false);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0].readyState, sockets[0].CLOSED);
 });
 
 test("two peers send, receive and reconcile history after restart", async (t) => {

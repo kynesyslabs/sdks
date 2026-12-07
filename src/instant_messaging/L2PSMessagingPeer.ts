@@ -180,6 +180,9 @@ export class L2PSMessagingPeer {
                         })
                         .catch(err => {
                             clearTimeout(timeout)
+                            // An open socket that did not register is released,
+                            // not left connected with no reconnect behind it.
+                            this.disconnect()
                             reject(err)
                         })
                 }

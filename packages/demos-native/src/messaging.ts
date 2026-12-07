@@ -616,9 +616,24 @@ export class L2PSMessagingPeer {
     }));
     socket.on("close", () => this.#handleClose(socket));
 
+    try {
+      return await this.#register(socket);
+    } catch (error) {
+      // A socket that opened but did not register is released here; the
+      // caller (connect, or the reconnect loop) decides what comes next.
+      if (this.#socket === socket) {
+        this.#socket = undefined;
+        this.#rejectPending(new Error("L2PS registration failed"));
+        this.#setDisconnected();
+      }
+      if (socket.readyState < WebSocket.CLOSING) socket.close();
+      throw error;
+    }
+  }
+
+  async #register(socket: WebSocket): Promise<RegisteredPayload> {
     const { nodeKey, session } = await this.#waitForHello(socket);
     if (this.#nodeKey !== undefined && canonicalNodeKey(nodeKey) !== this.#nodeKey) {
-      socket.close();
       throw new Error(`Connected node key ${nodeKey} is not the configured node key`);
     }
     const timestamp = Date.now();

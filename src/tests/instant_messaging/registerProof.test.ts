@@ -66,6 +66,21 @@ describe("L2PSMessagingPeer proofs", () => {
         expect(frames).toHaveLength(1)
     })
 
+    it("closes the socket when registration fails on connect", async () => {
+        const { internals, hello } = peer("dd".repeat(32))
+        const close = jest.fn()
+        internals.connectWebSocket = () => {
+            internals.ws = { close }
+            internals._isConnected = true
+            hello({ nodeKey: NODE, session: SESSION })
+        }
+        await expect(internals.connect()).rejects.toThrow("is not the configured node key")
+        expect(close).toHaveBeenCalledTimes(1)
+        expect(internals.ws).toBeNull()
+        expect(internals._isConnected).toBe(false)
+        expect(internals.shouldReconnect).toBe(false)
+    })
+
     it("ignores a malformed hello", async () => {
         const { internals, hello } = peer()
         hello({ nodeKey: NODE, session: "x:y" })

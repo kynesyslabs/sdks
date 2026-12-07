@@ -314,6 +314,26 @@ describe("buildSettledL2PSTransfer", () => {
         expect(await l1()).toBe(42)
     })
 
+    it("refuses a bad or foreign chain id before reserving a nonce", async () => {
+        const demos = await connectedDemos(40, 2)
+        demos.enableAutoNonce()
+        const from = (await demos.getEd25519Address()).toLowerCase()
+        const build = (chainId?: number) =>
+            buildSettledL2PSTransfer(demos, { to: TO, amount: 1n, l2psUid: UID, chainId })
+
+        for (const chainId of [-1, 1.5]) {
+            await expect(build(chainId)).rejects.toThrow(/not a non-negative integer/)
+        }
+        // A given chain id that matches the pin, on a node of another chain.
+        ;(demos as unknown as { _expectedChainId: number })._expectedChainId = CHAIN_ID + 1
+        await expect(build(CHAIN_ID + 1)).rejects.toThrow(/does not match expectedChainId/)
+        ;(demos as unknown as { _expectedChainId: number })._expectedChainId = CHAIN_ID
+
+        // No refusal above took a nonce.
+        expect((await build()).content.nonce).toBe(3)
+        expect(await demos._l2psNonceReserver(from, UID)!()).toBe(4)
+    })
+
     it("refuses a given fee below the node's native transfer fee", async () => {
         const demos = await connectedDemos()
         const probe = await buildSettledL2PSTransfer(demos, { to: TO, amount: 1n, l2psUid: UID })

@@ -317,12 +317,19 @@ function toOs(value: number | string | undefined): bigint {
  * node's. Refused when it is not the chain id pinned at `connect`.
  */
 async function signingChainId(demos: Demos, given: number | undefined): Promise<number> {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const internals = demos as any
+    const pinned: number | undefined = internals._expectedChainId
+    // sign() holds the node to the connection's pin even when the chain id
+    // is given, so the node is asked here too, before any nonce is reserved.
+    if (pinned !== undefined) await internals._chainIdCached()
     const chainId = given ?? (await demos.getNetworkInfo())?.chainId
     if (typeof chainId !== "number") {
         throw new Error("the node reports no chain id; pass options.chainId")
     }
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const pinned: number | undefined = (demos as any)._expectedChainId
+    if (!Number.isSafeInteger(chainId) || chainId < 0) {
+        throw new Error(`L2PS transfer chain id ${chainId} is not a non-negative integer. Nothing was signed.`)
+    }
     if (pinned !== undefined && chainId !== pinned) {
         throw new Error(
             `L2PS transfer chain id ${chainId} does not match expectedChainId ${pinned} pinned at connect. Nothing was signed.`,
