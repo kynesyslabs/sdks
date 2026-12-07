@@ -81,6 +81,24 @@ describe("L2PSMessagingPeer proofs", () => {
         expect(internals.shouldReconnect).toBe(false)
     })
 
+    it("leaves a later connection alone when an earlier attempt fails", async () => {
+        const { internals, hello } = peer("dd".repeat(32))
+        const first = { close: jest.fn() }
+        const later = { close: jest.fn() }
+        internals.connectWebSocket = () => {
+            internals.ws = first
+            internals._isConnected = true
+        }
+        const attempt = internals.connect()
+        await new Promise(resolve => setTimeout(resolve, 80))
+        // A newer connection took over before the first attempt's hello came.
+        internals.ws = later
+        hello({ nodeKey: NODE, session: SESSION })
+        await expect(attempt).rejects.toThrow("is not the configured node key")
+        expect(later.close).not.toHaveBeenCalled()
+        expect(internals.ws).toBe(later)
+    })
+
     it("ignores a malformed hello", async () => {
         const { internals, hello } = peer()
         hello({ nodeKey: NODE, session: "x:y" })

@@ -173,6 +173,7 @@ export class L2PSMessagingPeer {
             checkOpen = setInterval(() => {
                 if (this._isConnected) {
                     clearInterval(checkOpen!)
+                    const socket = this.ws
                     this.register()
                         .then(response => {
                             clearTimeout(timeout)
@@ -181,8 +182,9 @@ export class L2PSMessagingPeer {
                         .catch(err => {
                             clearTimeout(timeout)
                             // An open socket that did not register is released,
-                            // not left connected with no reconnect behind it.
-                            this.disconnect()
+                            // not left connected with no reconnect behind it; a
+                            // later attempt's socket is left alone.
+                            if (this.ws === socket) this.disconnect()
                             reject(err)
                         })
                 }
