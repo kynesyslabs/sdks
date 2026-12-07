@@ -190,11 +190,12 @@ describe("buildSettledL2PSTransfer", () => {
         const message = l2psSettlementMessage(CHAIN_ID, UID, c)
         expect(ed25519.verify(hexBytes(s.signature), message, hexBytes(from))).toBe(true)
 
-        // The transaction signature still covers the content, settlement included.
+        // The transaction signature still covers the content, settlement
+        // included, under the subnet's own domain past signatureDomain.
         expect(
             ed25519.verify(
                 hexBytes(tx.signature.data),
-                new TextEncoder().encode(`${TX_SIGNATURE_DOMAIN}${CHAIN_ID}:${tx.hash}`),
+                new TextEncoder().encode(`demos-l2ps:v1:${CHAIN_ID}:${UID}:${tx.hash}`),
                 hexBytes(from),
             ),
         ).toBe(true)

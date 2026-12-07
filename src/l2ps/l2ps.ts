@@ -340,6 +340,9 @@ export default class L2PS {
      *   `buildSettledL2PSTransfer`'s `innerSignatureDomain`). The legacy
      *   bare-hash preimage is checked only when `chainId` is omitted. A
      *   non-negative safe integer; any other value throws.
+     * @param options.requireL2psDomain - Accept only a signature over the
+     *   L2PS domain for this subnet, refusing the L1 forms, which are also
+     *   valid L1 transactions and name no subnet. Needs `chainId`.
      * @returns Promise resolving to the original decrypted Transaction
      * 
      * @throws {Error} If `options.chainId` is invalid, transaction is not
@@ -357,8 +360,11 @@ export default class L2PS {
      */
     async decryptTx(
         encryptedTx: L2PSTransaction,
-        options?: { chainId?: number },
+        options?: { chainId?: number; requireL2psDomain?: boolean },
     ): Promise<Transaction> {
+        if (options?.requireL2psDomain && options.chainId === undefined) {
+            throw new Error('decryptTx: requireL2psDomain needs options.chainId');
+        }
         if (!encryptedTx || encryptedTx.content.type !== "l2psEncryptedTx") {
             throw new Error('Transaction must be of type l2psEncryptedTx');
         }
@@ -427,6 +433,7 @@ export default class L2PS {
                 encryptedPayload.original_hash,
                 options?.chainId,
                 encryptedPayload.l2ps_uid,
+                options?.requireL2psDomain === true,
             );
 
             return originalTx;
@@ -456,6 +463,7 @@ export default class L2PS {
         originalHash: string,
         chainId: number | undefined,
         l2psUid: string,
+        l2psDomainOnly: boolean,
     ): Promise<void> {
         if (originalTx.hash !== originalHash) {
             throw new Error('Decrypted transaction hash mismatch');
@@ -489,7 +497,7 @@ export default class L2PS {
         if (!originalTx.signature?.data) {
             throw new Error('Decrypted transaction is not signed');
         }
-        if (!(await L2PS.signedBySender(originalTx, l2psUid, chainId))) {
+        if (!(await L2PS.signedBySender(originalTx, l2psUid, chainId, l2psDomainOnly))) {
             throw new Error('Decrypted transaction signature does not verify');
         }
     }
@@ -507,11 +515,12 @@ export default class L2PS {
         tx: Transaction,
         l2psUid: string,
         chainId?: number,
+        l2psDomainOnly = false,
     ): Promise<boolean> {
         const preimages = chainId === undefined
             ? [txSignaturePreimage(tx.hash, 0, false)]
             : [
-                  txSignaturePreimage(tx.hash, chainId, true),
+                  ...(l2psDomainOnly ? [] : [txSignaturePreimage(tx.hash, chainId, true)]),
                   ...L2PS.l2psPreimageIfValidUid(tx.hash, chainId, l2psUid),
               ];
         try {
