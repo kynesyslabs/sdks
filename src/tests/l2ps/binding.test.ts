@@ -7,7 +7,9 @@ import {
     BINDING_DOMAIN_PREFIX,
     bindingProgramName,
     bindingSigningBytes,
+    anchorMembershipBinding,
     createMembershipBinding,
+    L2psBroadcastError,
     resolveMember,
     signatureFromHex,
     signatureToHex,
@@ -394,6 +396,97 @@ describe("L2PS membership binding (WI-1)", () => {
             await expect(
                 resolveMember(CHANNEL, MEMBER, RPC),
             ).resolves.toBeNull()
+        })
+    })
+
+    describe("anchorMembershipBinding broadcast envelope", () => {
+        function stubChain(broadcastResult: unknown) {
+            const d = demos as any
+            const saved = {
+                sign: d.sign,
+                confirm: d.confirm,
+                broadcast: d.broadcast,
+                getAddressNonce: d.getAddressNonce,
+            }
+            const seen = { signCalls: 0, nonceCalls: 0 }
+            d.getAddressNonce = async () => {
+                seen.nonceCalls += 1
+                return 4
+            }
+            d.sign = async (tx: any) => {
+                seen.signCalls += 1
+                return { ...tx, hash: "0xbinding" }
+            }
+            d.confirm = async () => ({
+                result: 200,
+                response: { data: { valid: true } },
+            })
+            d.broadcast = async () => broadcastResult
+            return { seen, restore: () => Object.assign(d, saved) }
+        }
+
+        async function signedBinding() {
+            return createMembershipBinding({
+                channelId: CHANNEL,
+                subnetMemberId: MEMBER,
+                claim,
+                demos,
+            })
+        }
+
+        it("treats a 4xx envelope as refused and does not report the binding as anchored", async () => {
+            const binding = await signedBinding()
+            const chain = stubChain({ result: 400, response: "Nonce already used" })
+            try {
+                const err = await anchorMembershipBinding(binding, demos).catch(e => e)
+                expect(err).toBeInstanceOf(L2psBroadcastError)
+                expect(err.outcome).toBe("refused")
+                expect(err.txHash).toBe("0xbinding")
+                expect(err.storageAddress).toMatch(/^stor-/)
+                expect(err.message).toContain("Nonce already used")
+                expect(chain.seen.signCalls).toBe(1)
+                expect(chain.seen.nonceCalls).toBe(1)
+            } finally {
+                chain.restore()
+            }
+        })
+
+        it("surfaces the signed hash and does not sign a fresh nonce when the outcome is unknown", async () => {
+            const binding = await signedBinding()
+            for (const reply of [
+                { result: 500, response: new Error("socket hang up") },
+                { result: 502, response: "Bad Gateway" },
+                undefined,
+            ]) {
+                const chain = stubChain(reply)
+                try {
+                    const err = await anchorMembershipBinding(binding, demos).catch(
+                        e => e,
+                    )
+                    expect(err).toBeInstanceOf(L2psBroadcastError)
+                    expect(err.outcome).toBe("unknown")
+                    expect(err.txHash).toBe("0xbinding")
+                    expect(err.storageAddress).toMatch(/^stor-/)
+                    expect(chain.seen.signCalls).toBe(1)
+                    expect(chain.seen.nonceCalls).toBe(1)
+                } finally {
+                    chain.restore()
+                }
+            }
+        })
+
+        it("returns the storage address once the node accepts the broadcast", async () => {
+            const binding = await signedBinding()
+            const chain = stubChain({ result: 200, response: { message: "ok" } })
+            try {
+                const res = await anchorMembershipBinding(binding, demos)
+                expect(res.txHash).toBe("0xbinding")
+                expect(res.storageAddress).toMatch(/^stor-/)
+                expect(chain.seen.signCalls).toBe(1)
+                expect(chain.seen.nonceCalls).toBe(1)
+            } finally {
+                chain.restore()
+            }
         })
     })
 
