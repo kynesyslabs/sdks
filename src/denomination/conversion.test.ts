@@ -7,6 +7,8 @@ import {
     toOsString,
     formatDem,
 } from "./conversion"
+import { AMOUNT_TEXT_MAX, OS_DECIMALS } from "./constants"
+import { serializeTransactionContent } from "./serializerGate"
 
 // REVIEW: P0 foundation — verbatim test suite from IDEA.md §0.5 plus three
 // edge-case tests called out in the P0 task brief.
@@ -91,5 +93,24 @@ describe("wire format", () => {
 describe("formatDem", () => {
     test("formats with unit", () => {
         expect(formatDem(1_000_000_000n)).toBe("1.0 DEM")
+    })
+})
+
+describe("amount text length", () => {
+    const longest = "1".repeat(AMOUNT_TEXT_MAX)
+    const tooLong = "1".repeat(AMOUNT_TEXT_MAX + 1)
+
+    test("parseOsString and demToOs read up to the bound and refuse past it", () => {
+        expect(parseOsString(longest)).toBe(BigInt(longest))
+        expect(() => parseOsString(tooLong)).toThrow(`longer than ${AMOUNT_TEXT_MAX} characters`)
+        expect(() => demToOs(tooLong)).toThrow(`longer than ${AMOUNT_TEXT_MAX} characters`)
+        expect(demToOs("1".repeat(AMOUNT_TEXT_MAX - OS_DECIMALS))).toBeGreaterThan(0n)
+    })
+
+    test("the serializer refuses a megabyte amount at once", () => {
+        const content = { amount: "1".repeat(4 * 1024 * 1024), gcr_edits: [], transaction_fee: null }
+        const start = Date.now()
+        expect(() => serializeTransactionContent(content as never, true)).toThrow(/longer than/)
+        expect(Date.now() - start).toBeLessThan(200)
     })
 })
