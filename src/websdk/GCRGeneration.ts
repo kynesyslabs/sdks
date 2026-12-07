@@ -620,6 +620,12 @@ export class HandleNativeOperations {
     }
 }
 
+/** The `context` an identity `method` stores its record under. */
+export function identityContextOf(method: IdentityPayload["method"]): IdentityPayload["context"] {
+    if (method === "zk_commitmentadd" || method === "zk_attestationadd") return "zk"
+    return method.slice(0, method.indexOf("_identity_")) as IdentityPayload["context"]
+}
+
 export class HandleIdentityOperations {
     static async handle(tx: Transaction): Promise<GCREditIdentity[]> {
         const edits = [] as GCREditIdentity[]
@@ -628,6 +634,14 @@ export class HandleIdentityOperations {
             .data as ["identity", IdentityPayload]
         const identityPayload: IdentityPayload = identityPayloadData[1]
         const operation = this.getIdentityOperation(identityPayload.method)
+        // The node verifies the proof by method and stores the record under
+        // context, so the two must name one kind of identity.
+        const context = identityContextOf(identityPayload.method)
+        if (identityPayload.context !== context) {
+            throw new Error(
+                `identity method ${identityPayload.method} stores under context "${context}", not ${JSON.stringify(identityPayload.context ?? null)}`,
+            )
+        }
 
         // INFO: Create the GCR edit skeleton
         const edit: GCREditIdentity = {
@@ -636,7 +650,7 @@ export class HandleIdentityOperations {
             operation,
             txhash: tx.hash,
             isRollback: false,
-            context: identityPayload.context,
+            context,
             data: null,
             referralCode: null,
         }
