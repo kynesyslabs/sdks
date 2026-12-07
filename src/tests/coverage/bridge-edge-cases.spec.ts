@@ -145,7 +145,7 @@ function solanaCompiled(): BridgeOperationCompiled {
 function stubSigner(confirmedNonce = 4) {
     const getAddressNonce = jest.fn(async (_address: string) => confirmedNonce)
     const sign = jest.fn(async (tx: Transaction) => tx)
-    const demos = { getAddressNonce, sign } as unknown as Demos
+    const demos = { getAddressNonce, sign, _nonceReserver: () => undefined } as unknown as Demos
     return { demos, getAddressNonce, sign }
 }
 

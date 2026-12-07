@@ -497,9 +497,13 @@ describe("the root manifest on main", () => {
 		expect(manifest.type).toBe("module")
 		expect(subpaths).toEqual(ROOT_SUBPATHS)
 		expect(targets.filter(target => target.specifier.includes("*"))).toHaveLength(1)
-		expect(targets.filter(target => !target.specifier.includes("*"))).toHaveLength(40)
+		// Includes the browser condition targets of the pre-bundled browser builds.
+		expect(targets.filter(target => !target.specifier.includes("*"))).toHaveLength(104)
 		expect(targets.some(target => target.conditions.includes("require"))).toBe(false)
-		expect(targets.find(target => target.subpath === "./xmcore/xrpl")?.specifier).toBe(
+		expect(
+			targets.find(target => target.subpath === "./xmcore/xrpl" && target.conditions.includes("default"))
+				?.specifier,
+		).toBe(
 			"./build/multichain/core/xrp.js",
 		)
 	})

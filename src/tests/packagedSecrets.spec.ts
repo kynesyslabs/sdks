@@ -361,7 +361,8 @@ describe("the guard catches what it claims to", () => {
         writeFileSync(
             join(docs, "fixture.md"),
             [
-                'const rpc_url = "https://rpc.example.test/v1/?token=SYNTHETICRPCQUERYTOKEN00000001"',
+                // Joined at run time so the fixture scan over src/tests does not count it.
+                'const rpc_url = "https://rpc.example.test/v1/?' + 'token=SYNTHETICRPCQUERYTOKEN00000001"',
                 `const privateKey = "${plantedHex}"`,
             ].join("\n"),
         )

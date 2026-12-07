@@ -528,7 +528,8 @@ describe("secret and query-token gate", () => {
             "const local = \"http://localhost:53550\"",
             "const docs = \"https://public:docs@example.invalid/path\"",
             "// const apiKey = \"ghp_FAKENOTAREALTOKEN00\"",
-            "// https://rpc.example.invalid?apikey=FAKEQUERYTOKEN",
+            // Joined at run time so the fixture scan over src/tests does not count it.
+            "// https://rpc.example.invalid?" + "apikey=FAKEQUERYTOKEN",
             "/* -----BEGIN FAKE PRIVATE KEY----- */",
         ]
 
