@@ -37,7 +37,7 @@ import {
 import { required } from "./utils"
 import { sign } from "@ton/crypto"
 import { InvalidAmountError, InvalidChainAddressError, InvalidChainKeyError } from "./chainErrors"
-import { assertNonEmptySecret, assertRpcReady, rethrowChainGuard } from "./chainGuards"
+import { assertNonEmptySecret, assertRpcReady, rethrowChainGuard, verifyInputWithinBounds } from "./chainGuards"
 import { createBoundedFetch } from "./rpcLimits"
 
 const { decodeBase64, decodeUTF8, encodeBase64 } = naclUtil
@@ -235,6 +235,7 @@ export class SOLANA extends DefaultChain implements SolanaDefaultChain {
         signature: string,
         publicKey: string,
     ): Promise<boolean> {
+        if (!verifyInputWithinBounds(message, signature, publicKey)) return false
         // converting base58 to bytes
         const messageBytes = decodeUTF8(message)
         const publicKeyBytes = base58.decode(publicKey)

@@ -15,7 +15,7 @@ import { hideSecretFields } from "@/encryption/secretFields"
 import { IPayParams, XmTransactionResponse } from "./types/interfaces"
 import { required } from "./utils"
 import { InvalidChainAddressError, InvalidChainKeyError } from "./chainErrors"
-import { assertNonEmptySecret, assertPositiveIntegerAmount, assertRpcReady, rethrowChainGuard } from "./chainGuards"
+import { assertNonEmptySecret, assertPositiveIntegerAmount, assertRpcReady, rethrowChainGuard, verifyInputWithinBounds } from "./chainGuards"
 import { boundedAptosClient } from "./rpcLimits"
 import { XMScript } from "@/types"
 import { hexToUint8Array, uint8ArrayToHex } from "@/encryption";
@@ -476,6 +476,7 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
         signature: string,
         publicKey: string
     ): Promise<boolean> {
+        if (!verifyInputWithinBounds(message, signature, publicKey)) return false
         try {
             // Convert hex strings to Uint8Arrays
             const signatureBytes = hexToUint8Array(signature)

@@ -142,11 +142,15 @@ export interface SettledL2PSTransferOptions {
     /**
      * The domain the inner transaction's own signature is made under, with
      * or without settlement.
-     * - `"l1"` (default): the L1 transaction preimage `Demos.sign` signs.
      * - `"l2ps"`: `demos-l2ps:v1:<chainId>:<l2psUid>:<hash>`
-     *   (`l2psTxSignaturePreimage`), valid for this subnet only. Needs a node
-     *   past the `signatureDomain` fork that accepts the L2PS signature
-     *   domain; a node without it refuses the transfer.
+     *   (`l2psTxSignaturePreimage`), valid for this subnet only and never as
+     *   an L1 transaction. Needs a node past the `signatureDomain` fork.
+     * - `"l1"`: the L1 transaction preimage `Demos.sign` signs. Such an inner
+     *   transaction is also a valid L1 signature, and without settlement a
+     *   valid transfer in any subnet the sender belongs to.
+     *
+     * Defaults to `"l2ps"` when the node is past `signatureDomain`, else
+     * `"l1"`.
      */
     innerSignatureDomain?: "l1" | "l2ps"
 }
@@ -156,8 +160,9 @@ export interface SettledL2PSTransferOptions {
  * `L2PS.encryptTx`. With settlement (the default) `data[1].settlement`
  * carries the fee, salt, commitment and the sender's signature over the
  * settlement message, and `content.nonce` is the nonce the commitment binds.
- * With `innerSignatureDomain: "l2ps"` the inner transaction is signed under
- * its own domain, `demos-l2ps:v1:<chainId>:<l2psUid>:<hash>`.
+ * Past the node's `signatureDomain` fork the inner transaction is signed
+ * under its own domain, `demos-l2ps:v1:<chainId>:<l2psUid>:<hash>`, unless
+ * `innerSignatureDomain: "l1"` is given.
  */
 export async function buildSettledL2PSTransfer(
     demos: Demos,
@@ -170,9 +175,9 @@ export async function buildSettledL2PSTransfer(
     if (settle && demos.algorithm !== "ed25519") {
         throw new Error("L2PS settlement needs an ed25519 wallet")
     }
-    const innerDomain = options.innerSignatureDomain ?? "l1"
-    if (innerDomain !== "l1" && innerDomain !== "l2ps") {
-        throw new Error(`unknown innerSignatureDomain: ${String(innerDomain)}`)
+    const named = options.innerSignatureDomain
+    if (named !== undefined && named !== "l1" && named !== "l2ps") {
+        throw new Error(`unknown innerSignatureDomain: ${String(named)}`)
     }
 
     const from = (await demos.getEd25519Address()).toLowerCase()
@@ -197,9 +202,14 @@ export async function buildSettledL2PSTransfer(
     await internals._assertAmountAcceptableOnTargetNode(amount)
     // A node takes the L2PS domain only past signatureDomain; checked before
     // any nonce is reserved.
-    if (innerDomain === "l2ps" && !(await internals._isSignatureDomainActiveCached())) {
+    const domainActive: boolean = await internals._isSignatureDomainActiveCached()
+    const innerDomain = named ?? (domainActive ? "l2ps" : "l1")
+    if (innerDomain === "l2ps" && !domainActive) {
         throw new Error("innerSignatureDomain \"l2ps\" needs a node past the signatureDomain fork")
     }
+    // The chain id, and the connection's pin on it, are settled before a
+    // nonce is reserved, so a refusal leaves no gap in the sender's nonces.
+    const chainId = settle || innerDomain === "l2ps" ? await signingChainId(demos, options.chainId) : undefined
 
     // A settled transfer spends the sender's nonce in this subnet, not the L1
     // one; a node without settlement still sequences L2PS sends on L1.
@@ -225,12 +235,8 @@ export async function buildSettledL2PSTransfer(
     }
     tx.content.data = ["native", payload] as unknown as Transaction["content"]["data"]
 
-    if (!settle && innerDomain === "l1") return demos.sign(tx)
+    if (chainId === undefined) return demos.sign(tx)
 
-    const chainId = options.chainId ?? (await demos.getNetworkInfo())?.chainId
-    if (typeof chainId !== "number") {
-        throw new Error("the node reports no chain id; pass options.chainId")
-    }
     // The same chain id binds the settlement message and the inner signature.
     const innerSigning =
         innerDomain === "l2ps" ? { l2ps: { uid: options.l2psUid, chainId } } : undefined
@@ -304,4 +310,30 @@ function toOs(value: number | string | undefined): bigint {
     if (typeof value === "string") return parseOsString(value)
     if (typeof value === "number" && Number.isFinite(value)) return demToOs(value)
     return 0n
+}
+
+/**
+ * The chain id an L2PS transfer is signed for: `given`, else the connected
+ * node's. Refused when it is not the chain id pinned at `connect`.
+ */
+async function signingChainId(demos: Demos, given: number | undefined): Promise<number> {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const internals = demos as any
+    const pinned: number | undefined = internals._expectedChainId
+    // sign() holds the node to the connection's pin even when the chain id
+    // is given, so the node is asked here too, before any nonce is reserved.
+    if (pinned !== undefined) await internals._chainIdCached()
+    const chainId = given ?? (await demos.getNetworkInfo())?.chainId
+    if (typeof chainId !== "number") {
+        throw new Error("the node reports no chain id; pass options.chainId")
+    }
+    if (!Number.isSafeInteger(chainId) || chainId < 0) {
+        throw new Error(`L2PS transfer chain id ${chainId} is not a non-negative integer. Nothing was signed.`)
+    }
+    if (pinned !== undefined && chainId !== pinned) {
+        throw new Error(
+            `L2PS transfer chain id ${chainId} does not match expectedChainId ${pinned} pinned at connect. Nothing was signed.`,
+        )
+    }
+    return chainId
 }

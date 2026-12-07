@@ -271,8 +271,13 @@ test("a transport failure or a malformed reply is not read as a refusal", async 
     return true;
   });
 
+  // An envelope without a result is refused by the RPC layer before the call reads it.
   queue.push({ status: 200, text: JSON.stringify({ response: { chainId: 1 } }) });
-  await assert.rejects(demos.getChainIdentity(), { name: "TypeError", message: /no valid getChainIdentity reply/ });
+  await assert.rejects(demos.getChainIdentity(), (error) => {
+    assert.equal(error instanceof NodeCallError, false);
+    assert.match(error.message, /invalid response envelope/);
+    return true;
+  });
 
   queue.push({ status: 200, text: JSON.stringify({ result: 200, response: "STATE_NOT_READY" }) });
   await assert.rejects(demos.getChainIdentity(), { name: "TypeError", message: /no valid getChainIdentity answer/ });

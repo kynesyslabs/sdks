@@ -1,7 +1,7 @@
 /**
- * The domain the inner transaction of an L2PS transfer is signed under:
- * the L1 transaction preimage by default, or its own L2PS domain with
- * `innerSignatureDomain: "l2ps"`.
+ * The domain the inner transaction of an L2PS transfer is signed under: its
+ * own L2PS domain by default past the node's `signatureDomain` fork, the L1
+ * transaction preimage before it or with `innerSignatureDomain: "l1"`.
  */
 import { describe, expect, it, jest } from "@jest/globals"
 import { ed25519 } from "@noble/curves/ed25519"
@@ -31,9 +31,9 @@ const INVALID_UIDS = ["", `${UID}:other`, "u".repeat(129)]
 const UID_128 = "u".repeat(128)
 
 /**
- * The default output of `buildSettledL2PSTransfer` for the pinned inputs
- * below: sha256 of its JSON, recorded from the code before
- * `innerSignatureDomain` existed.
+ * The output of `buildSettledL2PSTransfer` with `innerSignatureDomain: "l1"`
+ * for the pinned inputs below: sha256 of its JSON, recorded from the code
+ * before `innerSignatureDomain` existed, when it was the default.
  * Taken at base fd3ed9f89c, which reproduces both values for these inputs.
  */
 const PINNED_DEFAULT = {
@@ -147,15 +147,32 @@ describe("l2psTxSignaturePreimage", () => {
 
 describe("inner transaction signature, by default", () => {
     for (const settle of [true, false]) {
-        it(`is the L1 transaction signature (settle: ${settle})`, async () => {
+        it(`is the L2PS form past signatureDomain, valid as no L1 transaction (settle: ${settle})`, async () => {
             const tx = await build(await connectedDemos(), { settle })
+            expect(signedOver(tx, l2psTxSignaturePreimage(tx.hash, CHAIN_ID, UID))).toBe(true)
+            for (const l1 of l1Preimages(tx)) {
+                expect(signedOver(tx, l1)).toBe(false)
+            }
+        })
+    }
+
+    it("is the L1 form on a node before signatureDomain", async () => {
+        const tx = await build(await connectedDemos(false), { settle: false })
+        expect(signedOver(tx, txSignaturePreimage(tx.hash, 0, false))).toBe(true)
+        expect(signedOver(tx, l2psTxSignaturePreimage(tx.hash, CHAIN_ID, UID))).toBe(false)
+    })
+})
+
+describe('innerSignatureDomain: "l1"', () => {
+    for (const settle of [true, false]) {
+        it(`is the L1 transaction signature (settle: ${settle})`, async () => {
+            const tx = await build(await connectedDemos(), { settle, innerSignatureDomain: "l1" })
             expect(signedOver(tx, txSignaturePreimage(tx.hash, CHAIN_ID, true))).toBe(true)
             expect(signedOver(tx, l2psTxSignaturePreimage(tx.hash, CHAIN_ID, UID))).toBe(false)
         })
 
-        it(`is byte-identical to the pinned output, as is "l1" (settle: ${settle})`, async () => {
+        it(`is byte-identical to the pinned output of the old default (settle: ${settle})`, async () => {
             const pinned = PINNED_DEFAULT[settle ? "settled" : "unsettled"]
-            expect(sha256(await pinnedTransfer(settle))).toBe(pinned)
             expect(sha256(await pinnedTransfer(settle, { innerSignatureDomain: "l1" }))).toBe(pinned)
         })
     }
@@ -171,12 +188,13 @@ describe('innerSignatureDomain: "l2ps"', () => {
             }
         })
 
-        it(`changes only the inner signature (settle: ${settle})`, async () => {
-            const byDefault = await pinnedTransfer(settle)
+        it(`changes only the inner signature, and is the default (settle: ${settle})`, async () => {
+            const l1 = await pinnedTransfer(settle, { innerSignatureDomain: "l1" })
             const l2ps = await pinnedTransfer(settle, { innerSignatureDomain: "l2ps" })
-            expect(l2ps.hash).toBe(byDefault.hash)
-            expect(l2ps.content).toEqual(byDefault.content)
-            expect(l2ps.signature.data).not.toBe(byDefault.signature.data)
+            expect(l2ps.hash).toBe(l1.hash)
+            expect(l2ps.content).toEqual(l1.content)
+            expect(l2ps.signature.data).not.toBe(l1.signature.data)
+            expect(await pinnedTransfer(settle)).toEqual(l2ps)
         })
     }
 
@@ -216,6 +234,17 @@ describe('innerSignatureDomain: "l2ps"', () => {
             await expect(build(demos, { settle, innerSignatureDomain: "l2ps" })).rejects.toThrow(
                 /signatureDomain fork/,
             )
+            expect(demos.getL2PSNonce).not.toHaveBeenCalled()
+            expect(demos.getAddressNonce).not.toHaveBeenCalled()
+        }
+    })
+
+    it("refuses a chain id other than the pinned one before any nonce is read", async () => {
+        for (const settle of [true, false]) {
+            const demos = await connectedDemos()
+            ;(demos as unknown as { _expectedChainId?: number })._expectedChainId = CHAIN_ID + 1
+            await expect(build(demos, { settle })).rejects.toThrow(/expectedChainId/)
+            await expect(build(demos, { settle, chainId: CHAIN_ID })).rejects.toThrow(/expectedChainId/)
             expect(demos.getL2PSNonce).not.toHaveBeenCalled()
             expect(demos.getAddressNonce).not.toHaveBeenCalled()
         }
@@ -305,6 +334,23 @@ describe("L2PS.decryptTx", () => {
                 "Decryption failed: Decrypted transaction signature does not verify",
             )
         }
+    })
+
+    it("with requireL2psDomain opens only the L2PS form for this subnet", async () => {
+        const l2ps = await subnet()
+        const options = { chainId: CHAIN_ID, requireL2psDomain: true }
+        for (const settle of [true, false]) {
+            const l2psForm = await build(await connectedDemos(), { settle })
+            expect((await l2ps.decryptTx(await l2ps.encryptTx(l2psForm), options)).hash).toBe(l2psForm.hash)
+            const l1Form = await build(await connectedDemos(), { settle, innerSignatureDomain: "l1" })
+            await expect(l2ps.decryptTx(await l2ps.encryptTx(l1Form), options)).rejects.toThrow(
+                "Decryption failed: Decrypted transaction signature does not verify",
+            )
+        }
+        const envelope = await l2ps.encryptTx(await build(await connectedDemos()))
+        await expect(l2ps.decryptTx(envelope, { requireL2psDomain: true })).rejects.toThrow(
+            "requireL2psDomain needs options.chainId",
+        )
     })
 
     it("refuses an L2PS-domain inner transaction signed for another subnet", async () => {

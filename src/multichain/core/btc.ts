@@ -10,7 +10,7 @@ import { DefaultChain } from "@/multichain/core/types/defaultChain"
 import { hideSecretFields } from "@/encryption/secretFields"
 import { IPayParams } from "@/multichain/core/types/interfaces"
 import { ChainRpcError, InvalidAmountError, InvalidChainAddressError, InvalidChainKeyError } from "./chainErrors"
-import { assertNonEmptySecret, assertPositiveIntegerAmount, assertRpcReady, rethrowChainGuard } from "./chainGuards"
+import { assertNonEmptySecret, assertPositiveIntegerAmount, assertRpcReady, rethrowChainGuard, verifyInputWithinBounds } from "./chainGuards"
 import { axiosRpcConfig, toChainRpcError } from "./rpcLimits"
 
 const ECPair: ECPairAPI = ECPairFactory(ecc)
@@ -698,6 +698,7 @@ export class BTC extends DefaultChain {
         signature: string,
         address: string,
     ): Promise<boolean> {
+        if (!verifyInputWithinBounds(message, signature, address)) return false
         try {
             // Infer network from address to use correct message prefix
             const network = BTC.inferNetworkFromAddress(address)

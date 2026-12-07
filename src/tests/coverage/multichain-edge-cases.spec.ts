@@ -239,7 +239,7 @@ describe("Solana", () => {
     })
 
     test("rejects a non-base58 key and a missing wallet", async () => {
-        await expect(new SOLANA("").connectWallet("%%%")).rejects.toThrow(/Non-base58 character/)
+        await expect(new SOLANA("").connectWallet("%%%")).rejects.toThrow("Solana private key is invalid")
         expect(() => new SOLANA("").getAddress()).toThrow("[REQUIRED] Wallet not connected")
         await expect(new SOLANA("").signMessage(MESSAGE)).rejects.toThrow(
             "[REQUIRED] Wallet not connected",
@@ -258,8 +258,9 @@ describe("Solana", () => {
         await expect(sol.signTransactions([sol.getEmptyTransaction()])).rejects.toThrow(
             /recentBlockhash/,
         )
+        // Refused before any RPC call when no RPC is connected.
         await expect(sol.preparePays([{ address: created.address, amount: "1" }])).rejects.toThrow(
-            /getLatestBlockhash/,
+            "solana RPC is not connected",
         )
         expect(await new SOLANA("").connect()).toBe(false)
     })
@@ -317,7 +318,7 @@ describe("Bitcoin", () => {
         expect(mainnet.getLegacyAddress()).toMatch(/^1/)
 
         await expect(new BTC("", BTC.networks.bitcoin).connectWallet(wif)).rejects.toThrow(
-            "Failed to connect wallet: Error: Invalid network version",
+            "Failed to connect wallet",
         )
 
         const bare = new BTC("")
@@ -370,7 +371,9 @@ describe("Bitcoin", () => {
             ins: [],
             outs: [],
         })
-        expect(await btc.getFeeRate(0)).toBe(0)
+        await expect(btc.getFeeRate(0)).rejects.toThrow(
+            "Bitcoin fee rate must be a positive finite number of sat/vbyte",
+        )
         expect(await btc.getFeeRate(7)).toBe(7)
         expect(await btc.connect()).toBe(false)
         expect(await btc.disconnect()).toBe(true)
@@ -413,11 +416,11 @@ describe("NEAR", () => {
     test("rejects a missing account, a bad amount, and a disconnected signer", async () => {
         const near = new NEAR("")
         await expect(near.connectWallet(MNEMONIC, undefined as never)).rejects.toThrow(
-            "[REQUIRED] AccountId is required",
+            "NEAR account id is empty",
         )
         await expect(
             near.connectWallet(MNEMONIC, { accountId: "", networkId: "testnet" }),
-        ).rejects.toThrow("[REQUIRED] AccountId is required")
+        ).rejects.toThrow("NEAR account id is empty")
         expect(() => near.getAddress()).toThrow(TypeError)
         expect(() => near.getEmptyTransaction()).toThrow("[REQUIRED] AccountId is required")
         await expect(near.signMessage(MESSAGE)).rejects.toThrow("[REQUIRED] Wallet not connected")
@@ -435,10 +438,10 @@ describe("NEAR", () => {
         ).rejects.toThrow("NEAR transfer amount is required")
         await expect(
             near.preparePays([{ address: "bob.testnet", amount: "1.2.3" }]),
-        ).rejects.toThrow("Cannot parse '1.2.3' as NEAR amount")
+        ).rejects.toThrow("NEAR transfer amount is invalid")
         await expect(
             near.preparePays([{ address: "bob.testnet", amount: "0." + "1".repeat(25) }]),
-        ).rejects.toThrow(/Cannot parse/)
+        ).rejects.toThrow("NEAR transfer amount is invalid")
     })
 })
 
@@ -454,9 +457,7 @@ describe("TON", () => {
         await expect(ton.connectWallet(words.slice(0, 12).join(" "))).rejects.toThrow(
             "Invalid mnemonic: expected 24 words, got 12",
         )
-        await expect(ton.connectWallet("")).rejects.toThrow(
-            "Invalid mnemonic: expected 24 words, got 1",
-        )
+        await expect(ton.connectWallet("")).rejects.toThrow("TON mnemonic is empty")
         await expect(ton.connectWallet(Array(24).fill("abandon").join(" "))).rejects.toThrow(
             "Invalid TON mnemonic: validation failed",
         )
@@ -494,12 +495,9 @@ describe("TON", () => {
         expect(bare.getPublicKey()).toBeUndefined()
         expect(() => bare.getAddress()).toThrow(TypeError)
         await expect(bare.signMessage(MESSAGE)).rejects.toThrow("[REQUIRED] Wallet not connected")
-        await expect(bare.preparePay("anywhere", "1")).rejects.toThrow(
-            "[REQUIRED] Wallet not connected",
-        )
-        await expect(bare.estimateFee("anywhere", "1")).rejects.toThrow(
-            "[REQUIRED] Wallet not connected",
-        )
+        // The receiver is checked before the wallet.
+        await expect(bare.preparePay("anywhere", "1")).rejects.toThrow("TON address is invalid")
+        await expect(bare.estimateFee("anywhere", "1")).rejects.toThrow("TON address is invalid")
     })
 })
 
@@ -537,14 +535,11 @@ describe("MultiversX", () => {
             "Failed to load the wallet. Invalid KeyFile!",
         )
         expect(() => new MULTIVERSX("").getEmptyTransaction()).toThrow("Method not implemented.")
-        await expect(new MULTIVERSX("").connect()).rejects.toThrow(
-            "[REQUIRED] Provider not connected",
-        )
-        await expect(new MULTIVERSX("").getBalance("")).rejects.toThrow(
-            "[REQUIRED] address is required to get the balance",
-        )
+        expect(await new MULTIVERSX("").connect()).toBe(false)
+        await expect(new MULTIVERSX("").getBalance("")).rejects.toThrow("MultiversX address is empty")
+        // The receiver is checked before the wallet.
         await expect(new MULTIVERSX("").preparePays([{ address: "x", amount: "1" }])).rejects.toThrow(
-            "[REQUIRED] Missing required element",
+            "MultiversX address is invalid",
         )
 
         const mx = new MULTIVERSX("")
@@ -554,7 +549,7 @@ describe("MultiversX", () => {
         ).rejects.toThrow()
         await expect(
             mx.preparePays([{ address: mx.getAddress(), amount: "1" }]),
-        ).rejects.toThrow("[REQUIRED] Provider not connected")
+        ).rejects.toThrow("egld RPC is not connected")
         await expect(mx.getBalance("not-an-address")).rejects.toThrow()
     })
 
@@ -612,8 +607,8 @@ describe("Aptos", () => {
         expect(await aptos.verifyMessage(MESSAGE, "zz", publicKey)).toBe(false)
 
         const bare = new APTOS("")
-        await expect(bare.connectWallet("")).rejects.toThrow("[REQUIRED] Private key is required")
-        await expect(bare.connectWallet("zzzz")).rejects.toThrow(/Failed to connect wallet/)
+        await expect(bare.connectWallet("")).rejects.toThrow("Aptos private key is empty")
+        await expect(bare.connectWallet("zzzz")).rejects.toThrow("Aptos private key is invalid")
         expect(() => bare.getAddress()).toThrow("[REQUIRED] Wallet not connected")
         expect(() => bare.getPublicKey()).toThrow("No wallet connected")
         await expect(bare.signMessage(MESSAGE)).rejects.toThrow("[REQUIRED] Wallet not connected")

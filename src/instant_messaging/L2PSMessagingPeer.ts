@@ -26,7 +26,16 @@ import type {
     ErrorResponse,
     ErrorCode,
     StoredMessage,
+    HelloFrame,
 } from "./l2ps_types"
+import { historyProofMessage, registerProofMessage } from "./proofs"
+
+const HEX_KEY = /^(0x)?[0-9a-fA-F]{64,256}$/
+const SESSION = /^[0-9a-f]{64}$/
+
+function canonicalKey(key: string): string {
+    return (key.startsWith("0x") || key.startsWith("0X") ? key.slice(2) : key).toLowerCase()
+}
 
 // ─── Config & Handler Types ──────────────────────────────────────
 
@@ -39,6 +48,12 @@ export interface L2PSMessagingConfig {
     l2psUid: string
     /** Function to sign proof strings with ed25519 private key. Returns hex signature. */
     signFn: (message: string) => Promise<string> | string
+    /**
+     * The node's identity key (hex), when known. Registration is refused on a
+     * node whose hello names another key. The hello is the node's claim; only
+     * TLS to the right host (`wss://`) proves who answers.
+     */
+    nodeKey?: string
 }
 
 export type L2PSMessageHandler = (message: IncomingMessage["payload"]) => void
@@ -100,6 +115,9 @@ export class L2PSMessagingPeer {
     private _isRegistered = false
     private onlinePeers: Set<string> = new Set()
     private messageQueue: OutgoingFrame[] = []
+    /** The current socket's hello: the node key and session its proofs name. */
+    private hello: { nodeKey: string; session: string } | null = null
+    private helloWaiters: Array<() => void> = []
 
     // Reconnection
     private reconnectAttempts = 0
@@ -155,6 +173,7 @@ export class L2PSMessagingPeer {
             checkOpen = setInterval(() => {
                 if (this._isConnected) {
                     clearInterval(checkOpen!)
+                    const socket = this.ws
                     this.register()
                         .then(response => {
                             clearTimeout(timeout)
@@ -162,6 +181,10 @@ export class L2PSMessagingPeer {
                         })
                         .catch(err => {
                             clearTimeout(timeout)
+                            // An open socket that did not register is released,
+                            // not left connected with no reconnect behind it; a
+                            // later attempt's socket is left alone.
+                            if (this.ws === socket) this.disconnect()
                             reject(err)
                         })
                 }
@@ -237,8 +260,10 @@ export class L2PSMessagingPeer {
     ): Promise<HistoryResponse["payload"]> {
         this.ensureRegistered()
 
+        const hello = this.hello
+        if (!hello) throw new Error("Not registered. Call connect() first.")
         const timestamp = Date.now()
-        const proofString = `history:${peerKey}:${timestamp}`
+        const proofString = historyProofMessage(hello.nodeKey, hello.session, this.config.l2psUid, peerKey, timestamp)
         const proof = await this.config.signFn(proofString)
 
         const requestId = this.generateRequestId()
@@ -359,6 +384,7 @@ export class L2PSMessagingPeer {
         const previous = this.ws
         const socket = new WebSocket(this.config.serverUrl)
         this.ws = socket
+        this.hello = null
         this.notifyConnectionState("reconnecting")
 
         // Install the replacement before closing so a synchronous close from
@@ -466,10 +492,13 @@ export class L2PSMessagingPeer {
     // ─── Private: Registration ───────────────────────────────────
 
     private async register(): Promise<RegisteredResponse["payload"]> {
+        const { nodeKey, session } = await this.waitForHello(10000)
+        const pinned = this.config.nodeKey
+        if (pinned !== undefined && canonicalKey(pinned) !== canonicalKey(nodeKey)) {
+            throw new Error(`Connected node key ${nodeKey} is not the configured node key ${pinned}`)
+        }
         const timestamp = Date.now()
-        // Names the subnet, so a proof seen on one subnet cannot register the
-        // key on another while its timestamp is still fresh.
-        const proofString = `register:${this.config.l2psUid}:${this.config.publicKey}:${timestamp}`
+        const proofString = registerProofMessage(nodeKey, session, this.config.l2psUid, this.config.publicKey, timestamp)
         const proof = await this.config.signFn(proofString)
 
         const requestId = this.generateRequestId()
@@ -493,6 +522,26 @@ export class L2PSMessagingPeer {
         this._isRegistered = true
         this.onlinePeers = new Set(response.onlinePeers)
         return response
+    }
+
+    /** The current socket's hello, waiting for it up to `timeoutMs`. */
+    private waitForHello(timeoutMs: number): Promise<{ nodeKey: string; session: string }> {
+        return new Promise((resolve, reject) => {
+            const check = () => {
+                if (!this.hello) return false
+                clearTimeout(timer)
+                resolve(this.hello)
+                return true
+            }
+            const timer = setTimeout(() => {
+                this.helloWaiters = this.helloWaiters.filter(w => w !== waiter)
+                reject(new Error(`Timeout waiting for hello (${timeoutMs}ms)`))
+            }, timeoutMs)
+            const waiter = () => {
+                if (check()) this.helloWaiters = this.helloWaiters.filter(w => w !== waiter)
+            }
+            if (!check()) this.helloWaiters.push(waiter)
+        })
     }
 
     // ─── Private: Frame Handling ─────────────────────────────────
@@ -529,6 +578,13 @@ export class L2PSMessagingPeer {
         if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false
         const body = payload as Record<string, unknown>
         switch (frame.type) {
+            case "hello":
+                return (
+                    typeof body.nodeKey === "string" &&
+                    HEX_KEY.test(body.nodeKey) &&
+                    typeof body.session === "string" &&
+                    SESSION.test(body.session)
+                )
             case "registered":
                 return (
                     typeof body.success === "boolean" &&
@@ -612,6 +668,12 @@ export class L2PSMessagingPeer {
 
         // Then dispatch to event handlers
         switch (frame.type) {
+            case "hello": {
+                const p = frame.payload as HelloFrame["payload"]
+                this.hello = { nodeKey: p.nodeKey, session: p.session }
+                this.helloWaiters.slice().forEach(w => w())
+                break
+            }
             case "message": {
                 const p = frame.payload as IncomingMessage["payload"]
                 this.messageHandlers.forEach(h => h(p))

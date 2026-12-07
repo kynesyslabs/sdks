@@ -3,6 +3,31 @@
 ## Unreleased
 
 ### Breaking
+- L2PS inner transactions are signed under the subnet's own domain by
+  default. `buildSettledL2PSTransfer` signs over
+  `demos-l2ps:v1:<chainId>:<l2psUid>:<hash>` when the node is past
+  `signatureDomain`, so the inner transaction is never also a valid L1
+  transaction and names its subnet. Pass `innerSignatureDomain: "l1"` for the
+  old form. The chain id, and the pin set with `connect({ expectedChainId })`,
+  are checked before an L2PS nonce is reserved.
+- L2PS messaging proofs follow the node's `l2ps-im:v2` protocol.
+  `L2PSMessagingPeer` (and `@demosnetwork/demos-native`) waits for the node's
+  `hello` frame and signs
+  `l2ps-im:v2:register:<nodeKey>:<session>:<l2psUid>:<publicKey>:<timestamp>`
+  and `l2ps-im:v2:history:<nodeKey>:<session>:<l2psUid>:<peerKey>:<timestamp>`,
+  so a proof is valid only on that node, server session and subnet. Nodes
+  that send no `hello` are not supported.
+- `parseOsString` and `demToOs` refuse text longer than `AMOUNT_TEXT_MAX`
+  (130) characters, and every chain's `verifyMessage` returns false for a
+  message, signature or key past `VERIFY_INPUT_MAX` before decoding it.
+
+### Added
+- `L2PS.decryptTx(tx, { chainId, requireL2psDomain: true })` accepts only an
+  inner transaction signed for this subnet.
+- `L2PSMessagingConfig.nodeKey`: registration is refused on a node whose
+  `hello` names another identity key. `registerProofMessage`,
+  `historyProofMessage` and `PROOF_DOMAIN` are exported from
+  `instant_messaging`.
 - Signed reference block. `sign()` reads the chain height from the connected
   node and writes it to `content.reference_block` before hashing, so it is
   covered by the transaction hash and signature. A node that enforces it

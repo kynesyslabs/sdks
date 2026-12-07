@@ -62,3 +62,24 @@ export function assertPositiveIntegerAmount(
 
     return raw.replace(/^0+/, "")
 }
+
+/**
+ * Longest input `verifyMessage` reads, by argument. Base58 and bech32
+ * decoding is quadratic in its input, and a validator verifies wallet-link
+ * proofs on its main thread, so longer input is refused before it is
+ * decoded. Every supported chain's message, signature and key fits inside.
+ * The node applies the same bounds before it calls `verifyMessage`.
+ */
+export const VERIFY_INPUT_MAX = { message: 2048, signature: 1024, publicKey: 256 } as const
+
+/** Whether each `verifyMessage` argument is within {@link VERIFY_INPUT_MAX}. */
+export function verifyInputWithinBounds(message: unknown, signature: unknown, publicKey: unknown): boolean {
+    const within = (value: unknown, max: number) =>
+        (typeof value !== "string" && !(value instanceof Uint8Array)) || value.length <= max
+    return (
+        within(message, VERIFY_INPUT_MAX.message) &&
+        within(signature, VERIFY_INPUT_MAX.signature) &&
+        within(publicKey, VERIFY_INPUT_MAX.publicKey)
+    )
+}
+
