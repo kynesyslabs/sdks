@@ -9,9 +9,83 @@ import { ECPairAPI, ECPairFactory, ECPairInterface } from "ecpair"
 import { DefaultChain } from "@/multichain/core/types/defaultChain"
 import { hideSecretFields } from "@/encryption/secretFields"
 import { IPayParams } from "@/multichain/core/types/interfaces"
+import { ChainRpcError, InvalidAmountError, InvalidChainAddressError, InvalidChainKeyError } from "./chainErrors"
+import { assertNonEmptySecret, assertPositiveIntegerAmount, assertRpcReady, rethrowChainGuard } from "./chainGuards"
+import { axiosRpcConfig, toChainRpcError } from "./rpcLimits"
 
 const ECPair: ECPairAPI = ECPairFactory(ecc)
 const bip32 = BIP32Factory(ecc)
+const MAX_SATS = 21_000_000n * 100_000_000n
+
+function isAllZero(bytes: Buffer): boolean {
+    for (const byte of bytes) {
+        if (byte !== 0) return false
+    }
+    return bytes.length > 0
+}
+
+function assertBtcAddress(address: string, network: bitcoin.Network): string {
+    if (typeof address !== "string" || address.trim() === "") {
+        throw new InvalidChainAddressError("btc", "Bitcoin address is empty")
+    }
+    const trimmed = address.trim()
+    try {
+        const decoded = bitcoin.address.fromBase58Check(trimmed)
+        const versionOk =
+            decoded.version === network.pubKeyHash ||
+            decoded.version === network.scriptHash
+        if (!versionOk) {
+            throw new InvalidChainAddressError(
+                "btc",
+                "Bitcoin address is for a different network",
+            )
+        }
+        if (isAllZero(decoded.hash)) {
+            throw new InvalidChainAddressError("btc", "Bitcoin address is the zero address")
+        }
+        return trimmed
+    } catch (error) {
+        if (error instanceof InvalidChainAddressError) throw error
+    }
+    try {
+        const decoded = bitcoin.address.fromBech32(trimmed)
+        if (decoded.prefix !== network.bech32) {
+            throw new InvalidChainAddressError(
+                "btc",
+                "Bitcoin address is for a different network",
+            )
+        }
+        if (isAllZero(decoded.data)) {
+            throw new InvalidChainAddressError("btc", "Bitcoin address is the zero address")
+        }
+        return trimmed
+    } catch (error) {
+        if (error instanceof InvalidChainAddressError) throw error
+        throw new InvalidChainAddressError("btc", "Bitcoin address is invalid")
+    }
+}
+
+function assertBtcSatoshis(amount: number | string): number {
+    const digits = assertPositiveIntegerAmount("btc", amount, "Bitcoin amount")
+    const sats = BigInt(digits)
+    if (sats > MAX_SATS) {
+        throw new InvalidAmountError(
+            "btc",
+            "Bitcoin amount exceeds the 21 million BTC supply",
+        )
+    }
+    return Number(sats)
+}
+
+function assertBtcFeeRate(rate: number): number {
+    if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0) {
+        throw new InvalidAmountError(
+            "btc",
+            "Bitcoin fee rate must be a positive finite number of sat/vbyte",
+        )
+    }
+    return rate
+}
 
 const BITCOIN_CONSTANTS = {
     DUST_LIMIT_P2WPKH: 294,
@@ -82,19 +156,29 @@ export class BTC extends DefaultChain {
     }
 
     async connect(): Promise<boolean> {
-        if (!this.rpc_url) {
+        if (!this.rpc_url || !this.provider) {
+            this.connected = false
             return false
         }
 
         try {
             const url = this.getApiUrl("/blocks/tip/height")
-            const response = await axios.get(url)
-            this.connected = !!response.data
+            const response = await this.rpcGet(url)
+            this.connected = response.data !== undefined && response.data !== null && response.data !== ""
             return this.connected
         } catch (error) {
-            console.error("BTC connection error:", error)
             this.connected = false
             return false
+        }
+    }
+
+    private async rpcGet(url: string) {
+        assertRpcReady("btc", this.rpc_url, this.provider)
+        try {
+            return await axios.get(url, axiosRpcConfig())
+        } catch (error) {
+            rethrowChainGuard(error)
+            throw toChainRpcError("btc", error)
         }
     }
 
@@ -155,14 +239,15 @@ export class BTC extends DefaultChain {
      * @param privateKeyOrMnemonic - WIF private key or 12/24 word mnemonic phrase
      */
     async connectWallet(privateKeyOrMnemonic: string): Promise<ECPairInterface> {
+        const secret = assertNonEmptySecret("btc", privateKeyOrMnemonic, "Bitcoin private key")
         try {
             // Check if input is a mnemonic (contains spaces and valid word count)
-            const words = privateKeyOrMnemonic.trim().split(/\s+/)
-            const isMnemonic = (words.length === 12 || words.length === 24) && bip39.validateMnemonic(privateKeyOrMnemonic.trim())
+            const words = secret.split(/\s+/)
+            const isMnemonic = (words.length === 12 || words.length === 24) && bip39.validateMnemonic(secret)
 
             if (isMnemonic) {
                 // Derive key from mnemonic using BIP84 path (native SegWit)
-                const seed = bip39.mnemonicToSeedSync(privateKeyOrMnemonic.trim())
+                const seed = bip39.mnemonicToSeedSync(secret)
                 const root = bip32.fromSeed(seed, this.network)
                 const path = "m/84'/0'/0'/0/0"
                 const child = root.derivePath(path)
@@ -172,7 +257,7 @@ export class BTC extends DefaultChain {
                 this.wallet = ECPair.fromPrivateKey(child.privateKey, { network: this.network })
             } else {
                 // Assume WIF format
-                this.wallet = ECPair.fromWIF(privateKeyOrMnemonic, this.network)
+                this.wallet = ECPair.fromWIF(secret, this.network)
             }
 
             const { address } = bitcoin.payments.p2wpkh({
@@ -182,7 +267,8 @@ export class BTC extends DefaultChain {
             this.address = address
             return this.wallet
         } catch (error) {
-            throw new Error(`Failed to connect wallet: ${error}`)
+            rethrowChainGuard(error)
+            throw new InvalidChainKeyError("btc", "Failed to connect wallet")
         }
     }
 
@@ -197,13 +283,22 @@ export class BTC extends DefaultChain {
     }
 
     async fetchUTXOs(address: string): Promise<any[]> {
+        assertBtcAddress(address, this.network)
+        assertRpcReady("btc", this.rpc_url, this.provider)
         try {
             const url = this.getApiUrl(`/address/${address}/utxo`)
-            const response = await axios.get(url)
-            const utxos = response.data || []
-            return utxos
+            const response = await this.rpcGet(url)
+            if (!Array.isArray(response.data)) {
+                throw new ChainRpcError(
+                    "btc",
+                    "Bitcoin UTXO response was not a list",
+                    "failed",
+                )
+            }
+            return response.data
         } catch (error) {
-            throw new Error(`Error receiving UTXOs: ${error}`)
+            rethrowChainGuard(error)
+            throw new ChainRpcError("btc", "Error receiving UTXOs", "failed")
         }
     }
 
@@ -243,13 +338,20 @@ export class BTC extends DefaultChain {
     }
 
     async getTxHex(txid: string): Promise<string> {
+        if (typeof txid !== "string" || !/^[0-9a-fA-F]{64}$/.test(txid.trim())) {
+            throw new InvalidChainAddressError("btc", "Bitcoin transaction id is invalid")
+        }
+        assertRpcReady("btc", this.rpc_url, this.provider)
         try {
-            const url = this.getApiUrl(`/tx/${txid}/hex`)
-            const response = await axios.get(url)
-            const txHex = response.data
-            return txHex
+            const url = this.getApiUrl(`/tx/${txid.trim()}/hex`)
+            const response = await this.rpcGet(url)
+            if (typeof response.data !== "string" || response.data.trim() === "") {
+                throw new ChainRpcError("btc", "Bitcoin transaction hex was empty", "failed")
+            }
+            return response.data
         } catch (error) {
-            throw new Error(`Failed to get transaction hex: ${error}`)
+            rethrowChainGuard(error)
+            throw new ChainRpcError("btc", "Failed to get transaction hex", "failed")
         }
     }
 
@@ -282,7 +384,15 @@ export class BTC extends DefaultChain {
         overrideFeeRate?: number,
         addNoise: boolean = false,
     ): Promise<string[]> {
+        if (overrideFeeRate !== undefined) {
+            assertBtcFeeRate(overrideFeeRate)
+        }
+        for (const payment of payments) {
+            assertBtcAddress(String(payment.address ?? ""), this.network)
+            assertBtcSatoshis(payment.amount as string)
+        }
         required(this.wallet, "Wallet not connected")
+        assertRpcReady("btc", this.rpc_url, this.provider)
         let availableUtxos = await this.fetchAllUTXOs()
         const psbts: bitcoin.Psbt[] = []
 
@@ -323,9 +433,8 @@ export class BTC extends DefaultChain {
         psbt: bitcoin.Psbt
         usedUtxos: { txid: string; vout: number }[]
     }> {
-        const amountNum = Number(amount)
-        if (isNaN(amountNum) || amountNum <= 0)
-            throw new Error("Incorrect amount")
+        const amountNum = assertBtcSatoshis(amount)
+        assertBtcAddress(address, this.network)
 
         if (availableUtxos.length === 0) throw new Error("No UTXOs available")
 
@@ -439,18 +548,21 @@ export class BTC extends DefaultChain {
 
     async getFeeRate(overrideRate?: number): Promise<number> {
         if (overrideRate !== undefined) {
-            return overrideRate
+            return assertBtcFeeRate(overrideRate)
         }
-        try {
-            const url = this.getApiUrl("/fee-estimates")
-            const response = await axios.get(url)
-            const feeRate =
-                Math.ceil(response.data["2"]) || BITCOIN_CONSTANTS.SAT_PER_VBYTE
-            return feeRate > 0 ? feeRate : BITCOIN_CONSTANTS.SAT_PER_VBYTE
-        } catch (error) {
-            console.error("Error receiving commission, using standard:", error)
-            return BITCOIN_CONSTANTS.SAT_PER_VBYTE
+        // A missing quote used to fall back to 1 sat/vbyte and still sign.
+        assertRpcReady("btc", this.rpc_url, this.provider)
+        const response = await this.rpcGet(this.getApiUrl("/fee-estimates"))
+        const quoted = Number(response.data?.["2"])
+        const feeRate = Math.ceil(quoted)
+        if (!Number.isFinite(feeRate) || feeRate <= 0) {
+            throw new ChainRpcError(
+                "btc",
+                "Bitcoin fee estimate was missing or not positive",
+                "failed",
+            )
         }
+        return feeRate
     }
 
     private async calculateFee(
@@ -489,6 +601,8 @@ export class BTC extends DefaultChain {
     }
 
     async getBalance(): Promise<string> {
+        assertRpcReady("btc", this.rpc_url, this.provider)
+        required(this.wallet, "Wallet not connected")
         const utxos = await this.fetchAllUTXOs()
         const totalBalance = utxos.reduce((sum, utxo) => sum + utxo.value, 0)
         return totalBalance.toString()
@@ -532,8 +646,14 @@ export class BTC extends DefaultChain {
         options?: { privateKey?: string },
     ): Promise<string> {
         let keyPair: ECPairInterface
-        if (options?.privateKey) {
-            keyPair = ECPair.fromWIF(options.privateKey, this.network)
+        if (options?.privateKey !== undefined) {
+            const secret = assertNonEmptySecret("btc", options.privateKey, "Bitcoin private key")
+            try {
+                keyPair = ECPair.fromWIF(secret, this.network)
+            } catch (error) {
+                rethrowChainGuard(error)
+                throw new InvalidChainKeyError("btc", "Bitcoin private key is invalid")
+            }
         } else {
             required(this.wallet, "Wallet not connected")
             keyPair = this.wallet
