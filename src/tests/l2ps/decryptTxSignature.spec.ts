@@ -79,9 +79,12 @@ describe("L2PS.decryptTx inner signature", () => {
             await expect(roundTrip(inner, CHAIN_ID)).rejects.toThrow(
                 "Decryption failed: Decrypted transaction signature does not verify",
             )
-            expect(verify).toHaveBeenCalledTimes(1)
+            // The L1 domain first, then the subnet's L2PS domain; never the bare hash.
             expect(verify.mock.calls[0][0].message).toEqual(
                 txSignaturePreimage(inner.hash, CHAIN_ID, true),
+            )
+            expect(verify.mock.calls.map(call => call[0].message)).not.toContainEqual(
+                txSignaturePreimage(inner.hash, 0, false),
             )
         } finally {
             verify.mockRestore()
