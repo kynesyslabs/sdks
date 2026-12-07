@@ -445,7 +445,9 @@ export class L2PSMessagingPeer {
 
     private async register(): Promise<RegisteredResponse["payload"]> {
         const timestamp = Date.now()
-        const proofString = `register:${this.config.publicKey}:${timestamp}`
+        // Names the subnet, so a proof seen on one subnet cannot register the
+        // key on another while its timestamp is still fresh.
+        const proofString = `register:${this.config.l2psUid}:${this.config.publicKey}:${timestamp}`
         const proof = await this.config.signFn(proofString)
 
         const requestId = this.generateRequestId()

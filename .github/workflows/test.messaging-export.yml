@@ -11,7 +11,9 @@ on:
       - 'src/**'
       - 'scripts/verify-messaging-export.mjs'
       - '.github/workflows/test.messaging-export.yml'
+  # Open PRs run the workflow above. Run it again when changes land on main.
   push:
+    branches: [main]
     paths:
       - 'package.json'
       - 'bun.lock'
@@ -33,7 +35,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: '1.2.19'
+          bun-version: '1.4.4'
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ matrix.node }}

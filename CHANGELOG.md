@@ -92,6 +92,31 @@
   audience, as nodes require for `requestTLSNproxy`. `bodyBoundAuthHeaders`,
   `httpAuthMessage` and `audienceKey` (exported from `websdk`) build the
   same headers as the node's `peerHttpAuth.ts`.
+- `@demosnetwork/demos-native`: finality and storage proof reads (nodes from
+  v1.0.0-rc.14): `getChainIdentity`, `getFinalizedHead`, `getBlockSegment`,
+  `getValidatorSet`, `getTransactionStatus`, `getTransactionProof`,
+  `getStorageProof` and `getStorageProgramLimits`, with their answer types.
+  They return what the connected RPC claims; they are not verified yet. A
+  node refusal (e.g. `404 no_result_commitment`) throws the new exported
+  `NodeCallError` with the result code, `extra.reason` and body; `nodeCall`
+  and `call` are unchanged.
+- Finality and storage proof reads on the websdk `Demos` (nodes from
+  v1.0.0-rc.14): `getChainIdentity`, `getFinalizedHead`, `getBlockSegment`,
+  `getValidatorSet`, `getTransactionStatus`, `getTransactionProof`,
+  `getStorageProof` and `getStorageProgramLimits`, with their answer types.
+  They return what the connected RPC claims; the SDK does not verify them yet.
+  A node refusal (e.g. `404 no_result_commitment`) throws the new
+  `NodeCallError` with the result code, `extra.reason` and body; `nodeCall`
+  and `call` return what they did before. `call` and `rpcCall` take an
+  optional trailing `{ signal }` (an `AbortSignal`) that cancels their
+  request: the attempt in flight stops, a pending wait before a retry ends at
+  once, and no retry is sent.
+- `broadcastAndWait({ waitForResultCommitment: true })` also waits for
+  `status.resultCommittedInBlock`. Off by default. The wait stops at
+  `timeoutMs` and throws `BroadcastTimeoutError` (last seen state `included`
+  or `failed`) if no commitment arrived by then; a status read still running
+  at that moment is cancelled. The `status` type gains optional `code`, `message`, `checkedThroughBlock` and
+  `resultCommittedInBlock`; existing fields are unchanged.
 
 ### Deprecated
 - Mnemonic wallets have one documented path: `Demos.connectWallet(mnemonic)`.
@@ -163,6 +188,20 @@
     when `trimmed.length` is 128 and `validateMnemonic(trimmed, english)` is
     false;
   - `sha3_512(trimmed)`, over its UTF-8 bytes, in every other case.
+
+  When both the trimmed string's JavaScript `length` and its UTF-8 byte length
+  differ from 128, the following also recovers a wallet previously opened with
+  that exact phrase. Keep its original spelling and Unicode characters.
+
+  ```ts
+  const trimmed = phrase.trim()
+  await demos.connectWallet(new TextEncoder().encode(trimmed))
+  ```
+
+  These lengths can differ for multibyte text. Use the digest recipe above
+  when either length is 128, because the legacy path for a string with
+  JavaScript length 128 differs and a 128-byte array is treated as a prehashed
+  master seed.
 
   These recipes reproduce the derivation used from 2.3.16 (commit `1d90dba`)
   to 4.0.21; earlier builds derived differently.

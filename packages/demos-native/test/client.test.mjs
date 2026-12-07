@@ -510,11 +510,14 @@ test("ends a static Storage Program read at the default deadline", { timeout: 10
     request.resume();
     arrived();
   });
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // Capture only the SDK deadline. The loopback HTTP client uses its own timers.
+  const deadline = t.mock.method(globalThis, "setTimeout", { times: 1 });
 
   const read = StorageProgram.getByAddress(base, `stor-${"c".repeat(40)}`);
   await received;
-  t.mock.timers.tick(120_000);
+  const [expire, delay] = deadline.mock.calls[0].arguments;
+  assert.equal(delay, 120_000);
+  expire();
   await assert.rejects(read, {
     message: `Demos RPC request to ${base}/ exceeded the 120000 ms deadline`,
   });
