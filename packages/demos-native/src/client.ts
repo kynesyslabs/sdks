@@ -106,6 +106,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/**
+ * Whether a value nests deeper than `maxDepth`. Iterative and short-circuiting,
+ * so a pathologically deep value is caught cheaply without recursing into it.
+ * Used to render such a value as "unprintable" deterministically: relying on
+ * `JSON.stringify` to throw on deep nesting is engine- and stack-dependent, so
+ * it is not a reliable signal on its own.
+ */
+function exceedsDepth(value: unknown, maxDepth: number): boolean {
+  const stack: Array<[unknown, number]> = [[value, 0]];
+  while (stack.length > 0) {
+    const [current, depth] = stack.pop()!;
+    if (depth > maxDepth) return true;
+    if (Array.isArray(current)) {
+      for (const item of current) stack.push([item, depth + 1]);
+    } else if (isRecord(current)) {
+      for (const item of Object.values(current)) stack.push([item, depth + 1]);
+    }
+  }
+  return false;
+}
+
 function parseOs(value: Amount): bigint {
   if (typeof value === "bigint") return value;
   if (typeof value === "string") return BigInt(value);
@@ -443,9 +464,14 @@ export class NodeCallError extends Error {
     let detail = typeof error === "string" ? error : "no reason";
     if (typeof error !== "string" && error !== undefined && error !== null) {
       try {
-        detail = JSON.stringify(error);
+        // A pathologically nested value is treated as unprintable up front:
+        // JSON.stringify throwing on deep nesting is engine-dependent, so the
+        // depth guard keeps the message deterministic across runtimes.
+        detail = exceedsDepth(error, 1000)
+          ? "unprintable error"
+          : JSON.stringify(error);
       } catch {
-        // e.g. RangeError on a very deeply nested value.
+        // Any other non-serialisable value (e.g. a BigInt) is unprintable too.
         detail = "unprintable error";
       }
     }
