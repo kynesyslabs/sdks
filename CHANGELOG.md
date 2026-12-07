@@ -3,6 +3,23 @@
 ## Unreleased
 
 ### Breaking
+- L2PS inner transactions are signed under the subnet's own domain by
+  default. `buildSettledL2PSTransfer` signs over
+  `demos-l2ps:v1:<chainId>:<l2psUid>:<hash>` when the node is past
+  `signatureDomain`, so the inner transaction is never also a valid L1
+  transaction and names its subnet. Pass `innerSignatureDomain: "l1"` for the
+  old form. The chain id, and the pin set with `connect({ expectedChainId })`,
+  are checked before an L2PS nonce is reserved.
+- `GCRGeneration` derives an identity edit's `context` from its `method` and
+  throws when the transaction names another context. The SDK's own builders
+  always set the matching one.
+- `parseOsString` and `demToOs` refuse text longer than `AMOUNT_TEXT_MAX`
+  (130) characters, and every chain's `verifyMessage` returns false for a
+  message, signature or key past `VERIFY_INPUT_MAX` before decoding it.
+
+### Added
+- `L2PS.decryptTx(tx, { chainId, requireL2psDomain: true })` accepts only an
+  inner transaction signed for this subnet.
 - Signed reference block. `sign()` reads the chain height from the connected
   node and writes it to `content.reference_block` before hashing, so it is
   covered by the transaction hash and signature. A node that enforces it
