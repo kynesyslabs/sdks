@@ -1,30 +1,74 @@
 import { L2PSMessagingPeer } from "@/instant_messaging/L2PSMessagingPeer"
 
 /**
- * The register proof names the subnet, so a proof seen on one subnet cannot
- * register the same key on another while its timestamp is fresh.
+ * Every proof names the node key and session from the connection's hello and
+ * the subnet, so a proof seen on one node, session or subnet registers nothing
+ * elsewhere.
  */
-describe("L2PSMessagingPeer register proof", () => {
-    it("signs the subnet, the key and the frame's timestamp", async () => {
-        const signed: string[] = []
-        const peer = new L2PSMessagingPeer({
-            serverUrl: "ws://unused",
-            publicKey: "ab".repeat(32),
-            l2psUid: "subnet_1",
-            signFn: message => {
-                signed.push(message)
-                return "cd".repeat(64)
-            },
-        })
-        const frames: any[] = []
-        const internals = peer as any
-        internals.sendFrame = (frame: any) => frames.push(frame)
-        internals.waitForResponse = async () => ({ onlinePeers: [] })
+const NODE = "ee".repeat(32)
+const SESSION = "5e".repeat(32)
+const KEY = "ab".repeat(32)
 
-        await internals.register()
+function peer(nodeKey?: string) {
+    const signed: string[] = []
+    const frames: any[] = []
+    const p = new L2PSMessagingPeer({
+        serverUrl: "ws://unused",
+        publicKey: KEY,
+        l2psUid: "subnet_1",
+        signFn: message => {
+            signed.push(message)
+            return "cd".repeat(64)
+        },
+        ...(nodeKey !== undefined && { nodeKey }),
+    })
+    const internals = p as any
+    internals.sendFrame = (frame: any) => frames.push(frame)
+    internals.waitForResponse = async () => ({ onlinePeers: [], messages: [], hasMore: false })
+    const hello = (payload: Record<string, unknown>) =>
+        internals.handleFrame({ type: "hello", payload: { proofDomain: "l2ps-im:v2", ...payload }, timestamp: 1 })
+    return { internals, signed, frames, hello }
+}
+
+describe("L2PSMessagingPeer proofs", () => {
+    it("waits for the hello and signs the node, session, subnet, key and timestamp", async () => {
+        const { internals, signed, frames, hello } = peer()
+        const registering = internals.register()
+        expect(frames).toHaveLength(0)
+        hello({ nodeKey: NODE, session: SESSION })
+        await registering
 
         expect(frames).toHaveLength(1)
-        expect(signed).toEqual([`register:subnet_1:${"ab".repeat(32)}:${frames[0].timestamp}`])
-        expect(frames[0].payload).toEqual({ publicKey: "ab".repeat(32), l2psUid: "subnet_1", proof: "cd".repeat(64) })
+        expect(signed).toEqual([`l2ps-im:v2:register:${NODE}:${SESSION}:subnet_1:${KEY}:${frames[0].timestamp}`])
+        expect(frames[0].payload).toEqual({ publicKey: KEY, l2psUid: "subnet_1", proof: "cd".repeat(64) })
+    })
+
+    it("signs a history read for this node, session and subnet", async () => {
+        const { internals, signed, frames, hello } = peer()
+        hello({ nodeKey: NODE, session: SESSION })
+        await internals.register()
+        const other = "cc".repeat(32)
+        await internals.history(other)
+        expect(signed[1]).toBe(`l2ps-im:v2:history:${NODE}:${SESSION}:subnet_1:${other}:${frames[1].timestamp}`)
+    })
+
+    it("refuses to register on a node that is not the configured one", async () => {
+        const { internals, frames, hello } = peer("0x" + "DD".repeat(32))
+        hello({ nodeKey: NODE, session: SESSION })
+        await expect(internals.register()).rejects.toThrow("is not the configured node key")
+        expect(frames).toHaveLength(0)
+    })
+
+    it("registers on the configured node in any key spelling", async () => {
+        const { internals, frames, hello } = peer("0x" + NODE.toUpperCase())
+        hello({ nodeKey: NODE, session: SESSION })
+        await internals.register()
+        expect(frames).toHaveLength(1)
+    })
+
+    it("ignores a malformed hello", async () => {
+        const { internals, hello } = peer()
+        hello({ nodeKey: NODE, session: "x:y" })
+        expect(internals.hello).toBeNull()
     })
 })

@@ -10,6 +10,7 @@ export type {
     L2PSConnectionStateHandler,
 } from "./L2PSMessagingPeer"
 export * from "./l2ps_types"
+export { PROOF_DOMAIN, registerProofMessage, historyProofMessage } from "./proofs"
 
 // FIXME Integrate with l2ps.ts
 

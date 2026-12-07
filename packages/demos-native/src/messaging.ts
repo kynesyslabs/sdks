@@ -79,6 +79,12 @@ export interface L2PSMessagingConfig {
   connectTimeoutMs?: number;
   maxReconnectAttempts?: number;
   baseReconnectDelayMs?: number;
+  /**
+   * The node's identity key (hex), when known. Registration is refused on a
+   * node whose hello names another key. The hello is the node's claim; only
+   * TLS to the right host proves who answers.
+   */
+  nodeKey?: string;
 }
 
 interface RegisteredPayload {
@@ -96,6 +102,7 @@ type ClientMessageType =
   | "request_public_key";
 
 type ServerMessageType =
+  | "hello"
   | "registered"
   | "message"
   | "message_sent"
@@ -131,6 +138,14 @@ interface PendingResponse {
 const PUBLIC_KEY = /^[0-9a-f]{64}$/;
 const HASH = /^[0-9a-f]{64}$/;
 const SIGNATURE = /^[0-9a-f]{128}$/;
+const NODE_KEY = /^(?:0x)?[0-9a-fA-F]{64,256}$/;
+const SESSION = /^[0-9a-f]{64}$/;
+/** What the node verifies; it names the node and session from the hello and the subnet. */
+const PROOF_DOMAIN = "l2ps-im:v2";
+
+function canonicalNodeKey(key: string): string {
+  return (key.startsWith("0x") || key.startsWith("0X") ? key.slice(2) : key).toLowerCase();
+}
 const BASE64 = /^(?:[A-Za-z\d+/]{4})*(?:[A-Za-z\d+/]{2}==|[A-Za-z\d+/]{3}=)?$/;
 const MAX_STRING = 4_096;
 const MAX_L2PS_UID = 512;
@@ -231,6 +246,7 @@ function serverFrame(value: unknown): IncomingFrame | undefined {
     return undefined;
   }
   const supported = new Set<ServerMessageType>([
+    "hello",
     "registered",
     "message",
     "message_sent",
@@ -327,7 +343,11 @@ export class L2PSMessagingPeer {
   readonly #connectTimeoutMs: number;
   readonly #maxReconnectAttempts: number;
   readonly #baseReconnectDelayMs: number;
+  readonly #nodeKey: string | undefined;
 
+  /** The current socket's hello: the node key and session its proofs name. */
+  #hello: { nodeKey: string; session: string } | undefined;
+  #helloWaiter: (() => void) | undefined;
   #socket: WebSocket | undefined;
   #connectPromise: Promise<RegisteredPayload> | undefined;
   #reconnectTimer: NodeJS.Timeout | undefined;
@@ -356,6 +376,12 @@ export class L2PSMessagingPeer {
       throw new TypeError("signFn must be a function");
     }
     this.#signFn = config.signFn;
+    if (config.nodeKey !== undefined) {
+      if (typeof config.nodeKey !== "string" || !NODE_KEY.test(config.nodeKey)) {
+        throw new TypeError("nodeKey must be a hex public key");
+      }
+      this.#nodeKey = canonicalNodeKey(config.nodeKey);
+    }
     this.#requestTimeoutMs = integerOption(
       config.requestTimeoutMs,
       DEFAULT_REQUEST_TIMEOUT_MS,
@@ -464,8 +490,12 @@ export class L2PSMessagingPeer {
       MAX_HISTORY_LIMIT,
       "history limit",
     );
+    const hello = this.#hello;
+    if (!hello) throw new Error("Not registered. Call connect() first.");
     const timestamp = Date.now();
-    const proof = await this.#signature(`history:${remote}:${timestamp}`);
+    const proof = await this.#signature(
+      `${PROOF_DOMAIN}:history:${hello.nodeKey}:${hello.session}:${this.#l2psUid}:${remote}:${timestamp}`,
+    );
     const result = await this.#request(
       "history",
       {
@@ -542,6 +572,11 @@ export class L2PSMessagingPeer {
     this.#notifyConnection(reconnecting ? "reconnecting" : "disconnected");
     const socket = new WebSocket(this.#serverUrl);
     this.#socket = socket;
+    this.#hello = undefined;
+    // Before open: the node sends its hello as soon as the socket opens.
+    socket.on("message", (data) => {
+      if (this.#socket === socket) this.#handleRawMessage(data);
+    });
 
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -574,7 +609,6 @@ export class L2PSMessagingPeer {
       socket.once("close", onInitialClose);
     });
 
-    socket.on("message", (data) => this.#handleRawMessage(data));
     socket.on("error", (error) => this.#emitError({
       code: "INTERNAL_ERROR",
       message: "L2PS WebSocket error",
@@ -582,8 +616,15 @@ export class L2PSMessagingPeer {
     }));
     socket.on("close", () => this.#handleClose(socket));
 
+    const { nodeKey, session } = await this.#waitForHello(socket);
+    if (this.#nodeKey !== undefined && canonicalNodeKey(nodeKey) !== this.#nodeKey) {
+      socket.close();
+      throw new Error(`Connected node key ${nodeKey} is not the configured node key`);
+    }
     const timestamp = Date.now();
-    const proof = await this.#signature(`register:${this.#publicKey}:${timestamp}`);
+    const proof = await this.#signature(
+      `${PROOF_DOMAIN}:register:${nodeKey}:${session}:${this.#l2psUid}:${this.#publicKey}:${timestamp}`,
+    );
     const result = await this.#request(
       "register",
       {
@@ -607,6 +648,26 @@ export class L2PSMessagingPeer {
     this.#reconnectAttempts = 0;
     this.#peers = new Set(result.onlinePeers as string[]);
     return result as unknown as RegisteredPayload;
+  }
+
+  #waitForHello(socket: WebSocket): Promise<{ nodeKey: string; session: string }> {
+    return new Promise((resolve, reject) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        this.#helloWaiter = undefined;
+        if (this.#socket !== socket || !this.#hello) {
+          reject(new Error("L2PS connection replaced before the node's hello"));
+          return;
+        }
+        resolve(this.#hello);
+      };
+      const timer = setTimeout(() => {
+        this.#helloWaiter = undefined;
+        reject(new Error(`L2PS node sent no hello within ${this.#connectTimeoutMs}ms`));
+      }, this.#connectTimeoutMs);
+      if (this.#hello) done();
+      else this.#helloWaiter = done;
+    });
   }
 
   async #signature(message: string): Promise<string> {
@@ -673,6 +734,16 @@ export class L2PSMessagingPeer {
   }
 
   #handleNotification(frame: IncomingFrame): void {
+    if (frame.type === "hello") {
+      const { nodeKey, session } = frame.payload;
+      if (typeof nodeKey !== "string" || !NODE_KEY.test(nodeKey) || typeof session !== "string" || !SESSION.test(session)) {
+        this.#emitError({ code: "INVALID_MESSAGE", message: "Invalid L2PS hello" });
+        return;
+      }
+      this.#hello = { nodeKey, session };
+      this.#helloWaiter?.();
+      return;
+    }
     if (frame.type === "message") {
       const message = incomingMessage(frame.payload);
       if (!message) {
