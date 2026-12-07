@@ -98,20 +98,16 @@ export function generateNullifier(providerId: string, context: string): string {
  * ```
  */
 export function generateSecret(): string {
-    // Use Web Crypto API for secure random generation
-    if (typeof window !== 'undefined' && window.crypto) {
-        const array = new Uint8Array(32)
-        window.crypto.getRandomValues(array)
-        return uint8ArrayToHex(array)
+    // Web Crypto is on globalThis in browsers and in Node 20+.
+    // A CommonJS require("crypto") throws in the published ESM build.
+    const webCrypto = globalThis.crypto
+    if (typeof webCrypto?.getRandomValues !== 'function') {
+        throw new TypeError('No secure random number generator available')
     }
 
-    // Node.js environment
-    if (typeof require !== 'undefined') {
-        const crypto = require('crypto')
-        return crypto.randomBytes(32).toString('hex')
-    }
-
-    throw new Error('No secure random number generator available')
+    const array = new Uint8Array(32)
+    webCrypto.getRandomValues(array)
+    return uint8ArrayToHex(array)
 }
 
 // ============================================================================

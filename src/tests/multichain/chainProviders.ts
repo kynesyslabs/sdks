@@ -1,9 +1,38 @@
 import { getHttpEndpoint } from "@orbs-network/ton-access"
 import { clusterApiUrl } from "@solana/web3.js"
 
-const tenTestnetBaseUrl = "https://testnet.ten.xyz/v1/?token="
-const tenToken = "79A8DFE7D9020080C5901FC9815F329A9741289F"
-const tenTokenAlt = "05F95F81F11474C151F27854BD43DDA1C8616BBF"
+const TEN_TESTNET_ORIGIN = "https://testnet.ten.xyz/v1/"
+
+/**
+ * TEN testnet refuses an RPC call that has no query token. The token is a
+ * credential, so networked specs supply it through the environment. Reading
+ * the URL while that variable is unset throws and names the variable.
+ */
+function tenTestnetRpcUrl(envName: string): string {
+    const token = process.env[envName]?.trim()
+    if (!token) {
+        throw new Error(
+            `${envName} is unset. Networked TEN specs need this RPC query token.`,
+        )
+    }
+    const url = new URL(TEN_TESTNET_ORIGIN)
+    url.searchParams.set("token", token)
+    return url.href
+}
+
+/**
+ * Solana mainnet in this fixture was a dedicated RPC host. The host is a
+ * credential, so networked specs pass the whole URL in the environment.
+ */
+function solanaMainnetRpcUrl(): string {
+    const url = process.env.SOLANA_MAINNET_RPC_URL?.trim()
+    if (!url) {
+        throw new Error(
+            "SOLANA_MAINNET_RPC_URL is unset. Networked Solana mainnet specs need an RPC URL.",
+        )
+    }
+    return url
+}
 
 export default {
     eth: {
@@ -14,8 +43,12 @@ export default {
     },
     ten: {
         mainnet: "",
-        testnet: tenTestnetBaseUrl + tenToken,
-        testnetAlt: tenTestnetBaseUrl + tenTokenAlt,
+        get testnet() {
+            return tenTestnetRpcUrl("TEN_TESTNET_RPC_TOKEN")
+        },
+        get testnetAlt() {
+            return tenTestnetRpcUrl("TEN_TESTNET_ALT_RPC_TOKEN")
+        },
     },
     xrpl: {
         mainnet: "wss://s1.ripple.com:51234/",
@@ -36,7 +69,9 @@ export default {
         testnet: "https://rpc.elgafar-1.stargaze-apis.com",
     },
     solana: {
-        mainnet: "https://britta-qyzo1g-fast-mainnet.helius-rpc.com",
+        get mainnet() {
+            return solanaMainnetRpcUrl()
+        },
         //TODO: Change to testnet when we have a testnet faucet
         // using devnet as testnet faucet is broken 👇
         testnet: clusterApiUrl("devnet"),

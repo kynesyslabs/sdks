@@ -303,7 +303,7 @@ describe("L2PS.decryptTx", () => {
         it.each([
             ["containing ':'", OLD_UID],
             ["of 129 characters", "u".repeat(129)],
-        ])("opens an L1-domain or legacy inner transaction for a uid %s", async (_label, uid) => {
+        ])("opens an L1-domain inner transaction with a chain id, and a legacy one without, for a uid %s", async (_label, uid) => {
             const l2ps = await subnet(uid)
             const l1Domain = await signedNative(true)
             const legacy = await signedNative(false)
@@ -313,9 +313,10 @@ describe("L2PS.decryptTx", () => {
                 (await l2ps.decryptTx(await l2ps.encryptTx(tx), options)).hash
 
             expect(await open(l1Domain, { chainId: CHAIN_ID })).toBe(l1Domain.hash)
-            expect(await open(legacy, { chainId: CHAIN_ID })).toBe(legacy.hash)
             expect(await open(legacy)).toBe(legacy.hash)
-            // Without a chain id only the legacy form is accepted, for any subnet uid.
+            // With a chain id only the domain forms are accepted, and without
+            // one only the legacy form, for any subnet uid.
+            await expect(open(legacy, { chainId: CHAIN_ID })).rejects.toThrow(DOES_NOT_VERIFY)
             await expect(open(l1Domain)).rejects.toThrow(DOES_NOT_VERIFY)
         })
 
