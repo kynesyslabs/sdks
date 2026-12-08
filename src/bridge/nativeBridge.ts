@@ -15,6 +15,35 @@ import { RPCRequest } from "@/types"
 import { Demos } from "@/websdk"
 import { resolveNonce } from "@/utils"
 
+/** 20-byte EVM address. The `"0x..."` placeholder is not an address. */
+const EVM_CONTRACT_ADDRESS = /^0x[0-9a-fA-F]{40}$/
+
+function requireChainId(chainId: number): number {
+    if (chainId === undefined || chainId === null) {
+        throw new Error("chainId is required")
+    }
+    if (typeof chainId !== "number" || !Number.isSafeInteger(chainId) || chainId <= 0) {
+        throw new Error(
+            `chainId must be a positive safe integer, received ${String(chainId)}`,
+        )
+    }
+    return chainId
+}
+
+function requireContractAddress(contractAddress: string): string {
+    if (contractAddress === undefined || contractAddress === null) {
+        throw new Error("contractAddress is required")
+    }
+    if (typeof contractAddress === "string" && contractAddress.toLowerCase() === "0x...") {
+        throw new Error('contractAddress must not be the "0x..." placeholder')
+    }
+    if (typeof contractAddress !== "string" || !EVM_CONTRACT_ADDRESS.test(contractAddress)) {
+        throw new Error(
+            `contractAddress must be a non-empty valid address, received ${JSON.stringify(contractAddress)}`,
+        )
+    }
+    return contractAddress
+}
 
 export const methods = {
     /**
@@ -84,7 +113,8 @@ export const methods = {
         // REVIEW Sign the operation
         let opHash = Hashing.sha256(JSON.stringify(operation))
         let signature = Cryptography.sign(opHash, privateKey)
-        let hexSignature = new TextDecoder().decode(signature)
+        // Hex, not UTF-8: signature bytes >= 0x80 are not text.
+        let hexSignature = uint8ArrayToHex(signature)
         let nodeCallPayload: RPCRequest = {
             method: "nativeBridge",
             params: [operation, hexSignature],
@@ -111,8 +141,10 @@ export const methods = {
         const from_ed25519_address = operation.demoAddress  // Demos address that started operation
 
         // Get proper nonce from demos instance
-        const nonce = await resolveNonce(options?.nonce, () =>
-            demos.getAddressNonce(from_ed25519_address),
+        const nonce = await resolveNonce(
+            options?.nonce,
+            () => demos.getAddressNonce(from_ed25519_address),
+            demos._nonceReserver(from_ed25519_address),
         )
         
         // Prepare the transaction structure with bridge ID
@@ -389,6 +421,8 @@ export const methods = {
         chainId: number,
         contractAddress: string
     ): string {
+        const validatedChainId = requireChainId(chainId)
+        const validatedContractAddress = requireContractAddress(contractAddress)
         // Create the same message format as used in smart contract verification
         const messageData = {
             action: "LIQUIDITY_TANK_DEPOSIT_AND_BRIDGE",
@@ -396,12 +430,12 @@ export const methods = {
             nonce: nonce,
             tokenName: tokenName,
             depositAmount: depositAmount,
-            originChain: chainId.toString(), // Automatically detected from block.chainid
+            originChain: validatedChainId.toString(), // Automatically detected from block.chainid
             destChain: destChain,
             recipient: recipient,
             bridgeFeeBps: bridgeFeeBps,
-            chainId: chainId,
-            contractAddress: contractAddress
+            chainId: validatedChainId,
+            contractAddress: validatedContractAddress
         }
         
         const messageHash = Hashing.sha256(JSON.stringify(messageData))
@@ -460,8 +494,8 @@ export const methods = {
      * @param destChain Destination chain name (origin chain is automatic)
      * @param recipient Recipient address
      * @param bridgeFeeBps Bridge fee in basis points (optional)
-     * @param chainId Chain ID (for signature verification)
-     * @param contractAddress Contract address (for signature verification)
+     * @param chainId Chain ID for signature verification. Required positive safe integer.
+     * @param contractAddress Contract address for signature verification. Required 20-byte 0x address.
      * @param chainKey Chain key format (e.g., "eth.sepolia")
      * @returns Object with signature and RPC request for atomic operation
      */
@@ -474,17 +508,19 @@ export const methods = {
         destChain: string,
         recipient: string,
         bridgeFeeBps: number = 0,
-        chainId: number = 11155111, // Default to Sepolia
-        contractAddress: string = "0x...", // Should be provided by caller
+        chainId?: number,
+        contractAddress?: string,
         chainKey: string = "eth.sepolia"
     ): {
         signature: string
         operation: RPCRequest
     } {
+        const validatedChainId = requireChainId(chainId)
+        const validatedContractAddress = requireContractAddress(contractAddress)
         // REVIEW: Generate signature for the atomic operation
         const signature = this.generateAtomicDepositAndBridgeSignature(
             userPrivateKey, userPublicKey, nonce, tokenName, depositAmount,
-            destChain, recipient, bridgeFeeBps, chainId, contractAddress
+            destChain, recipient, bridgeFeeBps, validatedChainId, validatedContractAddress
         )
         
         // REVIEW: Generate the atomic operation RPC request

@@ -21,8 +21,11 @@ function npm(args, cwd = repositoryRoot) {
 }
 
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url)));
+// A browser build may sit beside it under the "browser" condition; every
+// other consumer resolves the same Node entry.
+const messagingExport = manifest.exports["./instant-messaging"];
 assert.equal(
-  manifest.exports["./instant-messaging"],
+  typeof messagingExport === "string" ? messagingExport : messagingExport.default,
   "./build/instant_messaging/index.js",
 );
 assert.equal(manifest.exports["."].node.default, "./build/index.node.js");

@@ -227,6 +227,44 @@ class LazyPresentation {
     }
 }
 
+const NOTARY_HTTP_TIMEOUT_MS = 10_000
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Fetch one notary URL and return its JSON body.
+ * A timeout, a non-2xx status, or a body that is not JSON fails closed.
+ */
+async function fetchNotaryJson(url: string, init?: RequestInit): Promise<unknown> {
+    let response: Response
+    try {
+        response = await fetch(url, {
+            ...init,
+            signal: AbortSignal.timeout(NOTARY_HTTP_TIMEOUT_MS),
+        })
+    } catch (error) {
+        const timedOut =
+            error instanceof Error &&
+            (error.name === "TimeoutError" || error.name === "AbortError")
+        if (timedOut) {
+            throw new Error(`Notary request timed out after ${NOTARY_HTTP_TIMEOUT_MS}ms`)
+        }
+        throw error
+    }
+
+    if (!response.ok) {
+        throw new Error(`Notary request failed (${response.status})`)
+    }
+
+    try {
+        return await response.json()
+    } catch {
+        throw new Error("Notary response was not JSON")
+    }
+}
+
 class CompatibleNotaryServer {
     readonly #url: string
 
@@ -243,14 +281,14 @@ class CompatibleNotaryServer {
     }
 
     async publicKey(encoding: "pem" | "hex" = "hex"): Promise<string> {
-        const response = await fetch(`${this.#url}/info`)
-        const { publicKey } = (await response.json()) as { publicKey?: unknown }
-        if (typeof publicKey !== "string" || publicKey.length === 0) {
+        const body = await fetchNotaryJson(`${this.#url}/info`)
+        const publicKey = isRecord(body) ? body.publicKey : undefined
+        if (typeof publicKey !== "string" || publicKey.trim().length === 0) {
             throw new Error("invalid public key")
         }
         if (encoding === "pem") return publicKey
 
-        return Buffer.from(
+        const hex = Buffer.from(
             publicKey
                 .replace("-----BEGIN PUBLIC KEY-----", "")
                 .replace("-----END PUBLIC KEY-----", "")
@@ -259,6 +297,10 @@ class CompatibleNotaryServer {
         )
             .subarray(23)
             .toString("hex")
+        if (hex.length === 0) {
+            throw new Error("invalid public key")
+        }
+        return hex
     }
 
     normalizeUrl(): string {
@@ -273,7 +315,7 @@ class CompatibleNotaryServer {
     }
 
     async sessionUrl(maxSentData?: number, maxRecvData?: number): Promise<string> {
-        const response = await fetch(`${this.#url}/session`, {
+        const body = await fetchNotaryJson(`${this.#url}/session`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -282,15 +324,15 @@ class CompatibleNotaryServer {
                 maxSentData,
             }),
         })
-        const { sessionId } = (await response.json()) as { sessionId?: unknown }
-        if (typeof sessionId !== "string" || sessionId.length === 0) {
+        const sessionId = isRecord(body) ? body.sessionId : undefined
+        if (typeof sessionId !== "string" || sessionId.trim().length === 0) {
             throw new Error("invalid session id")
         }
 
         const parsed = new URL(this.#url)
         const protocol = parsed.protocol === "https:" ? "wss" : "ws"
         const pathname = parsed.pathname
-        return `${protocol}://${parsed.host}${pathname === "/" ? "" : pathname}/notarize?sessionId=${sessionId}`
+        return `${protocol}://${parsed.host}${pathname === "/" ? "" : pathname}/notarize?sessionId=${encodeURIComponent(sessionId)}`
     }
 }
 

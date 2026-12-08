@@ -15,9 +15,7 @@ import baseConfig from './jest.config';
  * checks that every entry still exists.
  */
 export const NETWORKED_SPECS: string[] = [
-	// Live Demos node. These call process.exit(0) when FUNDED_MNEMONIC is
-	// unset, which ends a `jest --runInBand` run with exit code 0 and no
-	// summary (jest.offline.setup.ts makes that a failure instead).
+	// These transaction suites require a live Demos node and FUNDED_MNEMONIC.
 	'src/tests/native.spec.ts',
 	'src/tests/storagePrograms.spec.ts',
 	'src/tests/web2.spec.ts',
@@ -48,18 +46,13 @@ export const NETWORKED_SPECS: string[] = [
 	'src/tests/multichain/ten.spec.ts',
 	'src/tests/multichain/ton.spec.ts',
 	'src/tests/multichain/xrpl.spec.ts',
-
-	// Offline, but failing at the base this workflow was added on. Not a
-	// network problem: the guard flags the three sha256 digests in
-	// src/encryption/zK/identity/artifacts.ts as key-shaped literals. Remove
-	// this entry once the guard or the file is fixed.
-	'src/tests/packagedSecrets.spec.ts',
 ];
 
 const escapeRegExp = (path: string) => path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const jestConfig: JestConfigWithTsJest = {
 	...baseConfig,
+	// Also refuses process.exit(0) and focused tests (.only / fit / fdescribe / ftest).
 	setupFiles: ['<rootDir>/jest.offline.setup.ts'],
 	testPathIgnorePatterns: [
 		'/node_modules/',
