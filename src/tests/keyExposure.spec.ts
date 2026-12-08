@@ -6,18 +6,13 @@
  * of the secret (hex, base64, Buffer and Uint8Array renderings, the raw
  * string) shows up in the output.
  */
-import { spawnSync } from "child_process"
 import { randomBytes } from "crypto"
-import fs from "fs"
-import os from "os"
-import path from "path"
 import util from "util"
 
 import bigInt from "big-integer"
 import * as bip39 from "bip39"
 import base58 from "bs58"
 import forge from "node-forge"
-import ts from "typescript"
 import { Keypair } from "@solana/web3.js"
 import { Wallet as EthersWallet } from "ethers"
 
@@ -36,11 +31,10 @@ import { SOLANA } from "@/multichain/core/solana"
 import { APTOS } from "@/multichain/core/aptos"
 import { BTC } from "@/multichain/core/btc"
 import SdkWallet from "@/wallet/Wallet"
-
-// Wallet.ts imports the passkey module, which uses import.meta and cannot be
-// loaded by ts-jest's CommonJS transform. Its logging is covered below by
-// running the real module in a child process.
-jest.mock("../wallet/passkeys/passkeys", () => ({ PasskeyGenerator: class {} }))
+import {
+    PasskeyGenerator,
+    PasskeyUnsupportedError,
+} from "@/wallet/passkeys/passkeys"
 
 type Secret = string | Uint8Array
 
@@ -333,47 +327,14 @@ describe("code paths that used to log or echo secrets", () => {
         expect(message).not.toContain(bad)
     })
 
-    test("PasskeyGenerator.generate does not log the private key", () => {
-        // Run the real module in Node: ts-jest's CommonJS output cannot load
-        // it. A stub generate.sh writes the key where the module reads it.
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "passkey-spec-"))
-        try {
-            const source = fs.readFileSync(
-                path.join(__dirname, "../wallet/passkeys/passkeys.ts"),
-                "utf8",
-            )
-            const js = ts.transpileModule(source, {
-                compilerOptions: {
-                    module: ts.ModuleKind.ESNext,
-                    target: ts.ScriptTarget.ES2020,
-                },
-            }).outputText
-            fs.writeFileSync(path.join(dir, "passkeys.mjs"), js)
-            fs.mkdirSync(path.join(dir, "hmywallet"))
-            fs.writeFileSync(
-                path.join(dir, "hmywallet", "generate.sh"),
-                '#!/bin/bash\nmkdir -p hmywallet\nprintf "%s" "$PASSKEY_SPEC_KEY" > hmywallet/private_key.txt\n',
-            )
-            fs.writeFileSync(
-                path.join(dir, "run.mjs"),
-                [
-                    'import { PasskeyGenerator } from "./passkeys.mjs"',
-                    "const key = await new PasskeyGenerator().generate()",
-                    'console.log(key === process.env.PASSKEY_SPEC_KEY ? "RESULT:match" : "RESULT:mismatch")',
-                ].join("\n"),
-            )
-
-            const key = randomBytes(32).toString("hex")
-            const run = spawnSync(process.execPath, ["run.mjs"], {
-                cwd: dir,
-                env: { ...process.env, PASSKEY_SPEC_KEY: key },
-                encoding: "utf8",
-            })
-            const output = `${run.stdout}\n${run.stderr}`
-            expect(output).toContain("RESULT:match")
-            expect(findLeak(output, [key])).toBeNull()
-        } finally {
-            fs.rmSync(dir, { recursive: true, force: true })
-        }
+    test("PasskeyGenerator.generate fails closed without logging a key", async () => {
+        const { error, output } = await captureConsole(() =>
+            new PasskeyGenerator().generate(),
+        )
+        expect(error).toBeInstanceOf(PasskeyUnsupportedError)
+        const errorText =
+            error instanceof Error ? `${error.message}\n${error.stack}` : ""
+        const logged = output.slice(0, output.length - errorText.length)
+        expect(logged.trim()).toBe("")
     })
 })

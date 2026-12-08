@@ -14,6 +14,8 @@ import {
 import { Address } from "@/types/blockchain/WalletTypes"
 import { RPCResponseWithValidityData } from "@/types/communication/rpc"
 
+export { PasskeyUnsupportedError } from "./passkeys/passkeys"
+
 export default class Wallet {
     // A wallet class is a singleton class, so we need to make sure that only one instance per id is created.
     private static instances: { [key: string]: Wallet } = {}
@@ -142,9 +144,20 @@ export default class Wallet {
         return await demos.broadcast(validityData)
     }
 
-    // REVIEW Passkeys support
-    async generatePasskey(): Promise<string> {
-        const passkeyGenerator = new PasskeyGenerator()
-        return await passkeyGenerator.generate()
+    /**
+     * Passkey generation is unsupported in this runtime.
+     *
+     * This used to shell out to an unshipped `hmywallet/generate.sh` and
+     * read `hmywallet/private_key.txt` from the process working directory.
+     * The script is not part of this package, and the key format it wrote
+     * is unspecified, so the call fails closed instead of inventing a key.
+     * A WebAuthn passkey is created by the platform authenticator.
+     *
+     * No child process is started and the working directory is not read.
+     *
+     * @throws {PasskeyUnsupportedError} Always.
+     */
+    generatePasskey(): Promise<string> {
+        return new PasskeyGenerator().generate()
     }
 }
