@@ -172,6 +172,25 @@ function l2psNonceKey(address: string, l2psUid: string): string {
     return `${address}:l2ps:${l2psUid}`
 }
 
+/**
+ * The sequencer key a broadcast spends. Settled L2PS transfers bind the
+ * subnet nonce; every other transaction binds the L1 address.
+ */
+function nonceKeyForBroadcast(address: string, tx: Transaction): string {
+    const payload = Array.isArray(tx.content?.data) ? tx.content.data[1] : undefined
+    if (payload && typeof payload === "object") {
+        const body = payload as { settlement?: unknown; l2ps_uid?: unknown }
+        if (
+            body.settlement &&
+            typeof body.l2ps_uid === "string" &&
+            body.l2ps_uid.length > 0
+        ) {
+            return l2psNonceKey(address, body.l2ps_uid)
+        }
+    }
+    return address
+}
+
 function describeNonceReply(reply: unknown): string {
     const body = (reply as { response?: unknown } | null)?.response
     let description: string
@@ -2614,6 +2633,33 @@ export class Demos {
         } else {
             this._nonceManager.reset(address)
         }
+    }
+
+    /**
+     * @internal
+     * Apply a broadcast outcome to a nonce this client's sequencer issued.
+     *
+     * `unknown` keeps the nonce outstanding, so the next reservation repeats
+     * it instead of allocating another while the first submission may still
+     * land. `refused` gives it back, and that is only for a definitive 4xx.
+     * `accepted` leaves the counter advanced.
+     *
+     * A settled L2PS transfer spends the subnet counter (`address:l2ps:uid`),
+     * not the L1 one. Accounting it against the L1 address would pin the
+     * wrong sequence.
+     */
+    _accountBroadcastNonce(
+        tx: Transaction | undefined,
+        outcome: "accepted" | "unknown" | "refused",
+    ): void {
+        const nonce = tx?.content?.nonce
+        if (typeof nonce !== "number" || !Number.isInteger(nonce)) return
+        const address = tx?.content?.from_ed25519_address
+        if (typeof address !== "string" || address.length === 0) return
+        const key = nonceKeyForBroadcast(address, tx)
+        if (outcome === "accepted") this._nonceManager.accept(key, nonce)
+        else if (outcome === "unknown") this._nonceManager.noteUnknown(key, nonce)
+        else this._nonceManager.release(key, nonce)
     }
 
     /**
