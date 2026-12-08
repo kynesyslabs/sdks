@@ -36,6 +36,12 @@ export class XRPL extends DefaultChain {
     declare provider: Client
     declare wallet: Wallet
 
+    private connectionListeners?: {
+        connected: () => void
+        disconnected?: (code: number) => void
+        error: (errorCode: unknown, errorMessage: unknown, data?: unknown) => void
+    }
+
     constructor(rpc_url: string) {
         super(rpc_url)
         this.name = 'xrpl'
@@ -70,34 +76,64 @@ export class XRPL extends DefaultChain {
             return false
         }
 
-        // Listen for connection events
-        this.provider.on('connected', () => {
-            console.log('Successfully connected to XRPL.')
-            this.connected = true
-        })
-
-        // Handle disconnection events
-        // INFO: with_reconnect = false is used to exit tests without open handles
-        if (with_reconnect) {
-            this.provider.on('disconnected', async (code) => {
-                // Handle the disconnection event (e.g., attempt to reconnect)
-                console.log(
-                    `Disconnected from XRPL with code: ${code}, reconnecting: ${with_reconnect}`
-                )
-                this.connected = false
-                this.connected = await providerConnect()
-            })
-        }
-
-        // Handle errors
-        this.provider.on('error', (errorCode, errorMessage, data) => {
-            console.log(`XRPL Client Error: ${errorCode}, ${errorMessage}`)
-            // Handle the error based on errorCode and errorMessage
-        })
+        // Replace our own listeners. A second connect() used to stack another
+        // connected/disconnected/error handler on the same client, so one
+        // socket event reconnected more than once.
+        this.replaceConnectionListeners(with_reconnect, providerConnect)
 
         // Finally, connect to the provider
         this.connected = await providerConnect()
         return this.connected
+    }
+
+    private replaceConnectionListeners(
+        with_reconnect: boolean,
+        providerConnect: () => Promise<boolean>,
+    ) {
+        this.removeConnectionListeners()
+
+        const connected = () => {
+            console.log('Successfully connected to XRPL.')
+            this.connected = true
+        }
+
+        // INFO: with_reconnect = false is used to exit tests without open handles
+        const disconnected = with_reconnect
+            ? async (code: number) => {
+                  // Handle the disconnection event (e.g., attempt to reconnect)
+                  console.log(
+                      `Disconnected from XRPL with code: ${code}, reconnecting: ${with_reconnect}`
+                  )
+                  this.connected = false
+                  this.connected = await providerConnect()
+              }
+            : undefined
+
+        const error = (errorCode: unknown, errorMessage: unknown) => {
+            console.log(`XRPL Client Error: ${errorCode}, ${errorMessage}`)
+            // Handle the error based on errorCode and errorMessage
+        }
+
+        this.provider.on('connected', connected)
+        if (disconnected) {
+            this.provider.on('disconnected', disconnected)
+        }
+        this.provider.on('error', error)
+        this.connectionListeners = { connected, disconnected, error }
+    }
+
+    private removeConnectionListeners() {
+        const current = this.connectionListeners
+        if (!current) {
+            return
+        }
+
+        this.provider.off('connected', current.connected)
+        if (current.disconnected) {
+            this.provider.off('disconnected', current.disconnected)
+        }
+        this.provider.off('error', current.error)
+        this.connectionListeners = undefined
     }
 
     // SECTION: Wallets
