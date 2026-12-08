@@ -32,6 +32,10 @@ export {
     L2PS_SETTLEMENT_SALT_BYTES,
 } from "./settlement"
 export type { L2PSSettlementOpening, SettledL2PSTransferOptions } from "./settlement"
+export {
+    l2psTxSignaturePreimage,
+    L2PS_TX_SIGNATURE_DOMAIN,
+} from "@/websdk/utils/txSignaturePreimage"
 export type {
     L2PSTransferSettlement,
     L2PSInnerSendPayload,

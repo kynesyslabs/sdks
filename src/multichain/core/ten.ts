@@ -5,6 +5,7 @@ import { DefaultChain } from "./types/defaultChain"
 import { IPayParams } from "./types/interfaces"
 import { required } from "./utils"
 import { toNumber, toWei } from "web3-utils"
+import { verifyInputWithinBounds } from "./chainGuards"
 
 export class TEN extends DefaultChain {
     chainId: number
@@ -49,7 +50,9 @@ export class TEN extends DefaultChain {
     }
 
     override async verifyMessage(message: string, signature: string, publicKey: string): Promise<boolean> {
-        throw new Error("Method not implemented.")
+        if (!verifyInputWithinBounds(message, signature, publicKey)) return false
+        // TODO Implement the verifyMessage method
+        return false
     }
 
     // SECTION: Transactions

@@ -61,8 +61,8 @@ describe("L2PS.decryptTx inner signature", () => {
         expect((await roundTrip(inner, CHAIN_ID)).hash).toBe(inner.hash)
     })
 
-    // Once the fork is active every new transaction is domain-bound, so that form goes first.
-    it("checks the domain-bound form first when given a chain id", async () => {
+    // With a chain id, only the domain-bound preimage is eligible.
+    it("checks only the domain-bound form when given a chain id", async () => {
         const inner = await signedTx("ed25519", POST_FORK)
         const verify = jest.spyOn(UnifiedCrypto.prototype, "verify")
 
@@ -72,11 +72,29 @@ describe("L2PS.decryptTx inner signature", () => {
         verify.mockRestore()
     })
 
-    // Documented limit: which preimage a network requires is left to the node.
-    it("returns a legacy bare-hash transaction even when given a chain id", async () => {
+    it("rejects a pre-fork bare-hash signature when chainId is supplied", async () => {
+        const inner = await signedTx("ed25519")
+        const verify = jest.spyOn(UnifiedCrypto.prototype, "verify")
+        try {
+            await expect(roundTrip(inner, CHAIN_ID)).rejects.toThrow(
+                "Decryption failed: Decrypted transaction signature does not verify",
+            )
+            // The L1 domain first, then the subnet's L2PS domain; never the bare hash.
+            expect(verify.mock.calls[0][0].message).toEqual(
+                txSignaturePreimage(inner.hash, CHAIN_ID, true),
+            )
+            expect(verify.mock.calls.map(call => call[0].message)).not.toContainEqual(
+                txSignaturePreimage(inner.hash, 0, false),
+            )
+        } finally {
+            verify.mockRestore()
+        }
+    })
+
+    it("accepts a pre-fork bare-hash signature when chainId is omitted", async () => {
         const inner = await signedTx("ed25519")
 
-        expect((await roundTrip(inner, CHAIN_ID)).hash).toBe(inner.hash)
+        expect((await roundTrip(inner)).hash).toBe(inner.hash)
     })
 
     it("refuses a domain-bound transaction for another chain", async () => {

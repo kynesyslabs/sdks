@@ -15,6 +15,7 @@ export {
     type AnchorEncryptedTranscriptOpts,
     type DecryptAnchoredTranscriptOpts,
     type VerifyAnchorIntegrityResult,
+    L2psBroadcastError,
 } from "./anchor"
 
 export type {

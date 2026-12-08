@@ -3,6 +3,7 @@ import { TronWeb } from "tronweb"
 import BigNumber from "bignumber.js"
 import { DefaultChain, IDefaultChainLocal } from "./types/defaultChain"
 import { XmTransactionResponse, XmTransactionResult } from "./types/interfaces"
+import { verifyInputWithinBounds } from "./chainGuards"
 
 // TronWeb instance type
 type TronWebInstance = InstanceType<typeof TronWeb>
@@ -142,6 +143,7 @@ export class TRON extends DefaultChain implements IDefaultChainLocal {
         signature: string,
         publicKey: string
     ): Promise<boolean> {
+        if (!verifyInputWithinBounds(message, signature, publicKey)) return false
         try {
             const hexMessage = TronWeb.toHex(message)
             const tronWeb = this.provider || new TronWeb({

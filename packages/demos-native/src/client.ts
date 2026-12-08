@@ -10,11 +10,21 @@ import {
 import { mnemonicToSeedSync, validateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
 import {
+  abortError,
   DEFAULT_RPC_MAX_RESPONSE_BYTES,
   DEFAULT_RPC_TIMEOUT_MS,
   fetchBounded,
+  isAbortError,
   NonRetryableRpcError,
+  throwIfAborted,
+  withCause,
 } from "./bounded-fetch.js";
+import {
+  isRecord,
+  isRpcEnvelope,
+  parseRpcEnvelope,
+  parseStorageProgramResponse,
+} from "./rpc-json.js";
 import {
   STORAGE_PROGRAM_CONSTANTS,
   type StorageProgramPayload,
@@ -22,12 +32,20 @@ import {
 import type {
   AddressInfo,
   Amount,
+  BlockSegment,
+  ChainIdentity,
+  FinalizedHead,
   GcrEdit,
   NetworkInfo,
   RpcResponse,
+  StorageProgramLimits,
   StorageProgramResponse,
+  StorageProof,
   Transaction,
   TransactionContent,
+  TransactionProof,
+  TransactionStatus,
+  ValidatorSet,
   ValidityResponse,
 } from "./types.js";
 
@@ -94,8 +112,62 @@ function with0x(bytes: Uint8Array): string {
   return `0x${Buffer.from(bytes).toString("hex")}`;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+function failureEnvelope(error: unknown): RpcResponse {
+  return { result: 500, response: error, require_reply: false, extra: null };
+}
+
+/** Resolve after `ms`, or reject with the caller abort as soon as it fires. */
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortError(signal));
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = (): void => {
+      if (timer !== undefined) clearTimeout(timer);
+      if (signal) reject(abortError(signal));
+    };
+    timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function confirmationMessage(value: unknown): string {
+  if (!isRecord(value) || !isRecord(value.response)) return "unknown";
+  const data = value.response.data;
+  if (!isRecord(data) || data.message === undefined || data.message === null) {
+    return "unknown";
+  }
+  return typeof data.message === "string" ? data.message : String(data.message);
+}
+
+function isConfirmedValidity(value: unknown): value is ValidityResponse {
+  if (!isRpcEnvelope(value) || !isRecord(value.response)) return false;
+  const data = value.response.data;
+  return isRecord(data) && data.valid === true && isRecord(data.transaction);
+}
+
+/**
+ * Whether a value nests deeper than `maxDepth`. Iterative and short-circuiting,
+ * so a pathologically deep value is caught cheaply without recursing into it.
+ * Used to render such a value as "unprintable" deterministically: relying on
+ * `JSON.stringify` to throw on deep nesting is engine- and stack-dependent, so
+ * it is not a reliable signal on its own.
+ */
+function exceedsDepth(value: unknown, maxDepth: number): boolean {
+  const stack: Array<[unknown, number]> = [[value, 0]];
+  while (stack.length > 0) {
+    const [current, depth] = stack.pop()!;
+    if (depth > maxDepth) return true;
+    if (Array.isArray(current)) {
+      for (const item of current) stack.push([item, depth + 1]);
+    } else if (isRecord(current)) {
+      for (const item of Object.values(current)) stack.push([item, depth + 1]);
+    }
+  }
+  return false;
 }
 
 function parseOs(value: Amount): bigint {
@@ -396,6 +468,72 @@ interface RpcRequest {
   params: unknown[];
 }
 
+/**
+ * Node text as it goes into a `NodeCallError` message: control characters,
+ * line separators and bidirectional controls become spaces, and the text is
+ * cut to 200 characters without splitting a surrogate pair. The error's
+ * fields keep the node's values unchanged.
+ */
+function messagePart(value: string): string {
+  // eslint-disable-next-line no-control-regex
+  const clean = value.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, " ");
+  if (clean.length <= 200) return clean;
+  const end = /[\ud800-\udbff]/.test(clean.charAt(199)) ? 199 : 200;
+  return `${clean.slice(0, end)}…`;
+}
+
+/**
+ * A node call the node answered with a result other than 200, such as
+ * `404 no_result_commitment` from `getTransactionProof`. Thrown by the typed
+ * finality and storage proof reads; `nodeCall` and `call` keep returning
+ * the bare response body.
+ */
+export class NodeCallError extends Error {
+  /** The node call message, e.g. "getTransactionProof". */
+  readonly method: string;
+  /** The node's result code, e.g. 404, 409, 410 or 503. */
+  readonly result: number;
+  /** The node's `extra.reason`, e.g. "not_found"; undefined when it gives none. */
+  readonly reason: string | undefined;
+  /** The response body, which can still carry data (e.g. `checkedThroughBlock`). */
+  readonly response: unknown;
+  readonly extra: unknown;
+
+  constructor(method: string, reply: RpcResponse) {
+    const reason = isRecord(reply.extra) && typeof reply.extra.reason === "string"
+      ? reply.extra.reason
+      : undefined;
+    const error = isRecord(reply.response) ? reply.response.error : reply.response;
+    let detail = typeof error === "string" ? error : "no reason";
+    if (typeof error !== "string" && error !== undefined && error !== null) {
+      try {
+        // A pathologically nested value is treated as unprintable up front:
+        // JSON.stringify throwing on deep nesting is engine-dependent, so the
+        // depth guard keeps the message deterministic across runtimes.
+        detail = exceedsDepth(error, 1000)
+          ? "unprintable error"
+          : JSON.stringify(error);
+      } catch {
+        // Any other non-serialisable value (e.g. a BigInt) is unprintable too.
+        detail = "unprintable error";
+      }
+    }
+    // The node's dispatcher answers a handler crash with
+    // `{result: 500, response: "Error in nodeCall: ", extra: {error: cause}}`.
+    const cause =
+      reason === undefined && isRecord(reply.extra) && typeof reply.extra.error === "string"
+        ? ` (${messagePart(reply.extra.error)})`
+        : "";
+    super(`${method} refused with ${reply.result}: ${messagePart(reason ?? detail)}${cause}`);
+    this.name = "NodeCallError";
+    this.method = method;
+    this.result = reply.result;
+    this.reason = reason;
+    this.response = reply.response;
+    this.extra = reply.extra;
+  }
+}
+
 interface Web2StartOptions {
   headers?: Record<string, string>;
   payload?: unknown;
@@ -465,11 +603,13 @@ export class Web2Proxy {
       authorization: input.options?.authorization,
     }) as unknown;
     if (!isRecord(response) || response.result !== 200) {
-      throw new Error(
-        `Demos DAHR request failed with RPC result ${
-          isRecord(response) ? String(response.result) : "unknown"
-        }`,
-        { cause: isRecord(response) ? response.response : response },
+      throw withCause(
+        new Error(
+          `Demos DAHR request failed with RPC result ${
+            isRecord(response) ? String(response.result) : "unknown"
+          }`,
+        ),
+        isRecord(response) ? response.response : response,
       );
     }
     const proxyResponse = response.response;
@@ -524,9 +664,11 @@ export class Web2Proxy {
     const validity = await this.demos.confirm(signed);
     const broadcast = await this.demos.broadcast(validity);
     if (broadcast.result !== 200) {
-      throw new Error(
-        `Demos DAHR anchor broadcast failed with RPC result ${broadcast.result}`,
-        { cause: broadcast.response },
+      throw withCause(
+        new Error(
+          `Demos DAHR anchor broadcast failed with RPC result ${broadcast.result}`,
+        ),
+        broadcast.response,
       );
     }
     return {
@@ -586,14 +728,17 @@ export class Demos {
       transaction.content.data = ["storageProgram", payload];
       return await this.sign(transaction);
     },
-    read: async (address: string): Promise<StorageProgramResponse> => {
+    read: async (
+      address: string,
+      signal?: AbortSignal,
+    ): Promise<StorageProgramResponse> => {
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
       if (this.walletConnected) Object.assign(headers, await this.authHeaders());
       const { response, text } = await fetchBounded(
         `${this.requireRpc()}/storage-program/${encodeURIComponent(address)}`,
-        { headers },
+        { headers, signal },
         true,
         this.rpcTimeoutMs,
         this.rpcMaxResponseBytes,
@@ -605,7 +750,7 @@ export class Demos {
         error.response = { status: response.status };
         throw error;
       }
-      return JSON.parse(text) as StorageProgramResponse;
+      return parseStorageProgramResponse(text);
     },
   };
 
@@ -641,11 +786,13 @@ export class Demos {
         },
       }) as unknown;
       if (!isRecord(response) || response.result !== 200) {
-        throw new Error(
-          `Demos DAHR session creation failed with RPC result ${
-            isRecord(response) ? String(response.result) : "unknown"
-          }`,
-          { cause: isRecord(response) ? response.response : response },
+        throw withCause(
+          new Error(
+            `Demos DAHR session creation failed with RPC result ${
+              isRecord(response) ? String(response.result) : "unknown"
+            }`,
+          ),
+          isRecord(response) ? response.response : response,
         );
       }
       const inner = response.response;
@@ -657,11 +804,14 @@ export class Demos {
     },
   };
 
-  /** Connect to an HTTP(S) Demos RPC after a successful liveness request. */
-  async connect(rpcUrl: string): Promise<boolean> {
+  /**
+   * Connect to an HTTP(S) Demos RPC after a successful liveness request.
+   * An aborted `signal` rejects with `AbortError` and leaves the client disconnected.
+   */
+  async connect(rpcUrl: string, signal?: AbortSignal): Promise<boolean> {
     const { response } = await fetchBounded(
       rpcUrl,
-      {},
+      { signal },
       false,
       this.rpcTimeoutMs,
       this.rpcMaxResponseBytes,
@@ -725,7 +875,9 @@ export class Demos {
   private async post(
     request: RpcRequest,
     authenticated: boolean,
+    signal?: AbortSignal,
   ): Promise<RpcResponse> {
+    throwIfAborted(signal);
     const rpc = this.requireRpc();
     const body = JSON.stringify(request);
     const headers: Record<string, string> = {
@@ -734,13 +886,15 @@ export class Demos {
     };
     let lastError: unknown;
     for (let attempt = 0; attempt < 4; attempt += 1) {
+      throwIfAborted(signal);
       try {
-        return await this.postOnce(rpc, headers, body);
+        return await this.postOnce(rpc, headers, body, signal);
       } catch (error) {
-        if (error instanceof NonRetryableRpcError) throw error;
+        if (signal?.aborted) throw abortError(signal);
+        if (error instanceof NonRetryableRpcError || isAbortError(error)) throw error;
         lastError = error;
         if (attempt === 3) break;
-        await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
+        await wait(250 * 2 ** attempt, signal);
       }
     }
     throw lastError instanceof Error ? lastError : new Error("Demos RPC failed");
@@ -750,10 +904,11 @@ export class Demos {
     rpc: string,
     headers: Record<string, string>,
     body: string,
+    signal?: AbortSignal,
   ): Promise<RpcResponse> {
     const { response, text } = await fetchBounded(
       rpc,
-      { method: "POST", headers, body },
+      { method: "POST", headers, body, signal },
       true,
       this.rpcTimeoutMs,
       this.rpcMaxResponseBytes,
@@ -763,18 +918,13 @@ export class Demos {
       if (RETRYABLE_STATUS.has(response.status)) throw new Error(message);
       throw new NonRetryableRpcError(message);
     }
-    try {
-      return JSON.parse(text) as RpcResponse;
-    } catch {
-      throw new NonRetryableRpcError(
-        "Demos RPC returned an invalid JSON response",
-      );
-    }
+    return parseRpcEnvelope(text);
   }
 
   /**
    * Send a raw RPC request, optionally authenticated by the connected wallet.
    * Preserves the established result-envelope behavior on terminal failures.
+   * An aborted `signal` rejects with `AbortError` instead of that envelope.
    */
   async rpcCall(
     request: RpcRequest,
@@ -782,26 +932,30 @@ export class Demos {
     retries = 0,
     sleepTime = 250,
     allowedErrorCodes: number[] = [],
+    signal?: AbortSignal,
   ): Promise<RpcResponse> {
     try {
-      const response = await this.post(request, authenticated);
+      const response = await this.post(request, authenticated, signal);
       if (
         response.result !== 200 &&
         !allowedErrorCodes.includes(response.result) &&
         retries > 0
       ) {
-        await new Promise((resolve) => setTimeout(resolve, sleepTime));
+        await wait(sleepTime, signal);
         return await this.rpcCall(
           request,
           authenticated,
           retries - 1,
           sleepTime,
           allowedErrorCodes,
+          signal,
         );
       }
       return response;
     } catch (error) {
-      return { result: 500, response: error, require_reply: false, extra: null };
+      if (signal?.aborted) throw abortError(signal);
+      if (isAbortError(error)) throw error;
+      return failureEnvelope(error);
     }
   }
 
@@ -814,6 +968,7 @@ export class Demos {
     message: unknown,
     data: unknown = {},
     extra: unknown = "",
+    signal?: AbortSignal,
   ): Promise<unknown> {
     const request: RpcRequest = {
       method,
@@ -828,16 +983,90 @@ export class Demos {
       }],
     };
     try {
-      const response = await this.post(request, method !== "nodeCall");
+      const response = await this.post(request, method !== "nodeCall", signal);
       return method === "nodeCall" ? response.response : response;
     } catch (error) {
-      return { result: 500, response: error, require_reply: false, extra: null };
+      if (signal?.aborted) throw abortError(signal);
+      if (isAbortError(error)) throw error;
+      return failureEnvelope(error);
     }
   }
 
   /** Run an unauthenticated, read-only node call. */
-  async nodeCall(message: string, args: Record<string, unknown> = {}): Promise<unknown> {
-    return await this.call("nodeCall", message, args);
+  async nodeCall(
+    message: string,
+    args: Record<string, unknown> = {},
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    return await this.call("nodeCall", message, args, "", signal);
+  }
+
+  /**
+   * A node call that keeps the node's verdict: the body on result 200, a
+   * `NodeCallError` with the result code and `extra.reason` otherwise.
+   * Transport failures throw as they occur instead of becoming a 500 body.
+   */
+  private async nodeCallAnswer<T>(message: string, data: Record<string, unknown> = {}): Promise<T> {
+    // The node reads only `message` and `data` of a nodeCall.
+    const reply = await this.post({ method: "nodeCall", params: [{ message, data }] }, false);
+    if (!isRecord(reply) || typeof reply.result !== "number") {
+      throw new TypeError(`Demos RPC returned no valid ${message} reply`);
+    }
+    if (reply.result !== 200) throw new NodeCallError(message, reply);
+    if (!isRecord(reply.response)) {
+      throw new TypeError(`Demos RPC returned no valid ${message} answer`);
+    }
+    return reply.response as T;
+  }
+
+  // Finality and storage proof reads (kynesyslabs/node v1.0.0-rc.14 and
+  // later). Each returns what the connected RPC claims; nothing here checks
+  // a signature, hash or Merkle path, or the shape of the answer. A refusal
+  // throws `NodeCallError`.
+
+  /** The chain id and genesis hashes the node enforces. */
+  async getChainIdentity(): Promise<ChainIdentity> {
+    return await this.nodeCallAnswer("getChainIdentity");
+  }
+
+  /** The node's finalized head with its signatures; `nodeSynced` says if it lags. */
+  async getFinalizedHead(): Promise<FinalizedHead> {
+    return await this.nodeCallAnswer("getFinalizedHead");
+  }
+
+  /** Signed headers `from..to`; the answer's `to` is the last one served. */
+  async getBlockSegment(from: number, to: number): Promise<BlockSegment> {
+    return await this.nodeCallAnswer("getBlockSegment", { from, to });
+  }
+
+  /** The validator set after block `blockNumber`. */
+  async getValidatorSet(blockNumber: number): Promise<ValidatorSet> {
+    return await this.nodeCallAnswer("getValidatorSet", { blockNumber });
+  }
+
+  /**
+   * A transaction's state, the height searched and, after the finalityProofs
+   * fork, the block committing its result. A hash the node does not hold
+   * throws `NodeCallError` 404 not_found (503 node_not_synced while behind);
+   * its `response.checkedThroughBlock` is the height searched.
+   */
+  async getTransactionStatus(hash: string): Promise<TransactionStatus> {
+    return await this.nodeCallAnswer("getTransactionStatus", { hash });
+  }
+
+  /** A transaction's result leaf, audit path and the blocks it ties to. */
+  async getTransactionProof(hash: string): Promise<TransactionProof> {
+    return await this.nodeCallAnswer("getTransactionProof", { hash });
+  }
+
+  /** Sparse Merkle proofs for 1-16 storage programs at a recent block (default the head). */
+  async getStorageProof(storageAddresses: string[], blockNumber?: number): Promise<StorageProof> {
+    return await this.nodeCallAnswer("getStorageProof", { storageAddresses, blockNumber });
+  }
+
+  /** The storage size, depth, pricing and proof limits the node enforces. */
+  async getStorageProgramLimits(): Promise<StorageProgramLimits> {
+    return await this.nodeCallAnswer("getStorageProgramLimits");
   }
 
   /** Read a block by its non-negative height. */
@@ -880,7 +1109,7 @@ export class Demos {
     if (
       typeof info !== "object" ||
       Array.isArray(info) ||
-      !Object.hasOwn(info, "balance")
+      !Object.prototype.hasOwnProperty.call(info, "balance")
     ) {
       throw new Error("Demos RPC returned no valid address information");
     }
@@ -1091,41 +1320,52 @@ export class Demos {
   }
 
   /** Ask the connected RPC to validate a signed transaction. */
-  async confirm(transaction: Transaction): Promise<ValidityResponse> {
-    const response = await this.call(
+  async confirm(
+    transaction: Transaction,
+    signal?: AbortSignal,
+  ): Promise<ValidityResponse> {
+    const observed = await this.call(
       "execute",
       "",
       transaction,
       "confirmTx",
-    ) as ValidityResponse;
-    if (!response.response?.data?.valid) {
+      signal,
+    );
+    if (!isConfirmedValidity(observed)) {
       throw new Error(
-        `[Confirm] Transaction is not valid: ${response.response?.data?.message ?? "unknown"}`,
+        `[Confirm] Transaction is not valid: ${confirmationMessage(observed)}`,
       );
     }
-    return response;
+    return observed;
   }
 
   /** Broadcast a transaction only after a valid confirmation response. */
-  async broadcast(validity: ValidityResponse): Promise<RpcResponse> {
+  async broadcast(
+    validity: ValidityResponse,
+    signal?: AbortSignal,
+  ): Promise<RpcResponse> {
     if (!validity.response?.data?.valid) {
       throw new Error(
         `[Broadcast] Transaction is not valid: ${validity.response?.data?.message ?? "unknown"}`,
       );
     }
-    const response = await this.call(
+    const observed = await this.call(
       "execute",
       "",
       validity,
       "broadcastTx",
-    ) as RpcResponse;
-    if (typeof response.response === "string") {
+      signal,
+    );
+    if (!isRpcEnvelope(observed)) {
+      throw new TypeError("Demos RPC returned an invalid broadcast envelope");
+    }
+    if (typeof observed.response === "string") {
       try {
-        return { ...response, response: JSON.parse(response.response) };
+        return { ...observed, response: JSON.parse(observed.response) as unknown };
       } catch {
-        return response;
+        return observed;
       }
     }
-    return response;
+    return observed;
   }
 }

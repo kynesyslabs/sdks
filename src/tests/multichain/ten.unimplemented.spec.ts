@@ -12,9 +12,9 @@ describe("TEN message methods fail closed", () => {
         ).rejects.toThrow("Method not implemented.")
     })
 
-    test("verifyMessage throws instead of returning false", async () => {
-        await expect(ten.verifyMessage("hello", "0xsig", "0xpub")).rejects.toThrow(
-            "Method not implemented.",
-        )
+    test("verifyMessage fails closed by returning false", async () => {
+        await expect(
+            ten.verifyMessage("hello", "0xsig", "0xpub"),
+        ).resolves.toBe(false)
     })
 })

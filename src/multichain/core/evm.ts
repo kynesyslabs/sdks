@@ -16,6 +16,7 @@ import * as bip39 from "bip39"
 import { DefaultChain, IEVMDefaultChain } from "./types/defaultChain"
 import { IPayParams } from "./types/interfaces"
 import { required } from "./utils"
+import { verifyInputWithinBounds } from "./chainGuards"
 
 const ERC20_ABI = [
     {
@@ -225,6 +226,7 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
         signature: string,
         publicKey: string,
     ): Promise<boolean> {
+        if (!verifyInputWithinBounds(message, signature, publicKey)) return false
         let recoveredAddress = verifyMessage(message, signature)
         return recoveredAddress === publicKey
     }
