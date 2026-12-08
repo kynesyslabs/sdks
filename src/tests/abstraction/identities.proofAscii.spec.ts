@@ -9,6 +9,7 @@ function stubDemos() {
             getIdentity: jest.fn(async () => ({ publicKey: new Uint8Array(32) })),
         },
         getAddressNonce: jest.fn(async () => 0),
+        _nonceReserver: () => undefined,
         sign,
         confirm,
     } as unknown as Demos

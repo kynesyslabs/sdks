@@ -7,6 +7,8 @@ import {
     toOsString,
     formatDem,
 } from "./conversion"
+import { AMOUNT_TEXT_MAX, OS_DECIMALS } from "./constants"
+import { serializeTransactionContent } from "./serializerGate"
 
 // REVIEW: P0 foundation — verbatim test suite from IDEA.md §0.5 plus three
 // edge-case tests called out in the P0 task brief.
@@ -133,7 +135,7 @@ describe("parseOsString diagnostic bounds", () => {
     }
 
     test("caps a large invalid value and reports its original length", () => {
-        const input = "9".repeat(5_001) + "x"
+        const input = "9".repeat(64) + "x"
         const message = messageFor(input)
 
         expect(message).toContain(
@@ -145,14 +147,14 @@ describe("parseOsString diagnostic bounds", () => {
     })
 
     test("validates the whole input after a long valid prefix", () => {
-        const input = "7".repeat(5_000) + "x"
+        const input = "7".repeat(64) + "x"
         expect(() => parseOsString(input)).toThrow(
             /parseOsString: OS amounts must be whole numbers/,
         )
     })
 
     test("still accepts a long wholly valid value", () => {
-        const input = "7".repeat(5_000)
+        const input = "7".repeat(AMOUNT_TEXT_MAX)
         expect(parseOsString(input)).toBe(BigInt(input))
     })
 
@@ -175,5 +177,24 @@ describe("parseOsString diagnostic bounds", () => {
 describe("formatDem", () => {
     test("formats with unit", () => {
         expect(formatDem(1_000_000_000n)).toBe("1.0 DEM")
+    })
+})
+
+describe("amount text length", () => {
+    const longest = "1".repeat(AMOUNT_TEXT_MAX)
+    const tooLong = "1".repeat(AMOUNT_TEXT_MAX + 1)
+
+    test("parseOsString and demToOs read up to the bound and refuse past it", () => {
+        expect(parseOsString(longest)).toBe(BigInt(longest))
+        expect(() => parseOsString(tooLong)).toThrow(`longer than ${AMOUNT_TEXT_MAX} characters`)
+        expect(() => demToOs(tooLong)).toThrow(`longer than ${AMOUNT_TEXT_MAX} characters`)
+        expect(demToOs("1".repeat(AMOUNT_TEXT_MAX - OS_DECIMALS))).toBeGreaterThan(0n)
+    })
+
+    test("the serializer refuses a megabyte amount at once", () => {
+        const content = { amount: "1".repeat(4 * 1024 * 1024), gcr_edits: [], transaction_fee: null }
+        const start = Date.now()
+        expect(() => serializeTransactionContent(content as never, true)).toThrow(/longer than/)
+        expect(Date.now() - start).toBeLessThan(200)
     })
 })

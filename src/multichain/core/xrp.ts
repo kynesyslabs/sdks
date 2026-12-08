@@ -9,6 +9,7 @@ import {
 
 import { DefaultChain, IPayOptions, required } from '@/multichain/core'
 import { sign, verify } from 'ripple-keypairs'
+import { verifyInputWithinBounds } from "./chainGuards"
 
 /**
  * Get the last sequence number of an address
@@ -141,6 +142,7 @@ export class XRPL extends DefaultChain {
     }
 
     override async verifyMessage(message: string, signature: string, publicKey: string): Promise<boolean> {
+        if (!verifyInputWithinBounds(message, signature, publicKey)) return false
         const hexMessage = convertStringToHex(message);
         const isValid = verify(hexMessage, signature, publicKey)
 
