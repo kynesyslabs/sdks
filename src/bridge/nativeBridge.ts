@@ -141,8 +141,10 @@ export const methods = {
         const from_ed25519_address = operation.demoAddress  // Demos address that started operation
 
         // Get proper nonce from demos instance
-        const nonce = await resolveNonce(options?.nonce, () =>
-            demos.getAddressNonce(from_ed25519_address),
+        const nonce = await resolveNonce(
+            options?.nonce,
+            () => demos.getAddressNonce(from_ed25519_address),
+            demos._nonceReserver(from_ed25519_address),
         )
         
         // Prepare the transaction structure with bridge ID

@@ -28,4 +28,5 @@ export {
     verifyMembershipBinding,
     type AnchorMembershipBindingResult,
     type CreateMembershipBindingOpts,
+    L2psBroadcastError,
 } from "./binding"

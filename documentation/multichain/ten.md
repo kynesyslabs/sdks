@@ -18,21 +18,19 @@ git pull
 
 yarn install
 
-# run the existing test code
-yarn test:multichain
+# yarn test:multichain only runs evm.spec. This runs the TEN case below.
+yarn jest src/tests/multichain/ten.spec.ts -t "Sending a tx using web3js"
 ```
 
-In the TEN test file (`src/tests/multichain/ten.spec.ts`), there’s a `Sending a tx using web3js` test case (at the bottom) that will be executed when you run the test command.
+In the TEN test file (`src/tests/multichain/ten.spec.ts`), the `Sending a tx using web3js` test case (at the bottom) runs with that command.
 
 The minimal code for reproducing the error:
 
 ```ts
 import { Web3 } from "web3"
 
-const rpc_url =
-    "https://testnet.ten.xyz/v1/?token=79A8DFE7D9020080C5901FC9815F329A9741289F"
-const privateKey =
-    "0x0d6033655b0d2903b337dc4a7abfa3c109f8c9484f3f19869525058fd62f61bf"
+const rpc_url = "<YOUR_RPC_URL>"
+const privateKey = process.env.TEN_PRIVATE_KEY
 
 const web3 = new Web3(rpc_url)
 const wallet = web3.eth.accounts.privateKeyToAccount(privateKey)

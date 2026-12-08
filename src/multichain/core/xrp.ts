@@ -9,6 +9,7 @@ import {
 
 import { DefaultChain, IPayOptions, required } from '@/multichain/core'
 import { sign, verify } from 'ripple-keypairs'
+import { verifyInputWithinBounds } from "./chainGuards"
 
 /**
  * Get the last sequence number of an address
@@ -56,23 +57,14 @@ export class XRPL extends DefaultChain {
     }
 
     async connect(with_reconnect: boolean = true) {
-        // INFO Connects to the provider with error handling
-        let trial_index = 0
-        let maxTrials = 3
-
         const providerConnect = async () => {
-            try {
-                await this.provider.connect()
-                return true
-            } catch (error) {
-                trial_index++
-                if (trial_index == maxTrials) {
-                    // INFO: Return false if we failed to connect
-                    return false
+            for (let attempt = 0; attempt < 3; attempt++) {
+                try {
+                    await this.provider.connect()
+                    return true
+                } catch {
+                    // Try again while there are attempts left.
                 }
-
-                // INFO: Retry for the Nth time
-                await providerConnect()
             }
 
             return false
@@ -150,6 +142,7 @@ export class XRPL extends DefaultChain {
     }
 
     override async verifyMessage(message: string, signature: string, publicKey: string): Promise<boolean> {
+        if (!verifyInputWithinBounds(message, signature, publicKey)) return false
         const hexMessage = convertStringToHex(message);
         const isValid = verify(hexMessage, signature, publicKey)
 

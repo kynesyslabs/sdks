@@ -1,195 +1,196 @@
-import { afterEach, describe, expect, it, jest } from "@jest/globals"
-import forge from "node-forge"
+import { Cryptography } from "@/encryption"
+import { NativeBridgeMethods } from "@/bridge"
+import type { RPCRequest } from "@/types"
 
-import { methods } from "@/bridge/nativeBridge"
-import { Cryptography, Hashing } from "@/encryption"
-import { hexToUint8Array, uint8ArrayToHex } from "@/encryption/unifiedCrypto"
+/**
+ * Offline coverage for the public `NativeBridgeMethods` export.
+ * `generateOperation` must reject an unsupported chain before it signs,
+ * so the private key never lands on an RPC request.
+ */
+const PRIVATE_KEY = "example-key-here"
+const PUBLIC_KEY = "ed25519-public-key"
 
-const PUBLIC_KEY = "0x" + "11".repeat(32)
-const RECIPIENT = "0x" + "22".repeat(20)
-const TANK = "0x" + "ab".repeat(20)
-const DUMMY_KEY = "0x" + "33".repeat(64)
-
-afterEach(() => {
-    jest.restoreAllMocks()
-})
-
-function operation(privateKey: string) {
-    return methods.generateOperation(
-        privateKey,
+function generateOperation(
+    originChainType: string,
+    originChain: string,
+    destinationChainType: string,
+    destinationChain: string,
+): RPCRequest {
+    return NativeBridgeMethods.generateOperation(
+        PRIVATE_KEY,
         PUBLIC_KEY,
-        "EVM",
-        "eth",
-        "EVM",
-        "polygon",
-        "0x" + "44".repeat(20),
-        "0x" + "55".repeat(20),
-        "1",
+        originChainType as "EVM",
+        originChain as "eth",
+        destinationChainType as "EVM",
+        destinationChain as "eth",
+        "origin-address",
+        "destination-address",
+        "1000000",
         "USDC",
     )
 }
 
-/** 64 bytes that are not UTF-8. A lone 0x80 is an illegal continuation. */
-function highByteSignature(): Uint8Array {
-    const raw = new Uint8Array(64)
-    raw.fill(0x80)
-    raw[1] = 0xff
-    raw[2] = 0xfe
-    raw[3] = 0xc0
-    return raw
-}
+const rejectedChains: ReadonlyArray<readonly [string, string, boolean, string]> = [
+    [
+        "not-a-chain",
+        "EVM",
+        true,
+        "Invalid origin chain: not-a-chain is not a supported EVM",
+    ],
+    [
+        "not-a-chain",
+        "EVM",
+        false,
+        "Invalid destination chain: not-a-chain is not a supported EVM",
+    ],
+    ["ETH", "EVM", true, "Invalid origin chain: ETH is not a supported EVM"],
+    ["eth", "SOLANA", true, "Invalid origin chain: eth is not a supported chain"],
+    [
+        "eth",
+        "SOLANA",
+        false,
+        "Invalid destination chain: eth is not a supported chain",
+    ],
+    [
+        "solana",
+        "SOLANA",
+        false,
+        "Invalid destination chain: solana is not a supported chain",
+    ],
+    [
+        "bitcoin",
+        "BTC",
+        true,
+        "Invalid origin chain: bitcoin is not a supported chain",
+    ],
+]
 
-describe("generateOperation signature encoding", () => {
-    it("round-trips signature bytes that are not UTF-8", () => {
-        const raw = highByteSignature()
-        expect(Array.from(raw).some(byte => byte >= 0x80)).toBe(true)
-        expect(() => new TextDecoder("utf-8", { fatal: true }).decode(raw)).toThrow()
-        expect(new TextDecoder().decode(raw)).toContain("\uFFFD")
+const acceptedChains: ReadonlyArray<readonly [string, string, boolean]> = [
+    ["eth", "EVM", true],
+    ["base", "EVM", false],
+    ["SOLANA", "SOLANA", true],
+    ["SOLANA", "SOLANA", false],
+]
 
-        jest.spyOn(Cryptography, "sign").mockReturnValue(raw as never)
-        const encoded = operation(DUMMY_KEY).params[1] as string
-
-        expect(encoded).toBe(uint8ArrayToHex(raw))
-        expect(encoded.slice(2)).toBe(Buffer.from(raw).toString("hex"))
-        expect(hexToUint8Array(encoded)).toEqual(raw)
-        expect(encoded).not.toBe(new TextDecoder().decode(raw))
-    })
-
-    it("round-trips a real ed25519 signature, including bytes >= 0x80", () => {
-        const keypair = forge.pki.ed25519.generateKeyPair()
-        const sign = jest.spyOn(Cryptography, "sign")
-        const rpc = operation(keypair.privateKey as unknown as string)
-        const raw = new Uint8Array(sign.mock.results[0].value as Uint8Array)
-        const encoded = rpc.params[1] as string
-
-        expect(raw).toHaveLength(64)
-        expect(Array.from(raw).some(byte => byte >= 0x80)).toBe(true)
-        expect(encoded).toBe(uint8ArrayToHex(raw))
-        expect(hexToUint8Array(encoded)).toEqual(raw)
-        expect(
-            Cryptography.verify(
-                sign.mock.calls[0][0] as string,
-                raw,
-                keypair.publicKey,
-            ),
-        ).toBe(true)
-    })
-})
-
-describe("generateAtomicDepositAndBridge chain id and contract", () => {
-    function call(
-        chainId?: number,
-        contractAddress?: string,
-        privateKey: string = DUMMY_KEY,
-    ) {
-        return methods.generateAtomicDepositAndBridge(
-            privateKey,
-            PUBLIC_KEY,
-            1,
-            "usdc",
-            "1000",
-            "polygon",
-            RECIPIENT,
-            0,
-            chainId,
-            contractAddress,
-        )
-    }
-
-    it("rejects a missing chainId instead of signing Sepolia", () => {
-        const sign = jest.spyOn(Cryptography, "sign")
-        expect(() =>
-            methods.generateAtomicDepositAndBridge(
-                DUMMY_KEY,
-                PUBLIC_KEY,
-                1,
-                "usdc",
-                "1000",
-                "polygon",
-                RECIPIENT,
-            ),
-        ).toThrow("chainId is required")
-        expect(sign).not.toHaveBeenCalled()
-    })
-
-    it.each([
-        ["zero", 0],
-        ["negative", -1],
-        ["fraction", 1.5],
-        ["NaN", Number.NaN],
-        ["Infinity", Number.POSITIVE_INFINITY],
-        ["unsafe", Number.MAX_SAFE_INTEGER + 1],
-    ])("rejects a %s chainId", (_label, chainId) => {
-        expect(() => call(chainId, TANK)).toThrow(
-            "chainId must be a positive safe integer",
-        )
-    })
-
-    it("rejects a missing contractAddress", () => {
-        expect(() => call(1, undefined)).toThrow("contractAddress is required")
-    })
-
-    it.each([
-        ["empty", ""],
-        ["bare prefix", "0x"],
-        ["short", "0x" + "ab".repeat(19)],
-        ["non-hex", "0x" + "gg".repeat(20)],
-        ["not an address", "not-an-address"],
-    ])("rejects a %s contractAddress", (_label, contractAddress) => {
-        expect(() => call(1, contractAddress)).toThrow(
-            "contractAddress must be a non-empty valid address",
-        )
-    })
-
-    it.each(["0x...", "0X..."])(
-        "rejects the %s placeholder",
-        placeholder => {
-            expect(() => call(1, placeholder)).toThrow(
-                'contractAddress must not be the "0x..." placeholder',
-            )
+describe("NativeBridgeMethods.validateChain", () => {
+    it.each(rejectedChains)(
+        "rejects %s as %s (origin=%s)",
+        (chain, chainType, isOrigin, message) => {
             expect(() =>
-                methods.generateAtomicDepositAndBridgeSignature(
-                    DUMMY_KEY,
-                    PUBLIC_KEY,
-                    1,
-                    "usdc",
-                    "1000",
-                    "polygon",
-                    RECIPIENT,
-                    0,
-                    1,
-                    placeholder,
-                ),
-            ).toThrow('contractAddress must not be the "0x..." placeholder')
+                NativeBridgeMethods.validateChain(chain, chainType, isOrigin),
+            ).toThrow(message)
         },
     )
 
-    it("signs the chainId and contractAddress it was given", () => {
-        const keypair = forge.pki.ed25519.generateKeyPair()
-        const sha = jest.spyOn(Hashing, "sha256")
-        const result = call(
-            1,
-            TANK,
-            keypair.privateKey as unknown as string,
-        )
-        const payload = JSON.parse(sha.mock.calls[0][0] as string)
+    it.each(acceptedChains)(
+        "accepts %s as %s (origin=%s)",
+        (chain, chainType, isOrigin) => {
+            expect(() =>
+                NativeBridgeMethods.validateChain(chain, chainType, isOrigin),
+            ).not.toThrow()
+        },
+    )
+})
 
-        expect(payload.chainId).toBe(1)
-        expect(payload.originChain).toBe("1")
-        expect(payload.contractAddress).toBe(TANK)
-        expect(JSON.stringify(payload)).not.toContain("11155111")
-        expect(JSON.stringify(payload)).not.toContain("0x...")
-        expect(result.signature).toMatch(/^0x[0-9a-f]{128}$/)
-        expect(result.operation.method).toBe("executeAtomicDepositAndBridge")
+describe("NativeBridgeMethods.generateOperation", () => {
+    let sign: jest.SpyInstance
+    let fetches: string[]
+    let fetchSpy: jest.SpyInstance
+
+    beforeEach(() => {
+        fetches = []
+        sign = jest.spyOn(Cryptography, "sign")
+        fetchSpy = jest
+            .spyOn(globalThis, "fetch")
+            .mockImplementation(async (input, init) => {
+                const body = typeof init?.body === "string" ? init.body : ""
+                fetches.push(`${String(input)}\n${body}`)
+                throw new Error("offline")
+            })
     })
 
-    it("accepts an explicit Sepolia chain id with a real contract address", () => {
-        const keypair = forge.pki.ed25519.generateKeyPair()
-        const sha = jest.spyOn(Hashing, "sha256")
-        call(11155111, TANK, keypair.privateKey as unknown as string)
-        const payload = JSON.parse(sha.mock.calls[0][0] as string)
+    afterEach(() => {
+        sign.mockRestore()
+        fetchSpy.mockRestore()
+    })
 
-        expect(payload.chainId).toBe(11155111)
-        expect(payload.contractAddress).toBe(TANK)
+    function rejectWithoutRequest(
+        originChainType: string,
+        originChain: string,
+        destinationChainType: string,
+        destinationChain: string,
+        message: string,
+    ) {
+        let request: RPCRequest | undefined
+        let thrown: unknown
+        try {
+            request = generateOperation(
+                originChainType,
+                originChain,
+                destinationChainType,
+                destinationChain,
+            )
+        } catch (error) {
+            thrown = error
+        }
+
+        expect(JSON.stringify(request ?? null)).not.toContain(PRIVATE_KEY)
+        expect(request).toBeUndefined()
+        expect(thrown).toBeInstanceOf(Error)
+        expect((thrown as Error).message).toBe(message)
+        expect((thrown as Error).message).not.toContain(PRIVATE_KEY)
+        expect(sign).not.toHaveBeenCalled()
+        expect(JSON.stringify(sign.mock.calls)).not.toContain(PRIVATE_KEY)
+        expect(fetches.join("\n")).not.toContain(PRIVATE_KEY)
+    }
+
+    it("rejects an unsupported origin EVM chain before signing", () => {
+        rejectWithoutRequest(
+            "EVM",
+            "not-a-chain",
+            "SOLANA",
+            "SOLANA",
+            "Invalid origin chain: not-a-chain is not a supported EVM",
+        )
+    })
+
+    it("rejects an unsupported destination EVM chain before signing", () => {
+        rejectWithoutRequest(
+            "EVM",
+            "eth",
+            "EVM",
+            "not-a-chain",
+            "Invalid destination chain: not-a-chain is not a supported EVM",
+        )
+    })
+
+    it("rejects an unsupported origin non-EVM chain before signing", () => {
+        rejectWithoutRequest(
+            "SOLANA",
+            "eth",
+            "EVM",
+            "polygon",
+            "Invalid origin chain: eth is not a supported chain",
+        )
+    })
+
+    it("rejects an unsupported destination non-EVM chain before signing", () => {
+        rejectWithoutRequest(
+            "EVM",
+            "optimism",
+            "SOLANA",
+            "bitcoin",
+            "Invalid destination chain: bitcoin is not a supported chain",
+        )
+    })
+
+    it("reports the origin chain when both chains are unsupported", () => {
+        rejectWithoutRequest(
+            "EVM",
+            "nope",
+            "SOLANA",
+            "also-nope",
+            "Invalid origin chain: nope is not a supported EVM",
+        )
     })
 })

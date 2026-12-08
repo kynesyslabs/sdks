@@ -8,7 +8,7 @@
  * 1 DEM = 10^9 OS.
  */
 
-import { OS_DECIMALS, ZERO_OS } from "./constants"
+import { AMOUNT_TEXT_MAX, OS_DECIMALS, ZERO_OS } from "./constants"
 
 // REVIEW: P0 foundation — conversion utilities exported but not yet wired into
 // any existing SDK code path. They are dormant until later migration phases.
@@ -23,6 +23,7 @@ import { OS_DECIMALS, ZERO_OS } from "./constants"
  * Throws if:
  * - The input has more than {@link OS_DECIMALS} fractional digits.
  * - The resulting amount is negative.
+ * - A string is longer than {@link AMOUNT_TEXT_MAX} characters.
  *
  * @example demToOs(1)            // => 1_000_000_000n
  * @example demToOs("0.5")        // => 500_000_000n
@@ -33,6 +34,7 @@ import { OS_DECIMALS, ZERO_OS } from "./constants"
  * @returns OS amount as `bigint`.
  */
 export function demToOs(dem: number | string): bigint {
+    assertAmountTextLength(dem)
     let str = typeof dem === "number" ? dem.toString() : dem.replace(/_/g, "")
     if (typeof dem === "number") {
         // Number.toString() spells small fractions like 1.23e-7. Move the
@@ -107,9 +109,17 @@ export function osToDem(os: bigint): string {
  *
  * @param osString - OS amount as a decimal integer string.
  * @returns OS amount as `bigint`.
+ * @throws When `osString` is longer than {@link AMOUNT_TEXT_MAX} characters.
  */
 export function parseOsString(osString: string): bigint {
+    assertAmountTextLength(osString)
     return BigInt(osString)
+}
+
+function assertAmountTextLength(value: unknown): void {
+    if (typeof value === "string" && value.length > AMOUNT_TEXT_MAX) {
+        throw new Error(`amount text is longer than ${AMOUNT_TEXT_MAX} characters`)
+    }
 }
 
 /**
