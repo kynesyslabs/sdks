@@ -247,6 +247,7 @@
         "test:dacs-native": "npm --prefix packages/demos-native run verify:release",
         "test:messaging-export": "node scripts/verify-messaging-export.mjs",
         "test:package-esm": "node scripts/test-packed-esm.mjs",
+        "test:smoke-exports": "node scripts/smoke-package-exports.mjs",
         "build:browser": "node scripts/build-browser.mjs",
         "test:browser": "node scripts/test-browser-bundles.mjs"
     },
