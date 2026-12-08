@@ -24,11 +24,17 @@ import {
 } from "../channel/canonical"
 import { verifyTranscript } from "../channel/transcript"
 import { bytesToHex, signatureFromHex, signatureToHex } from "../utils/hex"
+import {
+    assertBroadcastAccepted,
+    L2psBroadcastError,
+} from "../broadcastOutcome"
 import type {
     AnchoredTranscriptPayload,
     AttestationRef,
     TranscriptDisclosurePolicy,
 } from "./types"
+
+export { L2psBroadcastError }
 
 /**
  * Deterministic per-channel Storage Program name. One anchor per
@@ -63,8 +69,9 @@ export interface AnchorEncryptedTranscriptOpts {
  * Policy behaviour:
  * - `none`            → throws (caller should not have invoked this).
  * - `recommended`     → only anchors when `consent === true`; otherwise returns `null`.
- * - `required`        → always anchors; broadcast failures propagate so
- *                       the caller's phase can fail per §8.7.
+ * - `required`        → always anchors. A broadcast the node does not
+ *                       accept throws {@link L2psBroadcastError} so the
+ *                       caller's phase can fail per §8.7.
  *
  * The SP is deployed via SR-2 with `mode: "public"` (anyone reads the
  * ciphertext + the public content hash for tamper-evidence; only the
@@ -75,9 +82,14 @@ export interface AnchorEncryptedTranscriptOpts {
  *               signer claim + policy/consent.
  * @returns   `{ anchor, contentHash }` on success, `null` only when the
  *            recommended policy is in effect and consent is missing.
+ *            Success means the node accepted the broadcast (HTTP 200).
  * @throws {Error} On `policy === "none"`, non-demos signer, non-member
- *                 signer, signer-wallet mismatch, or broadcast failure
- *                 under `required` policy.
+ *                 signer, or signer-wallet mismatch.
+ * @throws {L2psBroadcastError} When the broadcast envelope is not HTTP 200.
+ *   `outcome: "refused"` is a 4xx and will not land. `outcome: "unknown"`
+ *   (a 5xx, a transport envelope, or no usable response) may still land:
+ *   `txHash` is the transaction already signed, and this call does not
+ *   sign a fresh nonce.
  */
 export async function anchorEncryptedTranscript(
     opts: AnchorEncryptedTranscriptOpts,
@@ -178,7 +190,15 @@ async function deployAnchorSP(
 
     const signed = await demos.sign(tx)
     const validity = await demos.confirm(signed)
-    await demos.broadcast(validity)
+    const broadcast = await demos.broadcast(validity)
+    // A non-200 envelope is a refusal or an unknown outcome, not a stored
+    // anchor. Unknown keeps the hash already signed and does not sign again.
+    assertBroadcastAccepted(
+        "anchorEncryptedTranscript",
+        broadcast,
+        signed.hash,
+        spPayload.storageAddress,
+    )
 
     return spPayload.storageAddress
 }
@@ -266,21 +286,43 @@ export async function decryptAnchoredTranscript(
     return fullTranscript
 }
 
+/**
+ * Self-consistency of a stored anchor. Not a signature verdict.
+ *
+ * `ok` is true only when the payload agrees with itself: a storage program
+ * is present, `transcriptVersion` is `"1"`, sha256 of the ciphertext bytes
+ * equals the stored `contentHash`, and the program owner is the address in
+ * the embedded signer claim. `errors` lists every failed check from that
+ * pass, and is empty when `ok` is true.
+ *
+ * A passing result does not mean the transcript signature is valid, that
+ * the signer saw the plaintext, or that the ciphertext decrypts. Those
+ * checks run in `decryptAnchoredTranscript`.
+ */
 export interface VerifyAnchorIntegrityResult {
+    /**
+     * True when every self-consistency check passed. This is not a
+     * signature verdict; see `decryptAnchoredTranscript`.
+     */
     ok: boolean
+    /** Failed self-consistency checks. Empty when `ok` is true. */
     errors: string[]
 }
 
 /**
- * Public tamper-check that needs no decryption keys. Hashes the on-chain
- * ciphertext and compares with the stored `contentHash`; also asserts the
- * SP owner address matches the embedded signer's CCI claim. Useful for
- * auditors and non-members verifying an anchor without subnet access.
+ * Public self-consistency check that needs no decryption keys. Hashes the
+ * on-chain ciphertext and compares it with the stored `contentHash`, and
+ * asserts the storage-program owner matches the embedded signer's claim.
+ * Useful for auditors and non-members who cannot decrypt the transcript.
+ *
+ * This does not verify the transcript signature. Call
+ * `decryptAnchoredTranscript` for signature verification; that function
+ * also re-checks the ciphertext hash.
  *
  * @param opts - RPC URL + Storage Program address.
- * @returns   `{ ok, errors }` — `ok` only when every public check passes;
- *            `errors` contains every failure (collected in one pass so
- *            auditors see the full picture, not the first failure).
+ * @returns `{ ok, errors }` as a self-consistency report. `ok` is true only
+ *   when every check above passed. `errors` collects every failure in one
+ *   pass. Signature failure is not one of those errors.
  */
 export async function verifyAnchorIntegrity(opts: {
     rpcUrl: string

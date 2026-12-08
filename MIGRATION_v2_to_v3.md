@@ -8,12 +8,11 @@ expressed in OS, internally as `bigint` and on-the-wire as a canonical
 decimal string when the connected node is post-fork.
 
 This guide walks the breaking changes and the code-level patterns that
-replace them. The companion spec is in
-`decimal_planning/SPEC_P4.md`.
+replace them.
 
 ## TL;DR
 
-- **Pass `bigint` (OS) to public APIs.** The published SDK v4.0.23 also
+- **Pass `bigint` (OS) to public APIs.** The published SDK v4.0.25 also
   accepts legacy `number` (DEM) inputs and converts them to OS.
 - **Read `bigint` (OS) from public APIs.** `getAddressInfo(...).balance`
   is `bigint` in OS. Use `denomination.osToDem(balance)` for display.
@@ -214,7 +213,7 @@ If a refresh fails, the SDK keeps the last valid answer for the connected
 URL and waits 30 seconds before retrying on a subsequent lookup. When
 there is no cached answer, the behavior depends on the SDK version:
 
-- Published v4.0.23 assumed pre-fork wire format and logged a warning.
+- Published v4.0.25 assumed pre-fork wire format and logged a warning.
 - On main since commit `ef12830`, signing throws
   `denomination.NetworkInfoUnavailableError`. Its `rpcUrl` identifies the
   endpoint. Once a lookup succeeds, the SDK can sign using the reported
@@ -245,8 +244,81 @@ the corrected fee.
 
 ## Version context and compatibility
 
-The v3 migration introduced OS-bigint amounts. The published v4.0.23
+The v3 migration introduced OS-bigint amounts. The published v4.0.25
 declarations for `pay` and `transfer` still accept `number | bigint`.
 A `number` represents DEM and a `bigint` represents OS. Callers upgrading
-from v4.0.23 to current main should also account for the change to signing
-when the connected node has never reported its fork status (described above).
+from v4.0.25 to current main should also account for the change to signing
+when the connected node has never reported its fork status (described above),
+and for the breaks in the next section.
+
+## Unreleased breaks
+
+Current `main` adds the following breaks on top of the v3 denomination
+changes. `CHANGELOG.md` lists them under Unreleased.
+
+### `l2ps-settlement:v2:`
+
+`buildSettledL2PSTransfer` signs this domain string.
+
+```text
+l2ps-settlement:v2:<chainId>:<l2psUid>:<commitment>
+```
+
+The constant is `L2PS_SETTLEMENT_SIGNATURE_DOMAIN` in
+`src/l2ps/settlement.ts`. A signature over `l2ps-settlement:v1:` fails
+verification. The settlement interface version stays 1.
+
+### `NetworkInfoUnavailableError`
+
+Signing throws `denomination.NetworkInfoUnavailableError` when the
+connected RPC has no cached `getNetworkInfo` answer. Nothing is signed.
+The error's `rpcUrl` names the endpoint that did not answer. Published
+v4.0.25 assumed a pre-fork node and logged a warning. See the fork
+detection section above.
+
+### Required `reference_block`
+
+`Demos.sign()` reads the chain height from the connected node and writes
+`content.reference_block` before hashing. The node counts the
+transaction lifetime from that signed height. `sign()` throws when the
+node returns no valid block height, and nothing is signed.
+`DemosTransactions.sign` cannot read the height. Pass
+`options.referenceBlock` from `getLastBlockNumber`. A transaction
+without the field is refused.
+
+### TLSNotary proxy and notary-key refusal
+
+`TLSNotary` no longer requests a proxy from `rpcUrl`. That call was
+unsigned, and nodes refuse it. `rpcUrl` is ignored. `attest` and
+`getTranscript` throw unless `websocketProxyUrl` is a session URL from
+`createTLSNotary`.
+
+`TLSNotary.verify` checks the presentation against trusted notary keys
+(`trustedNotaryKeys`, `notaryPublicKey`, or the notary's own key). Any
+other key, or no trusted key, throws `NotaryKeyMismatchError`.
+
+`TLSNotaryService.requestAttestation*` sends `requestTLSNproxy` as a
+body-signed HTTP RPC call. Nodes refuse the old unsigned call.
+
+### `decryptTx({ chainId })`
+
+On a network with the `signatureDomain` fork, pass the chain id.
+
+```ts
+await l2ps.decryptTx(tx, { chainId })
+```
+
+`decryptTx` refuses an inner transaction that is unsigned, or that is
+not signed by the key in `content.from` over the transaction hash. A
+legacy bare-hash signature is accepted without `chainId`.
+
+### `Hashing.sha256` UTF-8
+
+`Hashing.sha256` hashes a string as UTF-8. Pass `"raw"` for a forge
+binary string. Non-string input throws `TypeError`. Passing
+`Hashing.sha256` itself as a callback, such as `.map(Hashing.sha256)`,
+no longer typechecks. Wrap the call.
+
+```ts
+items.map(s => Hashing.sha256(s))
+```

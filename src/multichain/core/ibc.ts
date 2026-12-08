@@ -24,6 +24,7 @@ import { createHash } from 'crypto';
 import { Secp256k1, Secp256k1Signature } from '@cosmjs/crypto';
 import * as bip39 from "@scure/bip39"
 import * as bip32 from "@scure/bip32"
+import { verifyInputWithinBounds } from "./chainGuards"
 
 export class IBC extends DefaultChain implements IBCDefaultChain {
     address: string = ''
@@ -238,6 +239,7 @@ export class IBC extends DefaultChain implements IBCDefaultChain {
     }
 
     override async verifyMessage(message: string, signature: string, publicKey: string): Promise<boolean> {
+        if (!verifyInputWithinBounds(message, signature, publicKey)) return false
         const signatureBytes = fromBase64(signature);
         const rAndSBytes = signatureBytes.slice(0, 64);
         const publicKeyBytes = fromBase64(publicKey);
