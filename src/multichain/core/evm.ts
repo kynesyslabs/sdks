@@ -15,7 +15,9 @@ import {
 import * as bip39 from "bip39"
 import { DefaultChain, IEVMDefaultChain } from "./types/defaultChain"
 import { IPayParams } from "./types/interfaces"
+import { assertTimerDelay } from "@/utils"
 import { required } from "./utils"
+import { verifyInputWithinBounds } from "./chainGuards"
 
 const ERC20_ABI = [
     {
@@ -225,6 +227,7 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
         signature: string,
         publicKey: string,
     ): Promise<boolean> {
+        if (!verifyInputWithinBounds(message, signature, publicKey)) return false
         let recoveredAddress = verifyMessage(message, signature)
         return recoveredAddress === publicKey
     }
@@ -497,6 +500,7 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
         event: string,
         timeout: number = 5000,
     ): Promise<any> {
+        const delay = assertTimerDelay(timeout, "timeout")
         if (!this.provider) {
             throw new Error("Provider not connected")
         }
@@ -529,7 +533,7 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
                 settled = true
                 contractInstance.off(event, listener)
                 reject(new Error("Event listener timed out"))
-            }, timeout)
+            }, delay)
 
             contractInstance.on(event, listener)
         })

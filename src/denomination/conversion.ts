@@ -8,7 +8,7 @@
  * 1 DEM = 10^9 OS.
  */
 
-import { OS_DECIMALS, ZERO_OS } from "./constants"
+import { AMOUNT_TEXT_MAX, OS_DECIMALS, ZERO_OS } from "./constants"
 
 // REVIEW: P0 foundation — conversion utilities exported but not yet wired into
 // any existing SDK code path. They are dormant until later migration phases.
@@ -23,6 +23,7 @@ import { OS_DECIMALS, ZERO_OS } from "./constants"
  * Throws if:
  * - The input has more than {@link OS_DECIMALS} fractional digits.
  * - The resulting amount is negative.
+ * - A string is longer than {@link AMOUNT_TEXT_MAX} characters.
  *
  * @example demToOs(1)            // => 1_000_000_000n
  * @example demToOs("0.5")        // => 500_000_000n
@@ -33,10 +34,17 @@ import { OS_DECIMALS, ZERO_OS } from "./constants"
  * @returns OS amount as `bigint`.
  */
 export function demToOs(dem: number | string): bigint {
-    const str = (typeof dem === "number" ? dem.toString() : dem).replace(
-        /_/g,
-        "",
-    )
+    assertAmountTextLength(dem)
+    let str = typeof dem === "number" ? dem.toString() : dem.replace(/_/g, "")
+    if (typeof dem === "number") {
+        // Number.toString() spells small fractions like 1.23e-7. Move the
+        // decimal point without rounding away digits before the precision check.
+        const small = /^(-?)(\d)\.?(\d*)e-(\d+)$/.exec(str)
+        if (small) {
+            const [, sign, first, rest, exponent] = small
+            str = `${sign}0.${"0".repeat(Number(exponent) - 1)}${first}${rest}`
+        }
+    }
 
     // Split on decimal point. Missing fractional part defaults to "".
     const [whole, frac = ""] = str.split(".")
@@ -96,14 +104,70 @@ export function osToDem(os: bigint): string {
  * Parse a wire-format OS string into a `bigint`.
  *
  * The wire format is always the OS amount as a base-10 integer string.
+ * Surrounding whitespace and leading zeros are accepted (callers such as
+ * the IPFS quote normaliser rely on re-parsing non-canonical node
+ * responses), and an optional leading `+`/`-` is accepted for
+ * compatibility with `BigInt` integer syntax.
+ *
+ * Throws an `Error` naming this function if the input is empty or
+ * whitespace-only, or is not a whole-number base-10 string — for example
+ * a decimal fraction (`"1.5"`), an exponent (`"1e3"`), a radix prefix
+ * (`"0x10"`), or arbitrary text (`"abc"`). OS amounts are whole numbers.
+ * The message echoes at most 32 characters of the offending value,
+ * replaces control characters with `?`, and appends the original length
+ * when the value was truncated.
  *
  * @example parseOsString("1000000000") // => 1_000_000_000n
+ * @example parseOsString(" 00100 ")    // => 100n
  *
  * @param osString - OS amount as a decimal integer string.
  * @returns OS amount as `bigint`.
+ * @throws When `osString` is longer than {@link AMOUNT_TEXT_MAX} characters.
  */
 export function parseOsString(osString: string): bigint {
-    return BigInt(osString)
+    assertAmountTextLength(osString)
+    const trimmed = osString.trim()
+    if (!/^[+-]?\d+$/.test(trimmed)) {
+        throw new Error(
+            `parseOsString: OS amounts must be whole numbers (base-10 integer strings); got ${formatInvalidOsString(osString)}`,
+        )
+    }
+    return BigInt(trimmed)
+}
+
+/** Maximum number of input characters echoed in an invalid-value error. */
+const INVALID_OS_PREVIEW_LENGTH = 32
+
+/**
+ * Render a bounded, log-safe preview of an invalid `parseOsString` input.
+ *
+ * The slice happens **before** escaping so a multi-megabyte value cannot
+ * allocate a multi-megabyte diagnostic. Control and line-separator
+ * characters are replaced with `?` so caller-supplied bytes cannot alter
+ * or forge log lines. When the value is truncated its original length is
+ * appended, which keeps a long invalid value diagnosable without echoing
+ * all of it.
+ *
+ * @internal
+ */
+function formatInvalidOsString(value: string): string {
+    const truncated = value.length > INVALID_OS_PREVIEW_LENGTH
+    const head = truncated
+        ? value.slice(0, INVALID_OS_PREVIEW_LENGTH)
+        : value
+    const escaped = head
+        .replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, "?")
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"')
+    return truncated
+        ? `"${escaped}..." (length ${value.length})`
+        : `"${escaped}"`
+}
+
+function assertAmountTextLength(value: unknown): void {
+    if (typeof value === "string" && value.length > AMOUNT_TEXT_MAX) {
+        throw new Error(`amount text is longer than ${AMOUNT_TEXT_MAX} characters`)
+    }
 }
 
 /**

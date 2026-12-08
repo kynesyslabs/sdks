@@ -22,6 +22,13 @@ import { assertValidNonce } from "@/utils"
  * reserved nonce is consumed at build time; if that transaction never lands
  * the counter runs ahead of the chain, so callers should {@link reset} the
  * address after a nonce-rejection so the next reservation reseeds.
+ *
+ * A submission whose acknowledgement was lost stays outstanding
+ * ({@link noteUnknown}). The next {@link reserve} repeats that nonce instead
+ * of allocating another one, so a retry cannot spend twice while the first
+ * copy may still land. {@link release} gives that nonce back after a
+ * definitive 4xx refusal, which is the one outcome that proves the node
+ * did not accept it.
  */
 export class NonceManager {
     /** Next nonce to hand out per address (absent = not yet seeded). */
@@ -34,6 +41,18 @@ export class NonceManager {
      * now-stale seed back into `next`.
      */
     private readonly epoch = new Map<string, number>()
+    /** Nonces this manager has handed out and not yet accepted or released. */
+    private readonly issued = new Map<string, Set<number>>()
+    /**
+     * Submissions that may already be at the node. {@link reserve} repeats
+     * the smallest of these instead of allocating a fresh nonce.
+     */
+    private readonly unknown = new Map<string, Set<number>>()
+    /**
+     * Nonces the node refused. Handed out again, ahead of {@link next}, so a
+     * refusal does not open a gap.
+     */
+    private readonly reusable = new Map<string, Set<number>>()
 
     /**
      * Reserve the next nonce for `address`, serialized against other
@@ -42,6 +61,9 @@ export class NonceManager {
      * for the address — the confirmed on-chain nonce plus one
      * (`Demos.getAddressNonce(address) + 1`). Subsequent reservations increment
      * locally, which is what keeps concurrent sends from colliding.
+     *
+     * While a previous submission's outcome is unknown, this repeats that
+     * nonce instead of allocating a new one.
      */
     async reserve(
         address: string,
@@ -49,6 +71,20 @@ export class NonceManager {
     ): Promise<number> {
         const prior = this.tail.get(address) ?? Promise.resolve()
         const run = prior.then(async () => {
+            const outstanding = this.smallest(this.unknown.get(address))
+            if (outstanding !== undefined) {
+                return outstanding
+            }
+            const refused = this.takeSmallest(this.reusable.get(address))
+            if (refused !== undefined) {
+                this.rememberIssued(address, refused)
+                const current = this.next.get(address)
+                if (current === undefined || current <= refused) {
+                    this.next.set(address, refused + 1)
+                }
+                return refused
+            }
+
             let n = this.next.get(address)
             if (n === undefined) {
                 // Seed once. `fetchNext` returns the first usable nonce;
@@ -56,16 +92,19 @@ export class NonceManager {
                 // can't poison every later reservation. Subsequent
                 // reservations increment locally so rapid sends don't re-read
                 // the lagging confirmed nonce.
-                const startEpoch = this.epoch.get(address) ?? 0
-                n = assertValidNonce(await fetchNext())
-                if ((this.epoch.get(address) ?? 0) !== startEpoch) {
-                    // A reset() landed while we were fetching the seed. Honour
-                    // it: hand this value to the caller but don't cache it, so
-                    // the next reservation reseeds from the node afresh.
-                    return n
+                //
+                // A reset() that lands during the fetch bumps the epoch.
+                // Fetch again inside this same reservation and cache the
+                // value that survives. Returning the stale seed uncached
+                // would let the next caller reserve it too.
+                for (;;) {
+                    const startEpoch = this.epoch.get(address) ?? 0
+                    n = assertValidNonce(await fetchNext())
+                    if ((this.epoch.get(address) ?? 0) === startEpoch) break
                 }
             }
             this.next.set(address, n + 1)
+            this.rememberIssued(address, n)
             return n
         })
         // Swallow the tail's outcome so one rejected reservation (e.g. a
@@ -83,18 +122,58 @@ export class NonceManager {
     }
 
     /**
+     * The acknowledgement for `nonce` was lost, or the transport cannot say
+     * whether the node accepted it. The next {@link reserve} for `address`
+     * repeats `nonce` until {@link accept} or {@link release}.
+     *
+     * A nonce this manager did not issue is ignored, so an explicit
+     * `options.nonce` cannot pin the local counter.
+     */
+    noteUnknown(address: string, nonce: number): void {
+        if (!this.issued.get(address)?.has(nonce)) return
+        this.reusable.get(address)?.delete(nonce)
+        this.setAdd(this.unknown, address, nonce)
+    }
+
+    /**
+     * The node refused `nonce` with a definitive 4xx. The nonce was not
+     * consumed, so the next {@link reserve} can issue it again.
+     */
+    release(address: string, nonce: number): void {
+        if (!this.issued.get(address)?.delete(nonce)) return
+        this.unknown.get(address)?.delete(nonce)
+        this.setAdd(this.reusable, address, nonce)
+    }
+
+    /**
+     * The node accepted `nonce`. It stays consumed: drop any outstanding
+     * mark so the counter can move on.
+     */
+    accept(address: string, nonce: number): void {
+        this.issued.get(address)?.delete(nonce)
+        this.unknown.get(address)?.delete(nonce)
+        this.reusable.get(address)?.delete(nonce)
+    }
+
+    /**
      * Drop local state for `address` so the next {@link reserve} reseeds from
      * the node. Call after a broadcast fails with a nonce error, or when
      * another client may have sent from the same address.
      */
     reset(address: string): void {
         this.next.delete(address)
+        this.issued.delete(address)
+        this.unknown.delete(address)
+        this.reusable.delete(address)
         this.epoch.set(address, (this.epoch.get(address) ?? 0) + 1)
     }
 
     /** Drop local state for every address. */
     resetAll(): void {
         this.next.clear()
+        this.issued.clear()
+        this.unknown.clear()
+        this.reusable.clear()
         // Bump the epoch of every address seen so far (the tail retains them)
         // so any in-flight reservation reseeds instead of writing stale state.
         for (const address of this.tail.keys()) {
@@ -107,6 +186,9 @@ export class NonceManager {
      * {@link reserve} returns exactly `nextNonce`.
      */
     seed(address: string, nextNonce: number): void {
+        this.issued.delete(address)
+        this.unknown.delete(address)
+        this.reusable.delete(address)
         this.next.set(address, assertValidNonce(nextNonce))
     }
 
@@ -115,6 +197,41 @@ export class NonceManager {
      * `undefined` if the address has not been seeded yet.
      */
     peek(address: string): number | undefined {
-        return this.next.get(address)
+        return (
+            this.smallest(this.unknown.get(address)) ??
+            this.smallest(this.reusable.get(address)) ??
+            this.next.get(address)
+        )
+    }
+
+    private rememberIssued(address: string, nonce: number): void {
+        this.setAdd(this.issued, address, nonce)
+    }
+
+    private setAdd(
+        map: Map<string, Set<number>>,
+        address: string,
+        nonce: number,
+    ): void {
+        let set = map.get(address)
+        if (!set) {
+            set = new Set()
+            map.set(address, set)
+        }
+        set.add(nonce)
+    }
+
+    private smallest(set: Set<number> | undefined): number | undefined {
+        if (!set || set.size === 0) return undefined
+        let min = Infinity
+        for (const n of set) if (n < min) min = n
+        return min
+    }
+
+    private takeSmallest(set: Set<number> | undefined): number | undefined {
+        const min = this.smallest(set)
+        if (min === undefined || !set) return undefined
+        set.delete(min)
+        return min
     }
 }

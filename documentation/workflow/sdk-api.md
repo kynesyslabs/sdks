@@ -3,13 +3,13 @@
 Start by creating a DemoScript builder instance.
 
 ```ts
-import { DemosWork } from "@kynesyslabs/demosdk-beta/demoswork"
+import { DemosWork } from "@kynesyslabs/demosdk/demoswork"
 
 const work = new DemosWork()
 ```
 
 > [!TIP]
-> All imports used here come from `@kynesyslabs/demosdk-beta/demoswork`
+> All imports used here come from `@kynesyslabs/demosdk/demoswork`
 
 ## Steps
 
@@ -22,7 +22,7 @@ A step can be likened to a single statements in programming. There are 3 types o
 You can create each of these types using the prepare methods provided by the module:
 
 ```ts
-const xmStep = prepareXmStep( ... ) // pass an XmScript
+const xmStep = prepareXMStep( ... ) // pass an XmScript
 const web2Step = prepareWeb2Step(
      "POST",
     "https://icanhazip.com",
@@ -44,12 +44,14 @@ An operation can be likened to a function in programming.
 This operation enables you to simply group steps or operations together in an ordered manner.
 
 ```ts
-const operation = BaseOperation()
-operation.addWork(xmStep, web2Step, someOperation, ...)
+const operation = new BaseOperation()
+operation.addWork(xmStep, web2Step, someOperation)
+```
 
-// OR
+Or pass the same items to the constructor:
 
-const operation = BaseOperation(xmStep, web2Step, someOperation, ...)
+```ts
+const operation = new BaseOperation(xmStep, web2Step, someOperation)
 ```
 
 ### Conditional operation

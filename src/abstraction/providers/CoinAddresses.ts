@@ -62,6 +62,22 @@ export type ChainType =
  */
 export type SupportedChain = `${BaseChain}_${NetworkType}`
 
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
+
+/**
+ * Unknown book entries are stored as "" (a leftover zero address means the
+ * same thing). Both are missing, so callers must not treat them as spendable.
+ */
+export function spendableTokenAddress(address?: string): string | false {
+    if (!address) {
+        return false
+    }
+    if (address.toLowerCase() === ZERO_ADDRESS) {
+        return false
+    }
+    return address
+}
+
 /**
  * Token addresses for various chains
  */
@@ -119,19 +135,19 @@ export const tokenAddresses = {
         wrapped: {
             ethereum: {
                 mainnet: "0x39fBBABf11738317a448031930706cd3e612e1B9",
-                testnet: "0x0000000000000000000000000000000000000000", // TODO: Need to verify Sepolia wXRP address
+                testnet: "", // TODO: Need to verify Sepolia wXRP address
             },
             bsc: {
                 mainnet: "0x1D2F0da169ceB9fC7B3144628dB156f3F6c60dBE",
-                testnet: "0x0000000000000000000000000000000000000000", // TODO: Need to verify BSC testnet wXRP address
+                testnet: "", // TODO: Need to verify BSC testnet wXRP address
             },
             arbitrum: {
-                mainnet: "0x0000000000000000000000000000000000000000", // TODO: Need to verify Arbitrum wXRP address
-                testnet: "0x0000000000000000000000000000000000000000", // TODO: Need to verify Arbitrum Sepolia wXRP address
+                mainnet: "", // TODO: Need to verify Arbitrum wXRP address
+                testnet: "", // TODO: Need to verify Arbitrum Sepolia wXRP address
             },
             optimism: {
-                mainnet: "0x0000000000000000000000000000000000000000", // TODO: Need to verify Optimism wXRP address
-                testnet: "0x0000000000000000000000000000000000000000", // TODO: Need to verify Optimism Sepolia wXRP address
+                mainnet: "", // TODO: Need to verify Optimism wXRP address
+                testnet: "", // TODO: Need to verify Optimism Sepolia wXRP address
             },
         },
     },
@@ -197,7 +213,7 @@ export const tokenAddresses = {
         },
         optimism: {
             mainnet: "0x7F5c764cBc14f9669B88837ca1490cCa17c31607",
-            testnet: "0x0000000000000000000000000000000000000000", //TODO: Cannot verify this address on Sepolia
+            testnet: "", //TODO: Cannot verify this address on Sepolia
         },
         // Non-EVM chains
         solana: {
@@ -228,11 +244,11 @@ export const tokenAddresses = {
         },
         arbitrum: {
             mainnet: "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9",
-            testnet: "0x0000000000000000000000000000000000000000", //TODO: Cannot verify this address on Sepolia
+            testnet: "", //TODO: Cannot verify this address on Sepolia
         },
         optimism: {
             mainnet: "0x94b008aA00579c1307B0EF2c499aD98a8ce58e58",
-            testnet: "0x0000000000000000000000000000000000000000", // TODO: Cannot verify this address on Sepolia
+            testnet: "", // TODO: Cannot verify this address on Sepolia
         },
         // Non-EVM chains
         solana: {

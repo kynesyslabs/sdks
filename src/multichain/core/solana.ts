@@ -21,6 +21,7 @@ import {
 import nacl from "tweetnacl"
 import naclUtil from "tweetnacl-util"
 
+import BigNumber from "bignumber.js"
 import base58 from "bs58"
 import * as bip39 from "bip39"
 import { HDKey } from "micro-ed25519-hdkey"
@@ -35,8 +36,66 @@ import {
 } from "./types/interfaces"
 import { required } from "./utils"
 import { sign } from "@ton/crypto"
+import { InvalidAmountError, InvalidChainAddressError, InvalidChainKeyError } from "./chainErrors"
+import { assertNonEmptySecret, assertRpcReady, rethrowChainGuard, verifyInputWithinBounds } from "./chainGuards"
+import { createBoundedFetch } from "./rpcLimits"
 
 const { decodeBase64, decodeUTF8, encodeBase64 } = naclUtil
+const MAX_TRANSFER_LAMPORTS = ((1n << 64n) - 1n).toString()
+const solanaRpcFetch = createBoundedFetch("solana")
+
+function assertSolanaAddress(address: string | PublicKey): PublicKey {
+    if (address instanceof PublicKey) {
+        if (address.equals(PublicKey.default)) {
+            throw new InvalidChainAddressError(
+                "solana",
+                "Solana address is the zero address",
+            )
+        }
+        return address
+    }
+    if (typeof address !== "string" || address.trim() === "") {
+        throw new InvalidChainAddressError("solana", "Solana address is empty")
+    }
+    let key: PublicKey
+    try {
+        key = new PublicKey(address.trim())
+    } catch {
+        throw new InvalidChainAddressError("solana", "Solana address is invalid")
+    }
+    if (key.equals(PublicKey.default)) {
+        throw new InvalidChainAddressError(
+            "solana",
+            "Solana address is the zero address",
+        )
+    }
+    return key
+}
+
+function assertSolanaLamports(amount: number | string): bigint {
+    const lamports = new BigNumber(amount).times(LAMPORTS_PER_SOL)
+    if (
+        !lamports.isFinite() ||
+        !lamports.isInteger() ||
+        lamports.lte(0) ||
+        lamports.gt(MAX_TRANSFER_LAMPORTS)
+    ) {
+        throw new InvalidAmountError(
+            "solana",
+            "SOL payment amount must be a positive whole number of lamports in the u64 range",
+        )
+    }
+    return BigInt(lamports.toFixed())
+}
+
+function keypairFromBase58(secret: string): Keypair {
+    try {
+        return Keypair.fromSecretKey(base58.decode(secret))
+    } catch (error) {
+        rethrowChainGuard(error)
+        throw new InvalidChainKeyError("solana", "Solana private key is invalid")
+    }
+}
 
 /* LICENSE
 
@@ -74,10 +133,15 @@ export class SOLANA extends DefaultChain implements SolanaDefaultChain {
         this.rpc_url = rpc_url
         this.provider = new Connection(this.rpc_url, {
             confirmTransactionInitialTimeout: 15000,
+            fetch: solanaRpcFetch,
         })
     }
 
     async connect() {
+        if (!this.rpc_url || !this.provider) {
+            this.connected = false
+            return false
+        }
         try {
             const version = await this.provider.getVersion()
             this.connected = Number.isInteger(version["feature-set"])
@@ -104,31 +168,40 @@ export class SOLANA extends DefaultChain implements SolanaDefaultChain {
     }
     // ANCHOR Public methods
     async connectWallet(privateKey: string, accountIndex: number = 0) {
-        privateKey = privateKey.trim()
+        const secret = assertNonEmptySecret(
+            "solana",
+            privateKey,
+            "Solana private key",
+        )
 
-        // INFO: Check if the input is a mnemonic phrase (contains spaces)
-        const isMnemonic = privateKey.includes(" ")
+        try {
+            // INFO: Check if the input is a mnemonic phrase (contains spaces)
+            const isMnemonic = secret.includes(" ")
 
-        // INFO: Derive as BIP44 format
-        if (isMnemonic) {
-            // INFO: Convert mnemonic to seed using BIP39
-            const seed = bip39.mnemonicToSeedSync(privateKey, "")
-            // INFO: Create HD key from master seed
-            const hd = HDKey.fromMasterSeed(seed.toString("hex"))
-            // INFO: Derive keypair using Solana BIP44 path: m/44'/501'/{accountIndex}'/0'
-            const path = `m/44'/501'/${accountIndex}'/0'`
-            this.wallet = Keypair.fromSeed(hd.derive(path).privateKey)
+            // INFO: Derive as BIP44 format
+            if (isMnemonic) {
+                // INFO: Convert mnemonic to seed using BIP39
+                const seed = bip39.mnemonicToSeedSync(secret, "")
+                // INFO: Create HD key from master seed
+                const hd = HDKey.fromMasterSeed(seed.toString("hex"))
+                // INFO: Derive keypair using Solana BIP44 path: m/44'/501'/{accountIndex}'/0'
+                const path = `m/44'/501'/${accountIndex}'/0'`
+                this.wallet = Keypair.fromSeed(hd.derive(path).privateKey)
+                return this.wallet
+            }
+
+            // INFO: Treat as base58 encoded private key
+            this.wallet = keypairFromBase58(secret)
             return this.wallet
+        } catch (error) {
+            rethrowChainGuard(error)
+            throw new InvalidChainKeyError("solana", "Solana private key is invalid")
         }
-
-        // INFO: Treat as base58 encoded private key
-        const pkBuffer = base58.decode(privateKey)
-        this.wallet = Keypair.fromSecretKey(pkBuffer)
-        return this.wallet
     }
 
     async getBalance(address: string) {
-        const publicKey = new PublicKey(address)
+        const publicKey = assertSolanaAddress(address)
+        assertRpcReady("solana", this.rpc_url, this.provider)
         const balance = await this.provider.getBalance(publicKey)
         return balance.toString()
     }
@@ -138,14 +211,15 @@ export class SOLANA extends DefaultChain implements SolanaDefaultChain {
         message: string,
         options?: { privateKey?: string },
     ): Promise<string> {
+        if (options?.privateKey !== undefined) {
+            assertNonEmptySecret("solana", options.privateKey, "Solana private key")
+        }
         required(this.wallet || options?.privateKey, "Wallet not connected")
         // Encoding the message
         const messageBytes = decodeUTF8(message)
         let signers = [this.wallet]
         if (options?.privateKey) {
-            const privateKeyBuffer = base58.decode(options.privateKey)
-            const keypair = Keypair.fromSecretKey(privateKeyBuffer)
-            signers = [keypair]
+            signers = [keypairFromBase58(options.privateKey.trim())]
         }
         // Signing the message
         const signedBytes = nacl.sign.detached(
@@ -161,6 +235,7 @@ export class SOLANA extends DefaultChain implements SolanaDefaultChain {
         signature: string,
         publicKey: string,
     ): Promise<boolean> {
+        if (!verifyInputWithinBounds(message, signature, publicKey)) return false
         // converting base58 to bytes
         const messageBytes = decodeUTF8(message)
         const publicKeyBytes = base58.decode(publicKey)
@@ -190,6 +265,9 @@ export class SOLANA extends DefaultChain implements SolanaDefaultChain {
         transactions: VersionedTransaction[],
         options?: SignTxOptions,
     ) {
+        if (options?.privateKey !== undefined) {
+            assertNonEmptySecret("solana", options.privateKey, "Solana private key")
+        }
         required(
             this.wallet || (options && options.privateKey),
             "Wallet not connected",
@@ -197,9 +275,7 @@ export class SOLANA extends DefaultChain implements SolanaDefaultChain {
         let signers = [this.wallet]
 
         if (options && options.privateKey) {
-            const privateKeyBuffer = base58.decode(options.privateKey)
-            const keypair = Keypair.fromSecretKey(privateKeyBuffer)
-            signers = [keypair]
+            signers = [keypairFromBase58(options.privateKey.trim())]
         }
 
         return transactions.map(tx => {
@@ -236,15 +312,27 @@ export class SOLANA extends DefaultChain implements SolanaDefaultChain {
     }
 
     async preparePays(payments: IPayParams[], options?: SignTxOptions) {
+        const destinations = payments.map(payment => ({
+            toPubkey: assertSolanaAddress(payment.address),
+            lamports: assertSolanaLamports(payment.amount),
+        }))
+        if (options?.privateKey !== undefined) {
+            assertNonEmptySecret("solana", options.privateKey, "Solana private key")
+        }
+        assertRpcReady("solana", this.rpc_url, this.provider)
+        required(
+            this.wallet || options?.privateKey,
+            "Wallet not connected",
+        )
+
         const blockInfo = await this.provider.getLatestBlockhash()
 
-        const transactions = payments.map(payment => {
+        const transactions = destinations.map(payment => {
             // create a transfer instruction
             const transferIx = SystemProgram.transfer({
                 fromPubkey: this.wallet.publicKey,
-                toPubkey: new PublicKey(payment.address),
-                lamports:
-                    parseFloat(payment.amount as string) * LAMPORTS_PER_SOL,
+                toPubkey: payment.toPubkey,
+                lamports: payment.lamports,
             })
 
             // compile the instruction into a message
@@ -264,6 +352,7 @@ export class SOLANA extends DefaultChain implements SolanaDefaultChain {
 
     // SECTION: Programs
     async getProgramIdl(programId: Address) {
+        assertRpcReady("solana", this.rpc_url, this.provider)
         const provider = {
             connection: this.provider,
         }
@@ -276,6 +365,7 @@ export class SOLANA extends DefaultChain implements SolanaDefaultChain {
         address: Address,
         options: SolanaReadAccountDataOptions,
     ) {
+        assertRpcReady("solana", this.rpc_url, this.provider)
         let programId = options.programId
         let idl = options.idl as Idl
 
@@ -302,6 +392,7 @@ export class SOLANA extends DefaultChain implements SolanaDefaultChain {
     }
 
     async runAnchorProgram(programId: string, params: SolanarunProgramParams) {
+        assertRpcReady("solana", this.rpc_url, this.provider)
         // REVIEW: Do we need to connect our wallet with the anchor provider?
         const pid = new PublicKey(programId)
         // @ts-ignore
@@ -340,6 +431,7 @@ export class SOLANA extends DefaultChain implements SolanaDefaultChain {
     }
 
     async runRawProgram(programId: Address, params: SolanaRunRawProgramParams) {
+        assertRpcReady("solana", this.rpc_url, this.provider)
         // INFO: Set fee payer
         const tx = new Transaction({
             feePayer: params.feePayer,

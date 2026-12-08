@@ -18,11 +18,18 @@ const jestConfig: JestConfigWithTsJest = {
 	preset: 'ts-jest',
 	roots: ['<rootDir>'],
 	modulePaths: ['./'],
-	transform: { '^.+\\.(t|j)s?$': 'ts-jest' },
+	transform: {
+		// See jest.native-transformer.cjs. This pattern must stay ahead of
+		// the ts-jest pattern so the native package is not typechecked with
+		// the root tsconfig.
+		'packages/demos-native/.+\\.ts$': '<rootDir>/jest.native-transformer.cjs',
+		'^.+\\.(t|j)s?$': 'ts-jest',
+	},
 
-	// Transform ESM-only packages from node_modules
+	// Transform ESM-only packages from node_modules, including copies nested
+	// under another package (for example xrpl > @xrplf/isomorphic > @noble/hashes)
 	transformIgnorePatterns: [
-		'node_modules/(?!(@scure|@noble)/)'
+		'node_modules/(?!(?:.*/node_modules/)?(?:@scure|@noble)/)'
 	],
 
 	// INFO: Tests involving ledger lookups need this

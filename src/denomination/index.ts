@@ -14,6 +14,7 @@ export {
     OS_PER_DEM,
     MIN_AMOUNT_OS,
     ZERO_OS,
+    AMOUNT_TEXT_MAX,
 } from "./constants"
 
 export {
@@ -33,4 +34,8 @@ export { serializeTransactionContent } from "./serializerGate"
 // REVIEW: P4 commit 3 — fork-detection types mirroring the node's
 // `forkHandlers.ts` response shape.
 export type { ForkStatus, NetworkInfo } from "./networkInfo"
-export { SubDemPrecisionError, isNftValidatorGatingActive } from "./networkInfo"
+export {
+    NetworkInfoUnavailableError,
+    SubDemPrecisionError,
+    isNftValidatorGatingActive,
+} from "./networkInfo"

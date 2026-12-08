@@ -19,7 +19,7 @@
  */
 
 import type { ChannelMessage, ChannelMessageType } from "./types"
-import type { ClaimReference } from "../../identity/cci"
+import { parseClaimRef, type ClaimReference } from "../../identity/cci"
 import { envelopeHashHex, stripChannelMessageSignature } from "./canonical"
 import {
     canonicalRfqMembers,
@@ -84,10 +84,55 @@ export interface RfqSessionOpts {
         body: unknown
         repliesTo?: number
     }) => Promise<ChannelMessage>
-    /** Fired on every state transition (including the terminal one). */
+    /** Fired on each state transition, after settled persistence for outgoing actions. */
     onStateChange?: (outcome: RfqOutcome) => void
-    /** Fired when a fresh proposal (offer/counter) lands, ours or theirs. */
+    /** Fired on a fresh proposal, after settled persistence for outgoing proposals. */
     onProposal?: (proposal: StandingProposal) => void
+    /**
+     * Write-ahead persistence hook (see `ChannelSessionOpts.persist`). It is
+     * awaited with a snapshot carrying a `pending` marker BEFORE each outbound
+     * message leaves, and again with the settled snapshot after the local
+     * transition. This closes the crash window between a terminal send (accept/
+     * reject/abort) reaching the peer and the local settle, which would
+     * otherwise let a restore re-open an already accepted deal. The hook must
+     * write the snapshot durably, integrity-protected and atomic with the
+     * matching `ChannelSession` snapshot, before it resolves.
+     */
+    persist?: (snapshot: RfqSessionSnapshot) => void | Promise<void>
+}
+
+/**
+ * A serializable snapshot of an `RfqSession`'s state, for restart recovery.
+ * It carries only plain data — the `send` callback and the lifecycle hooks
+ * are NOT captured and must be re-supplied to `RfqSession.restore()`. The
+ * opaque `terms` on each proposal are passed through as-is, so the caller is
+ * responsible for them being serializable if the snapshot is persisted.
+ */
+export interface RfqSessionSnapshot {
+    channelId?: string
+    members?: ClaimReference[]
+    me: ClaimReference
+    state: RfqState
+    /** The proposal currently on the table, or null. */
+    standing: StandingProposal | null
+    /** Every proposal seen so far, so a restored `accept` can resolve terms. */
+    proposals: StandingProposal[]
+    outcome: RfqOutcome
+    /**
+     * Whether the session was released (`close()`) when the snapshot was taken.
+     * A closed session ignores all further traffic and refuses every action, so
+     * it must restore closed rather than re-opening. Optional for backward
+     * compatibility with snapshots taken before this field existed.
+     */
+    closed?: boolean
+    /**
+     * Set while an outbound message is mid-flight: persisted (write-ahead)
+     * before the message leaves, cleared once the local transition settles. A
+     * snapshot restored with it present means a send may already have reached
+     * the peer, so `restore()` fails closed — it restores the session closed and
+     * refuses to re-drive or re-open the negotiation.
+     */
+    pending?: { type: ChannelMessageType }
 }
 
 const RFQ_TYPES: ReadonlySet<ChannelMessageType> = new Set<ChannelMessageType>([
@@ -98,6 +143,14 @@ const RFQ_TYPES: ReadonlySet<ChannelMessageType> = new Set<ChannelMessageType>([
     "abort",
 ])
 
+/** The valid CH-5 states a restored snapshot may carry. */
+const RFQ_STATES: ReadonlySet<RfqState> = new Set<RfqState>([
+    "open",
+    "accepted",
+    "rejected",
+    "aborted",
+])
+
 export class RfqSession {
     private readonly channelId: string | undefined
     private readonly members: ReadonlyArray<ClaimReference> | undefined
@@ -105,8 +158,14 @@ export class RfqSession {
     private readonly sendFn: RfqSessionOpts["send"]
     private readonly onStateChange?: (o: RfqOutcome) => void
     private readonly onProposal?: (p: StandingProposal) => void
+    private readonly persist:
+        | ((snapshot: RfqSessionSnapshot) => void | Promise<void>)
+        | undefined
 
     private _state: RfqState = "open"
+    private _closed = false
+    /** Covers write-ahead persistence, delivery, local transition and settled persistence. */
+    private _pending = false
     private _standing: StandingProposal | null = null
     /** Every proposal seen, by sequence — so `accept` can resolve its terms. */
     private readonly proposals = new Map<number, StandingProposal>()
@@ -127,6 +186,31 @@ export class RfqSession {
         this.sendFn = opts.send
         this.onStateChange = opts.onStateChange
         this.onProposal = opts.onProposal
+        this.persist = opts.persist
+    }
+
+    /** The current state as a plain snapshot object, with an optional
+     * `pending` marker. Shared by `checkpoint()` and the write-ahead persists;
+     * it does NOT enforce the `_pending` guard, so only `checkpoint()` exposes
+     * it publicly. */
+    private snapshotData(pending?: { type: ChannelMessageType }): RfqSessionSnapshot {
+        return {
+            ...(this.channelId !== undefined && { channelId: this.channelId }),
+            ...(this.members !== undefined && { members: [...this.members] }),
+            me: this.me,
+            state: this._state,
+            standing: this._standing,
+            proposals: [...this.proposals.values()],
+            outcome: this._outcome,
+            closed: this._closed,
+            ...(pending !== undefined && { pending }),
+        }
+    }
+
+    /** Persist the settled state after an outbound transition, clearing the
+     * write-ahead `pending` marker. No-op without a `persist` hook. */
+    private async persistSettled(): Promise<void> {
+        if (this.persist) await this.persist(this.snapshotData())
     }
 
     get state(): RfqState {
@@ -138,6 +222,156 @@ export class RfqSession {
     }
     outcome(): RfqOutcome {
         return this._outcome
+    }
+
+    /**
+     * Capture the negotiation's state for restart recovery. Persist the result
+     * and rebuild from it with `restore()` after a crash. The proposal list is
+     * copied so later proposals don't mutate an already-persisted snapshot.
+     * Allowed after `close()` so a final state can still be recorded.
+     *
+     * The snapshot MUST be stored integrity-protected and written atomically
+     * together with the matching `ChannelSession` snapshot, so the two never
+     * disagree after a crash. For live write-ahead durability prefer the
+     * `persist` hook (see `RfqSessionOpts.persist`) over polling `checkpoint()`.
+     */
+    checkpoint(): RfqSessionSnapshot {
+        // A checkpoint must not overwrite either write belonging to an active
+        // action. The peer may already have received a terminal message.
+        if (this._pending)
+            throw new Error(
+                "RfqSession: cannot checkpoint while a send is in flight",
+            )
+        return this.snapshotData()
+    }
+
+    /**
+     * Rebuild a negotiation from a `checkpoint()` snapshot. The `send`
+     * callback, lifecycle hooks and `persist` hook are re-injected — they are
+     * not part of the snapshot. The restored session resumes in its exact prior
+     * state, so a negotiation that had already settled stays terminal and
+     * cannot be re-driven.
+     *
+     * The snapshot is UNTRUSTED: its state and outcome enums, the standing
+     * proposal's membership in the proposal list, each proposal's shape and
+     * sequence uniqueness, and the outcome matching the recorded state are all
+     * re-validated here; a mismatch refuses the restore. A snapshot with a
+     * write-ahead `pending` marker (a send was mid-flight at the crash) is
+     * restored CLOSED and cannot be re-driven.
+     */
+    static restore(
+        snapshot: RfqSessionSnapshot,
+        opts: Pick<
+            RfqSessionOpts,
+            "send" | "onStateChange" | "onProposal" | "persist"
+        >,
+    ): RfqSession {
+        if (!snapshot || typeof snapshot !== "object")
+            throw new Error("RfqSession.restore: snapshot required")
+        if (!Array.isArray(snapshot.proposals))
+            throw new Error("RfqSession.restore: proposals must be an array")
+        if (!RFQ_STATES.has(snapshot.state))
+            throw new Error(
+                `RfqSession.restore: invalid state ${String(snapshot.state)}`,
+            )
+        if (
+            !snapshot.outcome ||
+            typeof snapshot.outcome !== "object" ||
+            snapshot.outcome.state !== snapshot.state
+        )
+            throw new Error(
+                "RfqSession.restore: outcome missing or does not match the recorded state",
+            )
+
+        // Re-validate the proposal list: each a well-formed proposal with a
+        // unique positive sequence.
+        const isMessageHash = (value: unknown): boolean =>
+            typeof value === "string" && /^[0-9a-f]{64}$/.test(value)
+        parseClaimRef(snapshot.me)
+        const seenSequences = new Set<number>()
+        for (const proposal of snapshot.proposals) {
+            if (!proposal || typeof proposal !== "object")
+                throw new Error("RfqSession.restore: malformed proposal entry")
+            if (
+                !Number.isInteger(proposal.sequence) ||
+                proposal.sequence < 1
+            )
+                throw new Error(
+                    `RfqSession.restore: invalid proposal sequence ${proposal.sequence}`,
+                )
+            parseClaimRef(proposal.sender)
+            if (
+                typeof proposal.channelId !== "string" || !proposal.channelId ||
+                (snapshot.channelId !== undefined && proposal.channelId !== snapshot.channelId) ||
+                !isMessageHash(proposal.messageHash) ||
+                (snapshot.members && !isRfqMember(snapshot.members, proposal.sender))
+            )
+                throw new Error("RfqSession.restore: invalid proposal metadata")
+            if (seenSequences.has(proposal.sequence))
+                throw new Error(
+                    `RfqSession.restore: duplicate proposal sequence ${proposal.sequence}`,
+                )
+            seenSequences.add(proposal.sequence)
+        }
+        // The standing proposal, when set, must be one of the recorded
+        // proposals (same sequence and identity) — not an injected one.
+        const latest = snapshot.proposals[snapshot.proposals.length - 1]
+        const standing = snapshot.standing
+        const standingMatches = latest
+            ? standing &&
+              latest.sequence === standing.sequence &&
+              latest.messageHash === standing.messageHash &&
+              latest.channelId === standing.channelId &&
+              latest.sender === standing.sender
+            : standing === null
+        if (!standingMatches)
+            throw new Error(
+                "RfqSession.restore: standing proposal is not in the proposal list or is stale",
+            )
+        let outcome = snapshot.outcome
+        if (outcome.state === "accepted") {
+            const accepted = snapshot.proposals.find(p => p.sequence === outcome.acceptedSequence)
+            if (
+                !accepted ||
+                outcome.channelId !== accepted.channelId ||
+                outcome.acceptedProposalHash !== accepted.messageHash ||
+                !isMessageHash(outcome.acceptMessageHash)
+            )
+                throw new Error("RfqSession.restore: invalid accepted proposal reference")
+            // Terms are opaque. Resolve repeated copies from the recorded proposal.
+            outcome = { ...outcome, agreedTerms: accepted.terms }
+        }
+
+        const session = new RfqSession({
+            channelId: snapshot.channelId,
+            members: snapshot.members,
+            me: snapshot.me,
+            send: opts.send,
+            onStateChange: opts.onStateChange,
+            onProposal: opts.onProposal,
+            ...(opts.persist !== undefined && { persist: opts.persist }),
+        })
+        session._state = snapshot.state
+        session._standing = latest ? { ...snapshot.standing, ...latest } : null
+        for (const proposal of snapshot.proposals)
+            session.proposals.set(proposal.sequence, proposal)
+        session._outcome = outcome
+        // A send was in flight when the snapshot was taken: fail closed so a
+        // restart never re-drives it or re-opens an accepted deal.
+        session._closed = snapshot.closed === true || snapshot.pending !== undefined
+        return session
+    }
+
+    /**
+     * Release the session. After `close()` no further offer/counter/accept/
+     * reject/abort is allowed and inbound messages are ignored; `outcome()`
+     * still reads the state. A send already handed to the transport finishes
+     * its transition. Until then, `checkpoint()` and overlapping outbound
+     * actions are refused. Closing is idempotent and releases the session
+     * locally, independently of the negotiated outcome.
+     */
+    close(): void {
+        this._closed = true
     }
 
     /** Open a negotiation with the first proposal. */
@@ -173,31 +407,33 @@ export class RfqSession {
             )
         const accepted = this._standing
         const body: RfqAcceptBody = { acceptedSequence: accepted.sequence }
-        const msg = await this.sendFn({
-            type: "accept",
-            body,
-            repliesTo: accepted.sequence,
-        })
-        this.settleAccepted(accepted, msg)
-        return msg
+        return this.trackSend(
+            { type: "accept", body, repliesTo: accepted.sequence },
+            msg => this.settleAccepted(accepted, msg),
+            this.onStateChange,
+        )
     }
 
     /** Reject the negotiation — terminal (CH-5). */
     async reject(reason?: string): Promise<ChannelMessage> {
         this.assertOpen("reject")
         const body: RfqEndBody = reason ? { reason } : {}
-        const msg = await this.sendFn({ type: "reject", body })
-        this.settle({ state: "rejected", reason })
-        return msg
+        return this.trackSend(
+            { type: "reject", body },
+            () => this.settle({ state: "rejected", reason }),
+            this.onStateChange,
+        )
     }
 
     /** Abort the negotiation — terminal (CH-5). */
     async abort(reason?: string): Promise<ChannelMessage> {
         this.assertOpen("abort")
         const body: RfqEndBody = reason ? { reason } : {}
-        const msg = await this.sendFn({ type: "abort", body })
-        this.settle({ state: "aborted", reason })
-        return msg
+        return this.trackSend(
+            { type: "abort", body },
+            () => this.settle({ state: "aborted", reason }),
+            this.onStateChange,
+        )
     }
 
     /**
@@ -207,6 +443,7 @@ export class RfqSession {
      * layer can't catch (e.g. accept referencing an unknown proposal).
      */
     onIncoming(msg: ChannelMessage): void {
+        if (this._closed) return // released locally — ignore all traffic
         if (!RFQ_TYPES.has(msg.type)) return
         if (sameRfqMembers([msg.sender], [this.me])) return // own echo, already applied
         if (this._state !== "open") return // terminal — ignore trailing traffic
@@ -223,7 +460,7 @@ export class RfqSession {
                         `RfqSession: inbound offer (seq ${msg.sequence}) but a proposal already stands (seq ${this._standing.sequence})`,
                     )
                 this.acceptProposal(msg)
-                break
+                return
             }
             case "counter": {
                 // A counter replaces the standing proposal — illegal before
@@ -233,7 +470,7 @@ export class RfqSession {
                         `RfqSession: inbound counter (seq ${msg.sequence}) but no standing offer to counter`,
                     )
                 this.acceptProposal(msg)
-                break
+                return
             }
             case "accept": {
                 const seq = (msg.body as RfqAcceptBody)?.acceptedSequence
@@ -270,7 +507,10 @@ export class RfqSession {
                 })
                 break
             }
+            default:
+                return
         }
+        this.onStateChange?.(this._outcome)
     }
 
     private assertIncomingScope(msg: ChannelMessage): void {
@@ -301,32 +541,32 @@ export class RfqSession {
         repliesTo?: number,
     ): Promise<ChannelMessage> {
         const body: RfqProposalBody = { terms }
-        const msg = await this.sendFn({ type, body, repliesTo })
-        if (this.channelId && msg.channelId !== this.channelId)
-            throw new Error("RfqSession: proposal changed channel")
-        if (!sameRfqMembers([msg.sender], [this.me]))
-            throw new Error(
-                "RfqSession: proposal sender is not this session's identity",
-            )
-        if (msg.type !== type)
-            throw new Error(`RfqSession: send returned ${msg.type}, expected ${type}`)
-        const proposal: StandingProposal = {
-            channelId: msg.channelId,
-            messageHash: envelopeHashHex(stripChannelMessageSignature(msg)),
-            sequence: msg.sequence,
-            sender: this.me,
-            terms,
-        }
-        this.proposals.set(msg.sequence, proposal)
-        this._standing = proposal
-        this.onProposal?.(proposal)
-        return msg
+        return this.trackSend({ type, body, repliesTo }, msg => {
+            if (this.channelId && msg.channelId !== this.channelId)
+                throw new Error("RfqSession: proposal changed channel")
+            if (!sameRfqMembers([msg.sender], [this.me]))
+                throw new Error(
+                    "RfqSession: proposal sender is not this session's identity",
+                )
+            if (msg.type !== type)
+                throw new Error(`RfqSession: send returned ${msg.type}, expected ${type}`)
+            const proposal: StandingProposal = {
+                channelId: msg.channelId,
+                messageHash: envelopeHashHex(stripChannelMessageSignature(msg)),
+                sequence: msg.sequence,
+                sender: this.me,
+                terms,
+            }
+            this.proposals.set(msg.sequence, proposal)
+            this._standing = proposal
+            return proposal
+        }, this.onProposal)
     }
 
     private settleAccepted(
         accepted: StandingProposal,
         accept: ChannelMessage,
-    ): void {
+    ): RfqOutcome {
         if (accept.channelId !== accepted.channelId ||
             (this.channelId && accept.channelId !== this.channelId))
             throw new Error("RfqSession: acceptance changed channel")
@@ -346,7 +586,7 @@ export class RfqSession {
         const acceptMessageHash = envelopeHashHex(
             stripChannelMessageSignature(accept),
         )
-        this.settle({
+        return this.settle({
             state: "accepted",
             channelId: accepted.channelId,
             acceptedProposalHash: accepted.messageHash,
@@ -356,13 +596,46 @@ export class RfqSession {
         })
     }
 
-    private settle(outcome: RfqOutcome): void {
+    private settle(outcome: RfqOutcome): RfqOutcome {
         this._state = outcome.state
         this._outcome = outcome
-        this.onStateChange?.(outcome)
+        return outcome
+    }
+
+    /** Only one action may own the pending marker, until its settled write finishes. */
+    private async trackSend<T>(
+        opts: Parameters<RfqSessionOpts["send"]>[0],
+        apply: (msg: ChannelMessage) => T,
+        observer: ((value: T) => void) | undefined,
+    ): Promise<ChannelMessage> {
+        if (this._pending)
+            throw new Error("RfqSession: another send is in flight")
+        this._pending = true
+        let msg: ChannelMessage
+        let value: T
+        try {
+            if (this.persist) {
+                await this.persist(this.snapshotData({ type: opts.type }))
+                if (this._closed || this._state !== "open") {
+                    // No delivery started. Save the closure or peer's terminal
+                    // outcome and clear the pending marker for this action.
+                    await this.persistSettled()
+                    this.assertOpen("send")
+                }
+            }
+            msg = await this.sendFn(opts)
+            value = apply(msg)
+            if (this.persist) await this.persistSettled()
+        } finally {
+            this._pending = false
+        }
+        observer?.call(this, value)
+        return msg
     }
 
     private assertOpen(action: string): void {
+        if (this._closed)
+            throw new Error(`RfqSession: cannot ${action} — session is closed`)
         if (this._state !== "open")
             throw new Error(
                 `RfqSession: cannot ${action} — negotiation is ${this._state}`,

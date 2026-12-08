@@ -80,6 +80,8 @@ async function connectedDemos(options: NodeOptions = {}) {
             switch (message) {
                 case "getNetworkInfo":
                     return networkInfo
+                case "getLastBlockNumber":
+                    return 100
                 case "getAddressNonce":
                     return 4
                 case "getTransactionStatus":
@@ -119,7 +121,7 @@ async function connectedDemos(options: NodeOptions = {}) {
     return { demos, log, executed, sender, nodeCalls }
 }
 
-const fast = { pollIntervalMs: 1, inclusionTimeoutMs: 200 }
+const fast = { pollIntervalMs: 1 }
 
 // GCRGeneration logs every native payload it sees, proofs included.
 beforeAll(() => {
@@ -400,9 +402,9 @@ describe("attest through the prover", () => {
     }
 
     beforeEach(() => {
-        ;(globalThis as any).fetch = jest.fn(async () => ({
-            json: async () => ({ sessionId: "session-1" }),
-        }))
+        ;(globalThis as any).fetch = jest.fn(
+            async () => new Response(JSON.stringify({ sessionId: "session-1" }), { status: 200 }),
+        )
     })
     afterEach(() => {
         delete (globalThis as any).fetch

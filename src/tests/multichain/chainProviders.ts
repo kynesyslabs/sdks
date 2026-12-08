@@ -1,6 +1,19 @@
 import { getHttpEndpoint } from "@orbs-network/ton-access"
 import { clusterApiUrl } from "@solana/web3.js"
 
+/**
+ * Solana mainnet in this fixture was a dedicated RPC host. The host is a
+ * credential, so networked specs pass the whole URL in the environment.
+ */
+function solanaMainnetRpcUrl(): string {
+    const url = process.env.SOLANA_MAINNET_RPC_URL?.trim()
+    if (!url) {
+        throw new Error(
+            "SOLANA_MAINNET_RPC_URL is unset. Networked Solana mainnet specs need an RPC URL.",
+        )
+    }
+    return url
+}
 export default {
     eth: {
         // Using a public endpoint avoids auth issues during CI read-only tests
@@ -27,19 +40,21 @@ export default {
         testnet: "https://rpc.elgafar-1.stargaze-apis.com",
     },
     solana: {
-        mainnet: "https://britta-qyzo1g-fast-mainnet.helius-rpc.com",
+        get mainnet() {
+            return solanaMainnetRpcUrl()
+        },
         //TODO: Change to testnet when we have a testnet faucet
         // using devnet as testnet faucet is broken 👇
         testnet: clusterApiUrl("devnet"),
         devnet: clusterApiUrl("devnet"),
     },
     ton: {
-        mainnet: getHttpEndpoint({
-            network: "mainnet",
-        }),
-        testnet: getHttpEndpoint({
-            network: "testnet",
-        }),
+        get mainnet() {
+            return getHttpEndpoint({ network: "mainnet" })
+        },
+        get testnet() {
+            return getHttpEndpoint({ network: "testnet" })
+        },
     },
     near: {
         mainnet: "https://rpc.near.org",

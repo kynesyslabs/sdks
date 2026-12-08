@@ -15,6 +15,7 @@ import {
     type ChannelMessage,
     type ChannelTranscript,
 } from "@/l2ps/channel"
+import { useLegacyNetwork } from "../legacyNetwork"
 
 const CHANNEL = "ch-7f9a"
 
@@ -25,6 +26,7 @@ async function newConnectedDemos(): Promise<{
     const auth = new DemosWebAuth()
     await auth.create()
     const demos = new Demos()
+    useLegacyNetwork(demos)
     await demos.connectWallet(auth.keypair.privateKey as Uint8Array)
     return {
         demos,
@@ -64,6 +66,27 @@ async function buildTranscript(
         messages: [m1, m2],
         signers: [{ claim: alice.claim, demos: alice.demos }],
     })
+}
+
+/** Replace the chain calls an anchor makes so a test can feed a broadcast envelope. */
+function stubAnchorChain(demos: Demos, broadcastResult: unknown) {
+    const d = demos as any
+    const saved = {
+        sign: d.sign,
+        confirm: d.confirm,
+        broadcast: d.broadcast,
+        getAddressNonce: d.getAddressNonce,
+    }
+    const sign = jest.fn(async (tx: any) => ({ ...tx, hash: "0xanchor" }))
+    const nonce = jest.fn(async () => 0)
+    d.sign = sign
+    d.confirm = async () => ({
+        result: 200,
+        response: { data: { valid: true } },
+    })
+    d.broadcast = async () => broadcastResult
+    d.getAddressNonce = nonce
+    return { sign, nonce, restore: () => Object.assign(d, saved) }
 }
 
 describe("anchorProgramName", () => {
@@ -195,11 +218,12 @@ describe("anchorEncryptedTranscript — policy gating (WI-3)", () => {
         const l2ps = await L2PS.create()
         const broadcastSpy = jest
             .spyOn(alice.demos as any, "broadcast")
-            .mockResolvedValueOnce({ ok: true })
+            .mockResolvedValueOnce({ result: 200, response: { message: "ok" } })
         const confirmSpy = jest
             .spyOn(alice.demos as any, "confirm")
             .mockResolvedValueOnce({ ok: true })
         jest.spyOn(alice.demos as any, "getAddressNonce").mockResolvedValue(0)
+        jest.spyOn(alice.demos as any, "getLastBlockNumber").mockResolvedValue(100)
 
         const { anchorEncryptedTranscript } = await import("@/l2ps/anchor")
         const result = await anchorEncryptedTranscript({
@@ -221,6 +245,7 @@ describe("anchorEncryptedTranscript — policy gating (WI-3)", () => {
         const transcript = await buildTranscript(alice, bob)
         const l2ps = await L2PS.create()
         jest.spyOn(alice.demos as any, "getAddressNonce").mockResolvedValue(0)
+        jest.spyOn(alice.demos as any, "getLastBlockNumber").mockResolvedValue(100)
         jest.spyOn(alice.demos as any, "confirm").mockResolvedValue({ ok: true })
         jest
             .spyOn(alice.demos as any, "broadcast")
@@ -283,6 +308,68 @@ describe("anchorEncryptedTranscript — policy gating (WI-3)", () => {
             }),
         ).rejects.toThrow(/does not match/)
     })
+
+    it("treats a 4xx broadcast envelope as refused and does not report the anchor as stored", async () => {
+        const transcript = await buildTranscript(alice, bob)
+        const l2ps = await L2PS.create()
+        const chain = stubAnchorChain(alice.demos, {
+            result: 400,
+            response: "Nonce already used",
+        })
+        const { anchorEncryptedTranscript, L2psBroadcastError } = await import(
+            "@/l2ps/anchor"
+        )
+        try {
+            const err = await anchorEncryptedTranscript({
+                transcript,
+                l2ps,
+                demos: alice.demos,
+                signer: alice.claim,
+                policy: "encrypted-anchored-required",
+            }).catch(e => e)
+            expect(err).toBeInstanceOf(L2psBroadcastError)
+            expect(err.outcome).toBe("refused")
+            expect(err.txHash).toBe("0xanchor")
+            expect(err.storageAddress).toMatch(/^stor-/)
+            expect(err.message).toContain("Nonce already used")
+            expect(chain.sign).toHaveBeenCalledTimes(1)
+            expect(chain.nonce).toHaveBeenCalledTimes(1)
+        } finally {
+            chain.restore()
+        }
+    })
+
+    it("surfaces the signed hash and does not sign a fresh nonce when the broadcast outcome is unknown", async () => {
+        const transcript = await buildTranscript(alice, bob)
+        const l2ps = await L2PS.create()
+        const { anchorEncryptedTranscript, L2psBroadcastError } = await import(
+            "@/l2ps/anchor"
+        )
+        for (const reply of [
+            { result: 500, response: new Error("socket hang up") },
+            { result: 502, response: "Bad Gateway" },
+            undefined,
+        ]) {
+            const chain = stubAnchorChain(alice.demos, reply)
+            try {
+                const err = await anchorEncryptedTranscript({
+                    transcript,
+                    l2ps,
+                    demos: alice.demos,
+                    signer: alice.claim,
+                    policy: "encrypted-anchored-required",
+                }).catch(e => e)
+                expect(err).toBeInstanceOf(L2psBroadcastError)
+                expect(err.outcome).toBe("unknown")
+                expect(err.txHash).toBe("0xanchor")
+                expect(err.storageAddress).toMatch(/^stor-/)
+                expect(chain.sign).toHaveBeenCalledTimes(1)
+                expect(chain.nonce).toHaveBeenCalledTimes(1)
+            } finally {
+                chain.restore()
+            }
+        }
+    })
 })
 
 describe("decrypt + tamper-evidence (WI-3 acceptance)", () => {
@@ -311,6 +398,7 @@ describe("decrypt + tamper-evidence (WI-3 acceptance)", () => {
         let captured: AnchoredTranscriptPayload | null = null
         let address = ""
         jest.spyOn(signer.demos as any, "getAddressNonce").mockResolvedValue(0)
+        jest.spyOn(signer.demos as any, "getLastBlockNumber").mockResolvedValue(100)
         jest.spyOn(signer.demos as any, "confirm").mockImplementation(
             async (tx: any) => {
                 const inner = tx.content.data[1]
@@ -320,7 +408,8 @@ describe("decrypt + tamper-evidence (WI-3 acceptance)", () => {
             },
         )
         jest.spyOn(signer.demos as any, "broadcast").mockResolvedValue({
-            ok: true,
+            result: 200,
+            response: { message: "ok" },
         })
         const { anchorEncryptedTranscript } = await import("@/l2ps/anchor")
         await anchorEncryptedTranscript({

@@ -4,7 +4,13 @@ import {
   DEFAULT_RPC_TIMEOUT_MS,
   fetchBounded,
 } from "./bounded-fetch.js";
+import {
+  isStorageProgramList,
+  isStorageProgramResponse,
+  parseRpcEnvelope,
+} from "./rpc-json.js";
 import type {
+  RpcResponse,
   StorageProgramListItem,
   StorageProgramResponse,
 } from "./types.js";
@@ -52,11 +58,12 @@ export const STORAGE_PROGRAM_CONSTANTS = Object.freeze({
 });
 
 /** Send a public Storage Program node call and preserve its result envelope. */
-async function nodeCall<T>(
+async function nodeCall(
   rpcUrl: string,
   message: string,
   data: Record<string, unknown>,
-): Promise<{ result: number; response: T; extra?: unknown }> {
+  signal?: AbortSignal,
+): Promise<RpcResponse> {
   const { response, text } = await fetchBounded(
     rpcUrl,
     {
@@ -66,6 +73,7 @@ async function nodeCall<T>(
         method: "nodeCall",
         params: [{ message, data, muid: `storage-${Date.now()}` }],
       }),
+      signal,
     },
     true,
     DEFAULT_RPC_TIMEOUT_MS,
@@ -74,7 +82,7 @@ async function nodeCall<T>(
   if (!response.ok) {
     throw new Error(`Demos storage RPC failed with HTTP ${response.status}`);
   }
-  return JSON.parse(text) as { result: number; response: T; extra?: unknown };
+  return parseRpcEnvelope(text);
 }
 
 // REVIEW: Keep this builder byte-compatible with the node and established SDK;
@@ -103,8 +111,8 @@ export class StorageProgram {
     programName: string,
     data: Record<string, unknown> | string,
     encoding: StorageEncoding = "json",
-    acl?: Partial<StorageProgramAcl>,
-    options?: {
+    acl: Partial<StorageProgramAcl> | undefined,
+    options: {
       nonce: number;
       salt?: string;
       metadata?: Record<string, unknown>;
@@ -167,13 +175,21 @@ export class StorageProgram {
     rpcUrl: string,
     storageAddress: string,
     identity?: string,
+    signal?: AbortSignal,
   ): Promise<StorageProgramResponse | null> {
-    const result = await nodeCall<StorageProgramResponse | null>(
+    const result = await nodeCall(
       rpcUrl,
       "getStorageProgram",
       { storageAddress, requesterAddress: identity },
+      signal,
     );
-    return result.result === 200 ? result.response : null;
+    if (result.result !== 200 || result.response === null || result.response === undefined) {
+      return null;
+    }
+    if (!isStorageProgramResponse(result.response)) {
+      throw new TypeError("Demos storage RPC returned an invalid storage program");
+    }
+    return result.response;
   }
 
   /** Search public Storage Program metadata by name. */
@@ -185,9 +201,10 @@ export class StorageProgram {
       limit?: number;
       offset?: number;
       identity?: string;
+      signal?: AbortSignal;
     },
   ): Promise<StorageProgramListItem[]> {
-    const result = await nodeCall<StorageProgramListItem[]>(
+    const result = await nodeCall(
       rpcUrl,
       "searchStoragePrograms",
       {
@@ -199,10 +216,15 @@ export class StorageProgram {
         },
         requesterAddress: options?.identity,
       },
+      options?.signal,
     );
-    return result.result === 200 && Array.isArray(result.response)
-      ? result.response
-      : [];
+    if (result.result !== 200 || result.response === null || result.response === undefined) {
+      return [];
+    }
+    if (!isStorageProgramList(result.response)) {
+      throw new TypeError("Demos storage RPC returned an invalid storage program list");
+    }
+    return result.response;
   }
 }
 

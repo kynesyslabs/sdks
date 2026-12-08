@@ -129,6 +129,7 @@ async function connectedDemos(confirmedNonce = 6, l2psNonce = 2) {
     const demos = new Demos()
     jest.spyOn(demos, "getNetworkInfo").mockResolvedValue(NETWORK_INFO as never)
     jest.spyOn(demos, "getAddressNonce").mockResolvedValue(confirmedNonce)
+    jest.spyOn(demos, "getLastBlockNumber").mockResolvedValue(100)
     jest.spyOn(demos, "getL2PSNonce").mockResolvedValue(l2psNonce)
     const internals = demos as unknown as { _getNetworkParametersCached: () => Promise<unknown> }
     jest.spyOn(internals, "_getNetworkParametersCached").mockResolvedValue({
@@ -189,11 +190,12 @@ describe("buildSettledL2PSTransfer", () => {
         const message = l2psSettlementMessage(CHAIN_ID, UID, c)
         expect(ed25519.verify(hexBytes(s.signature), message, hexBytes(from))).toBe(true)
 
-        // The transaction signature still covers the content, settlement included.
+        // The transaction signature still covers the content, settlement
+        // included, under the subnet's own domain past signatureDomain.
         expect(
             ed25519.verify(
                 hexBytes(tx.signature.data),
-                new TextEncoder().encode(`${TX_SIGNATURE_DOMAIN}${CHAIN_ID}:${tx.hash}`),
+                new TextEncoder().encode(`demos-l2ps:v1:${CHAIN_ID}:${UID}:${tx.hash}`),
                 hexBytes(from),
             ),
         ).toBe(true)
@@ -210,7 +212,7 @@ describe("buildSettledL2PSTransfer", () => {
         l2ps.setConfig({ uid: UID, config: { created_at_block: 0, known_rpcs: [] } })
         const encrypted = await l2ps.encryptTx(tx)
         expect(encrypted.content.nonce).toBe(tx.content.nonce)
-        const decrypted = await l2ps.decryptTx(encrypted)
+        const decrypted = await l2ps.decryptTx(encrypted, { chainId: CHAIN_ID })
         expect(payloadOf(decrypted).settlement).toEqual(payloadOf(tx).settlement)
     })
 
@@ -235,7 +237,9 @@ describe("buildSettledL2PSTransfer", () => {
         expect(small.content.data[1].encrypted_data.length).toBe(
             outer.content.data[1].encrypted_data.length,
         )
-        expect(payloadOf(await l2ps.decryptTx(outer)).args[1]).toBe(amount.toString())
+        expect(
+            payloadOf(await l2ps.decryptTx(outer, { chainId: CHAIN_ID })).args[1],
+        ).toBe(amount.toString())
     })
 
     it("uses a given nonce, fee and chain id", async () => {
@@ -308,6 +312,26 @@ describe("buildSettledL2PSTransfer", () => {
         expect((await build(UID)).content.nonce).toBe(3)
         expect((await build("other_subnet")).content.nonce).toBe(12)
         expect(await l1()).toBe(42)
+    })
+
+    it("refuses a bad or foreign chain id before reserving a nonce", async () => {
+        const demos = await connectedDemos(40, 2)
+        demos.enableAutoNonce()
+        const from = (await demos.getEd25519Address()).toLowerCase()
+        const build = (chainId?: number) =>
+            buildSettledL2PSTransfer(demos, { to: TO, amount: 1n, l2psUid: UID, chainId })
+
+        for (const chainId of [-1, 1.5]) {
+            await expect(build(chainId)).rejects.toThrow(/not a non-negative integer/)
+        }
+        // A given chain id that matches the pin, on a node of another chain.
+        ;(demos as unknown as { _expectedChainId: number })._expectedChainId = CHAIN_ID + 1
+        await expect(build(CHAIN_ID + 1)).rejects.toThrow(/does not match expectedChainId/)
+        ;(demos as unknown as { _expectedChainId: number })._expectedChainId = CHAIN_ID
+
+        // No refusal above took a nonce.
+        expect((await build()).content.nonce).toBe(3)
+        expect(await demos._l2psNonceReserver(from, UID)!()).toBe(4)
     })
 
     it("refuses a given fee below the node's native transfer fee", async () => {

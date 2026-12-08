@@ -12,6 +12,7 @@ import * as skeletons from "./utils/skeletons"
 import type { SigningAlgorithm, Transaction } from "@/types"
 import type { L2PSHashPayload } from "@/types/blockchain/TransactionSubtypes/L2PSHashTransaction"
 import type { NetworkParameters } from "@/types/blockchain/NetworkParameters"
+import type { TransactionStatus } from "@/types/blockchain/finality"
 import { IKeyPair } from "./types/KeyPair"
 import { GCRGeneration, isSolanaBase58 } from "./GCRGeneration"
 import { _required as required } from "./utils/required"
@@ -28,14 +29,134 @@ import { isNftValidatorGatingActive } from "@/denomination/networkInfo"
 import { normalizeHexAddress, resolveNonce } from "@/utils"
 
 // Connection-error codes indicating the request never reached the node.
-// HTTP 5xx is intentionally NOT in this set: a 5xx means the server did
-// answer, so the broadcast may have landed even if the response was lost.
+// This is `_doPost`'s definitely-unsent set. HTTP 5xx is absent because the
+// server did answer, so the broadcast may have landed. ECONNRESET and
+// ETIMEDOUT are absent for the same reason: the bytes may already have
+// reached the node, and treating them as "never sent" lets a retry spend
+// the same funds again under a new nonce.
 const NO_SERVER_CONTACT_CODES = new Set([
     "ECONNREFUSED",
     "ENOTFOUND",
-    "ECONNRESET",
-    "ETIMEDOUT",
+    "EAI_AGAIN",
 ])
+
+type BroadcastDelivery = "accepted" | "refused" | "unsent" | "unknown"
+
+/** A 4xx the node answered, other than 408 (which may have been processed). */
+function isDefinitiveClientRefusal(status: unknown): boolean {
+    return (
+        typeof status === "number" &&
+        status >= 400 &&
+        status < 500 &&
+        status !== 408
+    )
+}
+
+/**
+ * The transport code on `error` itself, or on `error.cause` when `error` is
+ * a TransportError / BroadcastOutcomeUnknownError wrapping an AxiosError.
+ */
+function transportCode(error: unknown): string | undefined {
+    if (!error || typeof error !== "object") return undefined
+    const own = (error as { code?: unknown }).code
+    if (typeof own === "string" && own.length > 0) return own
+    const cause = (error as { cause?: unknown }).cause
+    if (!cause || typeof cause !== "object") return undefined
+    const nested = (cause as { code?: unknown }).code
+    return typeof nested === "string" && nested.length > 0 ? nested : undefined
+}
+
+function transportStatus(error: unknown): number | undefined {
+    if (!error || typeof error !== "object") return undefined
+    const own = (error as { response?: { status?: unknown } }).response?.status
+    if (typeof own === "number") return own
+    const cause = (error as { cause?: { response?: { status?: unknown } } })
+        .cause
+    const nested = cause?.response?.status
+    return typeof nested === "number" ? nested : undefined
+}
+
+function classifyBroadcast(res: unknown): BroadcastDelivery {
+    if (!res || typeof res !== "object") return "unknown"
+    const result = (res as { result?: unknown }).result
+    if (result === 200) return "accepted"
+    if (isDefinitiveClientRefusal(result)) return "refused"
+    const error = (res as { response?: unknown }).response
+    const status = transportStatus(error)
+    if (isDefinitiveClientRefusal(status)) return "refused"
+    const code = transportCode(error)
+    if (
+        typeof status !== "number" &&
+        code !== undefined &&
+        NO_SERVER_CONTACT_CODES.has(code)
+    ) {
+        return "unsent"
+    }
+    return "unknown"
+}
+
+function isTransportFailureEnvelope(res: unknown): boolean {
+    return (
+        !!res &&
+        typeof res === "object" &&
+        (res as { result?: unknown }).result === 500 &&
+        "require_reply" in (res as object)
+    )
+}
+
+function broadcastDetail(res: { response?: unknown; extra?: unknown }): string {
+    const from = (value: unknown): string | null => {
+        if (typeof value === "string" && value.trim()) return value
+        if (value instanceof Error && value.message.trim()) return value.message
+        if (value && typeof value === "object") {
+            const record = value as { message?: unknown; error?: unknown }
+            if (typeof record.error === "string" && record.error.trim()) {
+                return record.error
+            }
+            if (typeof record.message === "string" && record.message.trim()) {
+                return record.message
+            }
+        }
+        return null
+    }
+    return from(res?.extra) ?? from(res?.response) ?? "Unknown error"
+}
+
+/**
+ * Tell the auto-nonce sequencer what this broadcast did with the nonce it
+ * issued. An unknown delivery, including a lost ack or a connection reset,
+ * stays outstanding so the next reservation repeats that nonce. Only a
+ * definitive 4xx refusal gives the nonce back.
+ */
+function accountBroadcast(
+    validationData: RPCResponseWithValidityData,
+    demos: Demos,
+    delivery: BroadcastDelivery,
+): void {
+    const account = (
+        demos as Demos & {
+            _accountBroadcastNonce?: (
+                tx: Transaction | undefined,
+                outcome: "accepted" | "unknown" | "refused",
+            ) => void
+        }
+    )._accountBroadcastNonce
+    if (typeof account !== "function") return
+    account.call(
+        demos,
+        validationData?.response?.data?.transaction,
+        sequencerOutcome(delivery),
+    )
+}
+
+/** `unsent` stays outstanding. Only a 4xx refusal returns the nonce. */
+function sequencerOutcome(
+    delivery: BroadcastDelivery,
+): "accepted" | "unknown" | "refused" {
+    if (delivery === "accepted") return "accepted"
+    if (delivery === "refused") return "refused"
+    return "unknown"
+}
 
 /**
  * Whether the connected network backs validator seats with NFTs. A node that
@@ -292,6 +413,9 @@ export const DemosTransactions = {
      * @param options.algorithm - The algorithm related to the keypair.
      * @param options.chainId - The network id to bind the signature to. Omit
      *   for the legacy preimage, which only pre-fork nodes accept.
+     * @param options.referenceBlock - The current chain height, from
+     *   `getLastBlockNumber`. Required: this signer cannot read it, and the
+     *   node refuses a transaction signed without one.
      * @returns A Promise that resolves to the signed transaction.
      */
     sign: async function (
@@ -300,14 +424,21 @@ export const DemosTransactions = {
         options: {
             algorithm: SigningAlgorithm
             chainId?: number
+            referenceBlock: number
         },
     ): Promise<Transaction> {
         required(keypair, "Private key not provided")
 
-        if (!options || !options.algorithm) {
-            options = {
-                algorithm: "ed25519",
-            }
+        const referenceBlock = options?.referenceBlock
+        if (!Number.isSafeInteger(referenceBlock) || referenceBlock < 0) {
+            throw new Error(
+                "sign: options.referenceBlock must be the current chain height",
+            )
+        }
+        raw_tx.content.reference_block = referenceBlock
+
+        if (!options.algorithm) {
+            options = { ...options, algorithm: "ed25519" }
         }
 
         // REVIEW If for some reason the tx timestamp is not set, we set it to the current time
@@ -426,7 +557,11 @@ export const DemosTransactions = {
         return response as RPCResponseWithValidityData
     },
     /**
-     * Broadcasts a transaction for execution.
+     * Broadcasts a transaction for execution with one submission attempt.
+     * If the acknowledgement is lost, the response envelope contains a
+     * BroadcastOutcomeUnknownError. Look up its txHash before submitting
+     * another transaction. Browser broadcasts require fetch so the SDK can
+     * prevent a redirect from submitting the transaction again.
      *
      * @param validationData - The validity data of the transaction
      * @param demos - The demos instance
@@ -459,14 +594,23 @@ export const DemosTransactions = {
             "broadcastTx",
         )
 
-        try {
-            return {
-                ...res,
-                response: JSON.parse(res.response),
+        // Account before parsing. A lost ack comes back as an Error object
+        // on `response` (result 500), and a 4xx comes back as `result`.
+        // Neither is a confirmed send. Callers that only look at the return
+        // value must check `result === 200`.
+        accountBroadcast(validationData, demos, classifyBroadcast(res))
+
+        if (typeof res?.response === "string") {
+            try {
+                return {
+                    ...res,
+                    response: JSON.parse(res.response),
+                }
+            } catch {
+                return res
             }
-        } catch (error) {
-            return res
         }
+        return res
     },
 
     /**
@@ -484,18 +628,29 @@ export const DemosTransactions = {
      * resume polling.
      *
      * When `opts.failFastOnBroadcastError` is true, also throws
-     * `BroadcastFailedError` synchronously when the broadcast itself can't
-     * reach the node (e.g., ECONNREFUSED, ENOTFOUND). HTTP 5xx responses
-     * are NOT considered fail-fast cases - the server did answer, so the
-     * tx may still have landed and polling should run. Defaults to false
-     * for one release to preserve current callers' behavior.
+     * `BroadcastFailedError` synchronously when the broadcast itself never
+     * reached the node (ECONNREFUSED, ENOTFOUND, EAI_AGAIN). HTTP 5xx,
+     * ECONNRESET and ETIMEDOUT are not fail-fast cases: the node may already
+     * have the transaction, so polling runs. A definitive 4xx refusal throws
+     * before polling, because that transaction will not be included.
      *
      * @param validationData - The validity data of the transaction (from `confirm`)
      * @param demos - The demos instance
      * @param opts.timeoutMs - Total time to wait for inclusion. Defaults to 60_000.
      * @param opts.pollIntervalMs - Delay between status polls. Defaults to 500.
      * @param opts.failFastOnBroadcastError - If true, throw `BroadcastFailedError`
-     *   immediately when the broadcast can't contact the node. Defaults to false.
+     *   immediately when the broadcast never reached the node (ECONNREFUSED,
+     *   ENOTFOUND, EAI_AGAIN). ECONNRESET and ETIMEDOUT stay unknown and are
+     *   polled. Defaults to false.
+     * @param opts.waitForResultCommitment - If true, keep polling past
+     *   `included`/`failed` until the node reports `resultCommittedInBlock`
+     *   (the block committing the result, which `getTransactionProof` can then
+     *   prove); the returned status is then the node's full answer. A terminal
+     *   status without the field means no block commits this result (before
+     *   the finalityProofs fork, or an older node) and is returned as it is.
+     *   The commitment wait stops at `timeoutMs`: if no commitment has
+     *   arrived by then, it throws `BroadcastTimeoutError` with the terminal
+     *   state as `lastSeenState`. Defaults to false.
      *
      * @returns The transaction hash, the original broadcast response, and the
      *   terminal status. The hash is the node-recalculated one the status polls
@@ -509,15 +664,19 @@ export const DemosTransactions = {
             timeoutMs?: number
             pollIntervalMs?: number
             failFastOnBroadcastError?: boolean
+            waitForResultCommitment?: boolean
         },
     ): Promise<{
         hash: string
         broadcast: RPCResponse
-        status: { state: "included" | "failed"; blockNumber?: number }
+        status: Omit<TransactionStatus, "state"> & {
+            state: "included" | "failed"
+        }
     }> {
         const timeout = opts?.timeoutMs ?? 60_000
         const pollInterval = opts?.pollIntervalMs ?? 500
         const failFast = opts?.failFastOnBroadcastError ?? false
+        const waitForCommitment = opts?.waitForResultCommitment ?? false
 
         // Extract the tx hash from the validity data before broadcasting so
         // we can include it in any timeout error.
@@ -526,41 +685,52 @@ export const DemosTransactions = {
 
         // 1. Broadcast first - reuses existing semantics so any failure here
         //    surfaces exactly the same way as a plain broadcast() call.
+        //    `broadcast` records the nonce outcome: a 4xx is released, and
+        //    anything else that is not a 200 stays outstanding.
         const broadcastRes = await DemosTransactions.broadcast(
             validationData,
             demos,
         )
+        const delivery = classifyBroadcast(broadcastRes)
+
+        // The node refused this transaction. It will not be included, so
+        // polling would only end as a timeout and look like an unknown
+        // outcome. The nonce was released inside `broadcast`.
+        if (delivery === "refused") {
+            throw new Error(
+                `[Broadcast] node refused the transaction (txHash=${txHash}): ${broadcastDetail(broadcastRes)}`,
+            )
+        }
 
         // 1a. (Opt-in) If the broadcast never reached the node, surface that
-        //     immediately rather than waiting out the full timeout. We detect
-        //     this via the back-compat envelope produced by `demos.call` on
-        //     transport failure: { result: 500, response: <error>, require_reply, ... }.
-        //     Only "no server contact" codes are fail-fast; HTTP 5xx means the
-        //     server did answer and the tx may still have landed, so polling runs.
-        if (failFast) {
-            const isTransportFailureEnvelope =
-                broadcastRes &&
-                typeof broadcastRes === "object" &&
-                (broadcastRes as any).result === 500 &&
-                "require_reply" in broadcastRes
-            if (isTransportFailureEnvelope) {
-                const cause = (broadcastRes as any).response
-                const code: string | undefined = (cause as any)?.code
-                const sawServer =
-                    typeof (cause as any)?.response?.status === "number"
-                const noServerContact =
-                    !sawServer &&
-                    typeof code === "string" &&
-                    NO_SERVER_CONTACT_CODES.has(code)
-                if (noServerContact) {
-                    throw new BroadcastFailedError({ txHash, cause })
-                }
-            }
+        //     immediately rather than waiting out the full timeout. The
+        //     back-compat envelope from `demos.call` is
+        //     { result: 500, response: <error>, require_reply, ... }.
+        //     The code may sit on the error or on error.cause (TransportError
+        //     wraps the AxiosError). ECONNRESET and ETIMEDOUT are not in
+        //     this set: `_doPost` treats them as an unknown outcome.
+        if (
+            failFast &&
+            isTransportFailureEnvelope(broadcastRes) &&
+            delivery === "unsent"
+        ) {
+            // The nonce stays outstanding. `broadcast` already recorded the
+            // miss as unknown, so a retry repeats it instead of taking the
+            // next one. Only a 4xx refusal releases a nonce.
+            throw new BroadcastFailedError({
+                txHash,
+                cause: (broadcastRes as { response?: unknown }).response,
+            })
         }
 
         const start = Date.now()
         let attempt = 0
         let lastState: string = "unknown"
+        // Set once a terminal state arrives without its commitment. From then
+        // on no sleep or poll runs past the deadline and no reply is taken
+        // after it.
+        let awaitedState: string | undefined
+        const TIMED_OUT = Symbol("timedOut")
 
         // 2. Poll until terminal state or timeout. Mirrors KeyServerClient's
         //    pollOAuth pattern: skip the initial sleep on the first attempt
@@ -569,8 +739,13 @@ export const DemosTransactions = {
             attempt++
 
             if (attempt > 1) {
-                await new Promise(r => setTimeout(r, pollInterval))
+                const sleep = awaitedState
+                    ? Math.min(pollInterval, timeout - (Date.now() - start))
+                    : pollInterval
+                await new Promise(r => setTimeout(r, sleep))
             }
+            const remaining = timeout - (Date.now() - start)
+            if (awaitedState && remaining <= 0) break
 
             // demos.call signature: (method, message, data, extra). The
             // node's rpcDispatch routes by `method`, then
@@ -582,11 +757,34 @@ export const DemosTransactions = {
             // then never observed `state` and timed out even though
             // the tx was on chain. Pass the action name as `message`
             // so the handler resolves.
-            const statusRes = await demos.call(
+            const ctl = new AbortController()
+            const poll = demos.call(
                 "nodeCall",
                 "getTransactionStatus",
                 { hash: txHash },
+                ...(awaitedState
+                    ? (["", null, null, { signal: ctl.signal }] as const)
+                    : ([] as const)),
             )
+            let timer: ReturnType<typeof setTimeout> | undefined
+            // setTimeout runs a delay past 2^31 - 1 ms at once, so a deadline
+            // that far off is left to the clock check below.
+            const statusRes =
+                awaitedState && remaining < 2 ** 31
+                    ? await Promise.race([
+                          poll,
+                          new Promise<typeof TIMED_OUT>(r => {
+                              timer = setTimeout(() => r(TIMED_OUT), remaining)
+                          }),
+                      ]).finally(() => clearTimeout(timer))
+                    : await poll
+            if (
+                awaitedState &&
+                (statusRes === TIMED_OUT || Date.now() - start >= timeout)
+            ) {
+                ctl.abort() // cancels the read if it is still running
+                break
+            }
 
             // `Demos.call("nodeCall", ...)` normally returns the inner
             // `response` payload directly (e.g. `{ state, blockNumber? }`).
@@ -613,20 +811,35 @@ export const DemosTransactions = {
             if (typeof state === "string") {
                 lastState = state
                 if (state === "included" || state === "failed") {
-                    const blockNumber: number | undefined =
-                        (statusRes as any).blockNumber
-                    return {
-                        hash: txHash,
-                        broadcast: broadcastRes,
-                        status: { state, blockNumber },
+                    // The submission did land. Drop the outstanding mark so
+                    // the next reservation can move past this nonce.
+                    if (delivery === "unknown" || delivery === "unsent") {
+                        accountBroadcast(validationData, demos, "accepted")
                     }
+                    const full = statusRes as TransactionStatus
+                    // null: the committing block is not searched yet.
+                    if (
+                        !waitForCommitment ||
+                        full.resultCommittedInBlock !== null
+                    ) {
+                        return {
+                            hash: txHash,
+                            broadcast: broadcastRes,
+                            status: waitForCommitment
+                                ? { ...full, state }
+                                : { state, blockNumber: full.blockNumber },
+                        }
+                    }
+                    awaitedState = state
                 }
             }
         }
 
+        // Still unknown. The nonce stays outstanding (recorded by
+        // `broadcast`) so a retry repeats it instead of spending again.
         throw new BroadcastTimeoutError({
             txHash,
-            lastSeenState: lastState,
+            lastSeenState: awaitedState ?? lastState,
             elapsedMs: Date.now() - start,
         })
     },

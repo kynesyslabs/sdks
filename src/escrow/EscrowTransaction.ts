@@ -103,9 +103,11 @@ export class EscrowTransaction {
         // Compute escrow address
         const escrowAddress = this.getEscrowAddress(platform, username)
 
-        // Get nonce
-        const nonce = await resolveNonce(options?.nonce, () =>
-            demos.getAddressNonce(sender),
+        // Get nonce. Auto-nonce sequences concurrent sends from this address.
+        const nonce = await resolveNonce(
+            options?.nonce,
+            () => demos.getAddressNonce(sender),
+            demos._nonceReserver(sender),
         )
 
         // Create empty transaction
@@ -268,9 +270,11 @@ export class EscrowTransaction {
         // Compute escrow address
         const escrowAddress = this.getEscrowAddress(platform, username)
 
-        // Get nonce
-        const nonce = await resolveNonce(options?.nonce, () =>
-            demos.getAddressNonce(claimant),
+        // Get nonce. Auto-nonce sequences concurrent sends from this address.
+        const nonce = await resolveNonce(
+            options?.nonce,
+            () => demos.getAddressNonce(claimant),
+            demos._nonceReserver(claimant),
         )
 
         // Create empty transaction
@@ -356,9 +360,11 @@ export class EscrowTransaction {
         // Compute escrow address
         const escrowAddress = this.getEscrowAddress(platform, username)
 
-        // Get nonce
-        const nonce = await resolveNonce(options?.nonce, () =>
-            demos.getAddressNonce(refunder),
+        // Get nonce. Auto-nonce sequences concurrent sends from this address.
+        const nonce = await resolveNonce(
+            options?.nonce,
+            () => demos.getAddressNonce(refunder),
+            demos._nonceReserver(refunder),
         )
 
         // Create empty transaction

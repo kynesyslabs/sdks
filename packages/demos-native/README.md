@@ -17,8 +17,15 @@ await demos.connectWallet(process.env.DEMOS_WALLET_MNEMONIC!);
 
 const signed = await demos.transfer(recipient, 1_000_000_000n);
 const validity = await demos.confirm(signed);
-await demos.broadcast(validity);
+const broadcast = await demos.broadcast(validity);
+if (broadcast.result !== 200) {
+  throw new Error(`Broadcast not acknowledged (RPC result ${broadcast.result})`);
+}
 ```
+
+A 200 result acknowledges submission, not inclusion in a block. If the reply
+is lost, the node may still have accepted the transfer. Reconcile its status
+rather than automatically submitting it again.
 
 The package intentionally supports only Demos Ed25519 authority. It does not
 ship cross-chain adapters, Rubic, TLSNotary, PQC signers or the full
@@ -42,6 +49,17 @@ string or hash). Set them for a `Demos` client with
 `new Demos({ rpcTimeoutMs, rpcMaxResponseBytes })`; `rpcTimeoutMs` may be 1 to
 300 000 ms, because Node's `fetch` already fails a request after 300 s without
 response headers. The static `StorageProgram` reads always use the defaults.
+
+Nodes from v1.0.0-rc.14 serve finality and storage proof reads:
+`getChainIdentity()`, `getFinalizedHead()`, `getBlockSegment(from, to)`,
+`getValidatorSet(blockNumber)`, `getTransactionStatus(hash)`,
+`getTransactionProof(hash)`, `getStorageProof(addresses, blockNumber?)` and
+`getStorageProgramLimits()`. Each returns what the connected RPC claims; this
+package does not check the signatures, hashes or Merkle paths in them, or the
+shape of the answer. When the node refuses, they throw `NodeCallError` with the
+node's `result` code, its `reason` (for example `no_result_commitment` for a
+transaction whose result no block commits) and the response body. `nodeCall()`
+keeps returning only the response body.
 
 Amounts passed to `transfer()` are OS `bigint` values (1 DEM = 10^9 OS).
 Transactions retain the current pre-/post-denomination-fork wire serializer and

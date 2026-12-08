@@ -10,7 +10,13 @@ import type { D402PaymentRequirement, D402SettlementResult } from './types'
 import { uint8ArrayToHex } from '@/encryption/unifiedCrypto'
 import * as skeletons from '../../websdk/utils/skeletons'
 import { d402Memo } from '../memo'
-import { normalizeHexAddress, resolveNonce, sleep, validateEd25519Address } from '@/utils'
+import {
+    assertTimerDelay,
+    normalizeHexAddress,
+    resolveNonce,
+    sleep,
+    validateEd25519Address,
+} from '@/utils'
 
 export class D402Client {
     private demos: Demos
@@ -137,8 +143,14 @@ export class D402Client {
         hash: string,
         options?: { timeoutMs?: number; pollIntervalMs?: number },
     ): Promise<D402SettlementResult> {
-        const timeoutMs = options?.timeoutMs ?? 60_000
-        const pollIntervalMs = options?.pollIntervalMs ?? 1_000
+        const timeoutMs = assertTimerDelay(
+            options?.timeoutMs ?? 60_000,
+            'timeoutMs',
+        )
+        const pollIntervalMs = assertTimerDelay(
+            options?.pollIntervalMs ?? 1_000,
+            'pollIntervalMs',
+        )
         const deadline = Date.now() + timeoutMs
         for (let first = true; first || Date.now() < deadline; first = false) {
             if (!first) await sleep(pollIntervalMs)
