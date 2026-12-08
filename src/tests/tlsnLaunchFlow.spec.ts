@@ -402,9 +402,9 @@ describe("attest through the prover", () => {
     }
 
     beforeEach(() => {
-        ;(globalThis as any).fetch = jest.fn(async () => ({
-            json: async () => ({ sessionId: "session-1" }),
-        }))
+        ;(globalThis as any).fetch = jest.fn(
+            async () => new Response(JSON.stringify({ sessionId: "session-1" }), { status: 200 }),
+        )
     })
     afterEach(() => {
         delete (globalThis as any).fetch

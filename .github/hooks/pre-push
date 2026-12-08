@@ -1,6 +1,8 @@
 #!/bin/bash
 # INFO: THIS PRE-PUSH HOOK WILL PREVENT A RELEASE COMMIT TO BE PUSHED
-# IF THE `yarn build` COMMAND CAN'T RUN SUCCESSFULLY
+# IF THE PACKAGE BUILD CAN'T RUN SUCCESSFULLY.
+# Bun is the repo package manager (`package.json` packageManager, `bun run build`).
+# npm, then yarn, are fallbacks, in the same order as .github/hooks/pre-commit.
 
 # Function to check if the commit message starts with "release"
 check_release_commit() {
@@ -12,24 +14,35 @@ check_release_commit() {
     fi
 }
 
-# Function to run yarn build
-run_yarn_build() {
-    echo "Running yarn build..."
-    yarn build
+# Function to run the package build
+run_package_build() {
+    if command -v bun &> /dev/null; then
+        PM="bun"
+    elif command -v npm &> /dev/null; then
+        PM="npm"
+    elif command -v yarn &> /dev/null; then
+        PM="yarn"
+    else
+        echo "Error: no package manager found (bun, npm, or yarn). Push aborted."
+        exit 1
+    fi
+
+    echo "Running $PM run build..."
+    $PM run build
     build_exit_code=$?
-    
+
     if [ $build_exit_code -ne 0 ]; then
-        echo "Error: 'yarn build' failed. Push aborted."
+        echo "Error: '$PM run build' failed. Push aborted."
         exit 1
     else
-        echo "'yarn build' completed successfully."
+        echo "'$PM run build' completed successfully."
     fi
 }
 
 # Main logic
 if check_release_commit; then
     echo "Commit message starts with 'release'. Checking build..."
-    run_yarn_build
+    run_package_build
 else
     echo "Commit message doesn't start with 'release'. Skipping build check."
 fi

@@ -1,5 +1,6 @@
 import { assertNoFocusedOfflineTests } from './jest.focusedTests';
 
+// A spec that exits with code 0 can silently terminate the remaining tests.
 // Jest lets a spec call process.exit, which ends the whole run. With exit code
 // 0 (as in the specs that bail out when FUNDED_MNEMONIC is unset) that is a
 // green check with tests missing, so in the offline run it fails the spec.

@@ -1,6 +1,6 @@
 {
     "name": "@kynesyslabs/demosdk",
-    "version": "4.0.25",
+    "version": "4.0.27",
     "type": "module",
     "packageManager": "bun@1.4.4",
     "description": "Demosdk is a JavaScript/TypeScript SDK that provides a unified interface for interacting with Demos network",
@@ -43,51 +43,179 @@
                 "types": "./build/index.node.d.ts",
                 "default": "./build/index.node.js"
             },
+            "browser": {
+                "types": "./build/index.d.ts",
+                "default": "./build/browser/index.js"
+            },
             "types": "./build/index.d.ts",
             "default": "./build/index.js"
         },
-        "./types": "./build/types/index.js",
-        "./websdk": "./build/websdk/index.js",
-        "./demoswork": "./build/demoswork/index.js",
-        "./xmcore": "./build/multichain/core/index.js",
-        "./xmcore/evm": "./build/multichain/core/evm.js",
-        "./xmcore/ibc": "./build/multichain/core/ibc.js",
-        "./xmcore/multiversx": "./build/multichain/core/multiversx.js",
-        "./xmcore/solana": "./build/multichain/core/solana.js",
-        "./xmcore/ton": "./build/multichain/core/ton.js",
-        "./xmcore/xrpl": "./build/multichain/core/xrp.js",
-        "./xmcore/btc": "./build/multichain/core/btc.js",
-        "./xmcore/aptos": "./build/multichain/core/aptos.js",
-        "./xmcore/near": "./build/multichain/core/near.js",
-        "./xmcore/tron": "./build/multichain/core/tron.js",
-        "./xm-websdk": "./build/multichain/websdk/index.js",
+        "./types": {
+            "types": "./build/types/index.d.ts",
+            "browser": "./build/browser/types.js",
+            "default": "./build/types/index.js"
+        },
+        "./websdk": {
+            "types": "./build/websdk/index.d.ts",
+            "browser": "./build/browser/websdk.js",
+            "default": "./build/websdk/index.js"
+        },
+        "./demoswork": {
+            "types": "./build/demoswork/index.d.ts",
+            "browser": "./build/browser/demoswork.js",
+            "default": "./build/demoswork/index.js"
+        },
+        "./xmcore": {
+            "types": "./build/multichain/core/index.d.ts",
+            "browser": "./build/browser/xmcore.js",
+            "default": "./build/multichain/core/index.js"
+        },
+        "./xmcore/evm": {
+            "types": "./build/multichain/core/evm.d.ts",
+            "browser": "./build/browser/xmcore-evm.js",
+            "default": "./build/multichain/core/evm.js"
+        },
+        "./xmcore/ibc": {
+            "types": "./build/multichain/core/ibc.d.ts",
+            "browser": "./build/browser/xmcore-ibc.js",
+            "default": "./build/multichain/core/ibc.js"
+        },
+        "./xmcore/multiversx": {
+            "types": "./build/multichain/core/multiversx.d.ts",
+            "browser": "./build/browser/xmcore-multiversx.js",
+            "default": "./build/multichain/core/multiversx.js"
+        },
+        "./xmcore/solana": {
+            "types": "./build/multichain/core/solana.d.ts",
+            "browser": "./build/browser/xmcore-solana.js",
+            "default": "./build/multichain/core/solana.js"
+        },
+        "./xmcore/ton": {
+            "types": "./build/multichain/core/ton.d.ts",
+            "browser": "./build/browser/xmcore-ton.js",
+            "default": "./build/multichain/core/ton.js"
+        },
+        "./xmcore/xrpl": {
+            "types": "./build/multichain/core/xrp.d.ts",
+            "browser": "./build/browser/xmcore-xrpl.js",
+            "default": "./build/multichain/core/xrp.js"
+        },
+        "./xmcore/btc": {
+            "types": "./build/multichain/core/btc.d.ts",
+            "browser": "./build/browser/xmcore-btc.js",
+            "default": "./build/multichain/core/btc.js"
+        },
+        "./xmcore/aptos": {
+            "types": "./build/multichain/core/aptos.d.ts",
+            "browser": "./build/browser/xmcore-aptos.js",
+            "default": "./build/multichain/core/aptos.js"
+        },
+        "./xmcore/near": {
+            "types": "./build/multichain/core/near.d.ts",
+            "browser": "./build/browser/xmcore-near.js",
+            "default": "./build/multichain/core/near.js"
+        },
+        "./xmcore/tron": {
+            "types": "./build/multichain/core/tron.d.ts",
+            "browser": "./build/browser/xmcore-tron.js",
+            "default": "./build/multichain/core/tron.js"
+        },
+        "./xm-websdk": {
+            "types": "./build/multichain/websdk/index.d.ts",
+            "browser": "./build/browser/xm-websdk.js",
+            "default": "./build/multichain/websdk/index.js"
+        },
         "./xm-localsdk": "./build/multichain/localsdk/index.js",
-        "./wallet": "./build/wallet/index.js",
-        "./abstraction": "./build/abstraction/index.js",
-        "./instant-messaging": "./build/instant_messaging/index.js",
-        "./l2ps": "./build/l2ps/index.js",
-        "./utils": "./build/utils/index.js",
-        "./encryption": "./build/encryption/index.js",
-        "./bridge": "./build/bridge/index.js",
+        "./wallet": {
+            "types": "./build/wallet/index.d.ts",
+            "browser": "./build/browser/wallet.js",
+            "default": "./build/wallet/index.js"
+        },
+        "./abstraction": {
+            "types": "./build/abstraction/index.d.ts",
+            "browser": "./build/browser/abstraction.js",
+            "default": "./build/abstraction/index.js"
+        },
+        "./instant-messaging": {
+            "types": "./build/instant_messaging/index.d.ts",
+            "browser": "./build/browser/instant-messaging.js",
+            "default": "./build/instant_messaging/index.js"
+        },
+        "./l2ps": {
+            "types": "./build/l2ps/index.d.ts",
+            "browser": "./build/browser/l2ps.js",
+            "default": "./build/l2ps/index.js"
+        },
+        "./utils": {
+            "types": "./build/utils/index.d.ts",
+            "browser": "./build/browser/utils.js",
+            "default": "./build/utils/index.js"
+        },
+        "./encryption": {
+            "types": "./build/encryption/index.d.ts",
+            "browser": "./build/browser/encryption.js",
+            "default": "./build/encryption/index.js"
+        },
+        "./bridge": {
+            "types": "./build/bridge/index.d.ts",
+            "browser": "./build/browser/bridge.js",
+            "default": "./build/bridge/index.js"
+        },
         "./bridge/rubic": "./build/bridge/rubic.js",
-        "./storage": "./build/storage/index.js",
-        "./d402": "./build/d402/index.js",
+        "./storage": {
+            "types": "./build/storage/index.d.ts",
+            "browser": "./build/browser/storage.js",
+            "default": "./build/storage/index.js"
+        },
+        "./d402": {
+            "types": "./build/d402/index.d.ts",
+            "browser": "./build/browser/d402.js",
+            "default": "./build/d402/index.js"
+        },
         "./d402/server": "./build/d402/server/index.js",
-        "./d402/client": "./build/d402/client/index.js",
-        "./keyserver": "./build/keyserver/index.js",
-        "./tlsnotary": "./build/tlsnotary/index.js",
+        "./d402/client": {
+            "types": "./build/d402/client/index.d.ts",
+            "browser": "./build/browser/d402-client.js",
+            "default": "./build/d402/client/index.js"
+        },
+        "./keyserver": {
+            "types": "./build/keyserver/index.d.ts",
+            "browser": "./build/browser/keyserver.js",
+            "default": "./build/keyserver/index.js"
+        },
+        "./tlsnotary": {
+            "types": "./build/tlsnotary/index.d.ts",
+            "browser": "./build/browser/tlsnotary.js",
+            "default": "./build/tlsnotary/index.js"
+        },
         "./tlsnotary/service": "./build/tlsnotary/service.js",
         "./tlsnotary/webpack": "./build/tlsnotary/webpack.js",
-        "./tlsnotary/auto-init": "./build/tlsnotary/auto-init.js",
+        "./tlsnotary/auto-init": {
+            "types": "./build/tlsnotary/auto-init.d.ts",
+            "browser": "./build/browser/tlsnotary-auto-init.js",
+            "default": "./build/tlsnotary/auto-init.js"
+        },
         "./tlsnotary/wasm/*": "./build/tlsnotary/wasm/*",
-        "./identity": "./build/identity/index.js",
-        "./identity/cci": "./build/identity/cci/index.js",
-        "./identity/vlei": "./build/identity/vlei/index.js"
+        "./identity": {
+            "types": "./build/identity/index.d.ts",
+            "browser": "./build/browser/identity.js",
+            "default": "./build/identity/index.js"
+        },
+        "./identity/cci": {
+            "types": "./build/identity/cci/index.d.ts",
+            "browser": "./build/browser/identity-cci.js",
+            "default": "./build/identity/cci/index.js"
+        },
+        "./identity/vlei": {
+            "types": "./build/identity/vlei/index.d.ts",
+            "browser": "./build/browser/identity-vlei.js",
+            "default": "./build/identity/vlei/index.js"
+        }
     },
     "scripts": {
         "prepack": "node scripts/check-root-entrypoints.mjs",
         "postinstall": "cp .github/hooks/pre-commit .git/hooks/pre-commit 2>/dev/null && chmod +x .git/hooks/pre-commit 2>/dev/null || true",
-        "build": "rm -rf build && tsc --skipLibCheck && resolve-tspaths && mv build/src/* build/ && rm -rf build/src && node scripts/normalize-esm-specifiers.mjs && npm run build:copy-wasm",
+        "build": "rm -rf build && tsc --skipLibCheck && resolve-tspaths && mv build/src/* build/ && rm -rf build/src && node scripts/normalize-esm-specifiers.mjs && npm run build:copy-wasm && npm run build:browser",
         "build:copy-wasm": "mkdir -p build/tlsnotary/wasm && cp node_modules/tlsn-js/build/*.wasm build/tlsnotary/wasm/ && cp node_modules/tlsn-js/build/*.js build/tlsnotary/wasm/ && cp -r node_modules/tlsn-js/build/snippets build/tlsnotary/wasm/",
         "typedoc": "typedoc",
         "test": "jest --config jest.offline.config.ts",
@@ -118,7 +246,10 @@
         "test:offline": "jest --config jest.offline.config.ts --ci",
         "test:dacs-native": "npm --prefix packages/demos-native run verify:release",
         "test:messaging-export": "node scripts/verify-messaging-export.mjs",
-        "test:package-esm": "node scripts/test-packed-esm.mjs"
+        "test:package-esm": "node scripts/test-packed-esm.mjs",
+        "test:smoke-exports": "node scripts/smoke-package-exports.mjs",
+        "build:browser": "node scripts/build-browser.mjs",
+        "test:browser": "node scripts/test-browser-bundles.mjs"
     },
     "dependencies": {
         "@aptos-labs/ts-sdk": "^1.39.0",
@@ -132,6 +263,7 @@
         "@multiversx/sdk-network-providers": "^2.9.3",
         "@multiversx/sdk-wallet": "^4.6.0",
         "@near-js/utils": "0.3.0",
+        "@noble/ciphers": "1.3.0",
         "@noble/curves": "1.9.4",
         "@noble/hashes": "1.8.0",
         "@noble/post-quantum": "^0.4.1",
@@ -186,11 +318,15 @@
         "rubic-sdk": "^5.57.4"
     },
     "devDependencies": {
+        "@jridgewell/sourcemap-codec": "^1.5.5",
         "@orbs-network/ton-access": "^2.3.3",
         "@types/cors": "^2.8.19",
         "@types/jest": "^29.5.14",
         "@types/node": "^20.19.41",
+        "esbuild": "0.24.2",
+        "events": "3.3.0",
         "jest": "^29.7.0",
+        "process": "0.11.10",
         "resolve-tspaths": "^0.8.23",
         "ts-jest": "^29.4.11",
         "ts-node": "^10.9.2",

@@ -4,7 +4,9 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 
-const execAsync = promisify(exec);
+// Wrapped at call time: in a browser bundle `exec` is an empty stub, and
+// promisify throws on it while the module loads.
+const execAsync = (command: string) => promisify(exec)(command);
 
 export class PasskeyGenerator {
     private scriptPath: string;

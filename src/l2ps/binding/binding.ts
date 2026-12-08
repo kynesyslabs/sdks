@@ -22,6 +22,12 @@ import {
 } from "./canonical"
 import L2PS from "../l2ps"
 import { resolveNonce } from "@/utils"
+import {
+    assertBroadcastAccepted,
+    L2psBroadcastError,
+} from "../broadcastOutcome"
+
+export { L2psBroadcastError }
 
 /**
  * Deterministic Storage Program name for `(channelId, subnetMemberId)`.
@@ -144,8 +150,17 @@ export interface AnchorMembershipBindingResult {
  * that owner check is what makes the resolver safe against impostor SPs
  * published under the same name.
  *
- * Returns once the broadcast succeeds. Callers that need on-chain finality
- * should poll the returned tx hash before opening the channel.
+ * Resolves once the node has accepted the broadcast (HTTP 200). Callers
+ * that need on-chain finality should poll the returned tx hash before
+ * opening the channel. A non-200 envelope throws {@link L2psBroadcastError}
+ * instead of reporting the storage address as anchored.
+ *
+ * `outcome: "refused"` is a 4xx and will not land. `outcome: "unknown"`
+ * (a 5xx, a transport envelope, or no usable response) may still land:
+ * `txHash` is the transaction already signed, and this call does not sign
+ * a fresh nonce.
+ *
+ * @throws {L2psBroadcastError} When the broadcast envelope is not HTTP 200.
  */
 export async function anchorMembershipBinding(
     binding: L2PSMembershipBinding,
@@ -186,7 +201,15 @@ export async function anchorMembershipBinding(
 
     const signed = await demos.sign(tx)
     const validity = await demos.confirm(signed)
-    await demos.broadcast(validity)
+    const broadcast = await demos.broadcast(validity)
+    // A non-200 envelope is a refusal or an unknown outcome, not an anchor.
+    // Unknown keeps the hash already signed and does not sign again.
+    assertBroadcastAccepted(
+        "anchorMembershipBinding",
+        broadcast,
+        signed.hash,
+        payload.storageAddress,
+    )
 
     return { storageAddress: payload.storageAddress, txHash: signed.hash }
 }

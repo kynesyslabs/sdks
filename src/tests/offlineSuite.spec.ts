@@ -69,6 +69,20 @@ describe("the offline specs gate pull requests", () => {
     })
 })
 
+describe("publish runs the offline specs before npm publish", () => {
+    const workflow = readFileSync(
+        join(ROOT, ".github", "workflows", "publish.yml"),
+        "utf8",
+    )
+
+    it("runs bun run test:offline before npm publish", () => {
+        const testAt = workflow.indexOf("run: bun run test:offline")
+        const publishAt = workflow.indexOf("run: npm publish")
+        expect(testAt).toBeGreaterThan(-1)
+        expect(publishAt).toBeGreaterThan(testAt)
+    })
+})
+
 describe("the offline spec selection", () => {
     it("lists only specs that exist", () => {
         const missing = (NETWORKED_SPECS as string[]).filter(path => !existsSync(join(ROOT, path)))

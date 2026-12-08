@@ -1,17 +1,12 @@
 /**
- * JCS (RFC 8785) canonical JSON with NFC string/key normalisation.
+ * Canonical JSON for vLEI signatures and content hashes. RFC 8785 preserves
+ * Unicode string data as supplied. The vLEI profile adds NFC normalisation
+ * for string values and object member names before serialising them.
  *
- * DACS CORE §B.2 (rule CF-1) requires every JSON string value in a signed or
- * content-hashed artifact to be NFC-normalised before the canonical form is
- * computed, so hashes and signatures reproduce across implementations. The SDK's
- * `canonicalJSONStringify` sorts keys but does NOT NFC-normalise, so it is not
- * usable for byte-exact DACS conformance when a field may carry Unicode (e.g. a
- * GLEIF legal-entity name). This canonicaliser adds NFC. For pure-ASCII data it is
- * byte-identical to `canonicalJSONStringify` (NFC is a no-op on ASCII).
- *
- * Keys are sorted by UTF-16 code units — JS default string sort already does this.
- * Strict: undefined / function / symbol / bigint throw (SIG/hash inputs must be
- * pruned first).
+ * Both this helper and `canonicalJSONStringify` normalise string values.
+ * The latter preserves member names and serialises non-finite numbers as
+ * JSON null. This helper sorts normalised names by UTF-16 code units and
+ * rejects name collisions and non-finite numbers.
  */
 export function jcsCanonicalize(value: unknown): string {
     return serialize(value, new Set())

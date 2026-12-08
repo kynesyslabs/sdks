@@ -14,6 +14,7 @@ export {
     OS_PER_DEM,
     MIN_AMOUNT_OS,
     ZERO_OS,
+    AMOUNT_TEXT_MAX,
 } from "./constants"
 
 export {
