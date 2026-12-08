@@ -1,5 +1,12 @@
+import { withCause } from "./bounded-fetch.js";
 import type { Demos } from "./client.js";
+import { isRecord } from "./rpc-json.js";
 import type { DemosAccount, RpcResponse } from "./types.js";
+
+function isDemosAccount(value: unknown): value is DemosAccount {
+  return isRecord(value) &&
+    (value.pubkey === undefined || typeof value.pubkey === "string");
+}
 
 // REVIEW: Keep identity reads narrowly scoped to the authenticated GCR APIs
 // used by DACS; adding identity mutation belongs in a separately reviewed API.
@@ -53,15 +60,18 @@ export class Identities {
       true,
     );
     if (response.result !== 200) {
-      throw new Error(
-        `Demos identity lookup failed with RPC result ${response.result}`,
-        { cause: response.response },
+      throw withCause(
+        new Error(
+          `Demos identity lookup failed with RPC result ${response.result}`,
+        ),
+        response.response,
       );
     }
-    if (!Array.isArray(response.response)) {
+    const accounts = response.response;
+    if (!Array.isArray(accounts) || !accounts.every(isDemosAccount)) {
       throw new TypeError("Demos identity lookup returned no valid account list");
     }
-    return response.response as DemosAccount[];
+    return accounts as DemosAccount[];
   }
 
   /**

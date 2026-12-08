@@ -12,6 +12,8 @@ const SIGNATURE = "33".repeat(64);
 const L2PS_UID = "rfq-test-subnet";
 const CIPHERTEXT = Buffer.alloc(16, 4).toString("base64");
 const NONCE = Buffer.alloc(12, 5).toString("base64");
+const NODE_KEY = "0x" + "ee".repeat(32);
+const SESSION = "5e".repeat(32);
 
 function response(socket, request, type, payload) {
   socket.send(JSON.stringify({
@@ -31,6 +33,11 @@ async function createMessagingServer() {
   let sendCount = 0;
 
   server.on("connection", (socket) => {
+    socket.send(JSON.stringify({
+      type: "hello",
+      payload: { nodeKey: NODE_KEY, session: SESSION, proofDomain: "l2ps-im:v2" },
+      timestamp: Date.now(),
+    }));
     socket.on("message", (raw) => {
       const request = JSON.parse(raw.toString("utf8"));
       if (request.type === "register") {
@@ -140,7 +147,7 @@ async function createMessagingServer() {
   };
 }
 
-function peer(serverUrl, publicKey) {
+function peer(serverUrl, publicKey, options = {}) {
   return new L2PSMessagingPeer({
     serverUrl,
     publicKey,
@@ -149,8 +156,76 @@ function peer(serverUrl, publicKey) {
     requestTimeoutMs: 1_000,
     connectTimeoutMs: 1_000,
     maxReconnectAttempts: 0,
+    ...options,
   });
 }
+
+test("proofs name the node, its session and the subnet from the hello", async (t) => {
+  const server = await createMessagingServer();
+  const signed = [];
+  const buyer = peer(server.url, BUYER, {
+    signFn: (message) => {
+      signed.push(message);
+      return SIGNATURE;
+    },
+  });
+  t.after(async () => {
+    buyer.disconnect();
+    await server.close();
+  });
+  await buyer.connect();
+  await buyer.history(SELLER);
+  assert.equal(signed.length, 2);
+  assert.match(
+    signed[0],
+    new RegExp(`^l2ps-im:v2:register:${NODE_KEY}:${SESSION}:${L2PS_UID}:${BUYER}:\\d+$`),
+  );
+  assert.match(
+    signed[1],
+    new RegExp(`^l2ps-im:v2:history:${NODE_KEY}:${SESSION}:${L2PS_UID}:${SELLER}:\\d+$`),
+  );
+});
+
+test("registration is refused on a node that is not the configured one", async (t) => {
+  const server = await createMessagingServer();
+  const signed = [];
+  const buyer = peer(server.url, BUYER, {
+    nodeKey: "dd".repeat(32),
+    signFn: (message) => {
+      signed.push(message);
+      return SIGNATURE;
+    },
+  });
+  t.after(async () => {
+    buyer.disconnect();
+    await server.close();
+  });
+  await assert.rejects(buyer.connect(), /is not the configured node key/);
+  assert.deepEqual(signed, []);
+  assert.equal(buyer.isConnected, false);
+  const pinned = peer(server.url, SELLER, { nodeKey: "EE".repeat(32) });
+  t.after(() => pinned.disconnect());
+  await pinned.connect();
+});
+
+test("a node that sends no hello is closed and not retried by connect", async (t) => {
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(server, "listening");
+  const sockets = [];
+  server.on("connection", (socket) => sockets.push(socket));
+  const url = `ws://127.0.0.1:${server.address().port}`;
+  const buyer = peer(url, BUYER, { connectTimeoutMs: 200, maxReconnectAttempts: 3, baseReconnectDelayMs: 10 });
+  t.after(async () => {
+    buyer.disconnect();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  await assert.rejects(buyer.connect(), /sent no hello/);
+  assert.equal(buyer.isConnected, false);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0].readyState, sockets[0].CLOSED);
+});
 
 test("two peers send, receive and reconcile history after restart", async (t) => {
   const server = await createMessagingServer();

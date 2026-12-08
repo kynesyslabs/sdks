@@ -18,6 +18,13 @@ export {
 } from './types/interfaces'
 
 export { required } from './utils'
+export {
+    ChainDisconnectedError,
+    ChainRpcError,
+    InvalidAmountError,
+    InvalidChainAddressError,
+    InvalidChainKeyError,
+} from './chainErrors'
 
 // SECTION: Chain SDKs
 export { EVM } from './evm'

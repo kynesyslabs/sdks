@@ -203,7 +203,18 @@ export class Web2Proxy {
         const signedWeb2Tx = await this._demos.sign(web2Tx)
         const validityData = await this._demos.confirm(signedWeb2Tx)
         const txHash = validityData.response.data.transaction.hash
-        await this._demos.broadcast(validityData)
+        const broadcast = await this._demos.broadcast(validityData)
+        // A lost ack or a refusal is not a stored call. Returning `txHash`
+        // here made every transport failure look like a successful anchor.
+        if (broadcast?.result !== 200) {
+            const body = broadcast?.response
+            if (body instanceof Error) throw body
+            const detail =
+                typeof body === "string" ? body : JSON.stringify(body ?? null)
+            throw new Error(
+                `Web2 broadcast was not accepted (${String(broadcast?.result)}) for ${txHash}: ${detail}`,
+            )
+        }
 
         const result: IWeb2Result = {
             ...response.response,

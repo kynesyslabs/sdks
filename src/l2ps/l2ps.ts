@@ -16,7 +16,11 @@ import { Hashing } from "@/encryption/Hashing";
 import { hideSecretFields, INSPECT_CUSTOM, redactedInspect } from "@/encryption/secretFields";
 import { L2PSTransaction, Transaction, TransactionContent } from "@/types";
 import { L2PSTransactionContent } from "@/types/blockchain/Transaction";
-import { txSignaturePreimage } from "@/websdk/utils/txSignaturePreimage";
+import {
+    assertL2psUid,
+    l2psTxSignaturePreimage,
+    txSignaturePreimage,
+} from "@/websdk/utils/txSignaturePreimage";
 
 /** Plaintexts are padded to a multiple of this many UTF-8 bytes before encryption. */
 export const L2PS_PLAINTEXT_BUCKET = 1024;
@@ -328,12 +332,17 @@ export default class L2PS {
      * matches `content.from` itself, as the node does.
      *
      * @param encryptedTx - Transaction object containing encrypted data
-     * @param options.chainId - The network's chain id. Needed to accept a
-     *   signature made after the node's `signatureDomain` fork, which covers
-     *   `demos-tx:v1:<chainId>:<hash>`. A signature over the legacy (bare-hash)
-     *   form is accepted even when `chainId` is given; which form a network
-     *   requires is enforced by the node. A non-negative safe integer; any
-     *   other value throws.
+     * @param options.chainId - The network's chain id. When it is passed, the
+     *   signature is checked against `txSignaturePreimage(hash, chainId, true)`
+     *   (`demos-tx:v1:<chainId>:<hash>`), the bytes signed after the node's
+     *   `signatureDomain` fork, and against the L2PS domain,
+     *   `demos-l2ps:v1:<chainId>:<l2ps_uid>:<hash>` (see
+     *   `buildSettledL2PSTransfer`'s `innerSignatureDomain`). The legacy
+     *   bare-hash preimage is checked only when `chainId` is omitted. A
+     *   non-negative safe integer; any other value throws.
+     * @param options.requireL2psDomain - Accept only a signature over the
+     *   L2PS domain for this subnet, refusing the L1 forms, which are also
+     *   valid L1 transactions and name no subnet. Needs `chainId`.
      * @returns Promise resolving to the original decrypted Transaction
      * 
      * @throws {Error} If `options.chainId` is invalid, transaction is not
@@ -351,8 +360,11 @@ export default class L2PS {
      */
     async decryptTx(
         encryptedTx: L2PSTransaction,
-        options?: { chainId?: number },
+        options?: { chainId?: number; requireL2psDomain?: boolean },
     ): Promise<Transaction> {
+        if (options?.requireL2psDomain && options.chainId === undefined) {
+            throw new Error('decryptTx: requireL2psDomain needs options.chainId');
+        }
         if (!encryptedTx || encryptedTx.content.type !== "l2psEncryptedTx") {
             throw new Error('Transaction must be of type l2psEncryptedTx');
         }
@@ -416,7 +428,13 @@ export default class L2PS {
             const decryptedString = decipher.output.toString();
             const originalTx = JSON.parse(decryptedString) as Transaction;
 
-            await L2PS.assertDecryptedTxAuthentic(originalTx, encryptedPayload.original_hash, options?.chainId);
+            await L2PS.assertDecryptedTxAuthentic(
+                originalTx,
+                encryptedPayload.original_hash,
+                options?.chainId,
+                encryptedPayload.l2ps_uid,
+                options?.requireL2psDomain === true,
+            );
 
             return originalTx;
         } catch (error: any) {
@@ -444,6 +462,8 @@ export default class L2PS {
         originalTx: Transaction,
         originalHash: string,
         chainId: number | undefined,
+        l2psUid: string,
+        l2psDomainOnly: boolean,
     ): Promise<void> {
         if (originalTx.hash !== originalHash) {
             throw new Error('Decrypted transaction hash mismatch');
@@ -477,7 +497,7 @@ export default class L2PS {
         if (!originalTx.signature?.data) {
             throw new Error('Decrypted transaction is not signed');
         }
-        if (!(await L2PS.signedBySender(originalTx, chainId))) {
+        if (!(await L2PS.signedBySender(originalTx, l2psUid, chainId, l2psDomainOnly))) {
             throw new Error('Decrypted transaction signature does not verify');
         }
     }
@@ -486,14 +506,23 @@ export default class L2PS {
      * Whether `tx.signature` is `tx.content.from`'s signature over the bytes
      * `Demos.sign` and `DemosTransactions.sign` sign (`txSignaturePreimage`),
      * checked with `UnifiedCrypto.verify` for `tx.signature.type`.
-     * With `chainId`, the domain-bound form is tried first, because once
-     * `signatureDomain` is active every new transaction uses it.
+     * With `chainId`, `txSignaturePreimage(hash, chainId, true)` and, when
+     * `assertL2psUid` accepts `l2psUid`, the L2PS form for that subnet
+     * (`l2psTxSignaturePreimage`) are accepted. With `chainId` omitted, only
+     * the legacy bare-hash preimage is accepted.
      */
-    private static async signedBySender(tx: Transaction, chainId?: number): Promise<boolean> {
-        const legacy = txSignaturePreimage(tx.hash, 0, false);
+    private static async signedBySender(
+        tx: Transaction,
+        l2psUid: string,
+        chainId?: number,
+        l2psDomainOnly = false,
+    ): Promise<boolean> {
         const preimages = chainId === undefined
-            ? [legacy]
-            : [txSignaturePreimage(tx.hash, chainId, true), legacy];
+            ? [txSignaturePreimage(tx.hash, 0, false)]
+            : [
+                  ...(l2psDomainOnly ? [] : [txSignaturePreimage(tx.hash, chainId, true)]),
+                  ...L2PS.l2psPreimageIfValidUid(tx.hash, chainId, l2psUid),
+              ];
         try {
             const signature = hexToUint8Array(tx.signature.data);
             const publicKey = hexToUint8Array(tx.content.from);
@@ -514,6 +543,20 @@ export default class L2PS {
             // or a fault inside the verifier itself (for example a PQC module that fails to load).
         }
         return false;
+    }
+
+    /**
+     * `[l2psTxSignaturePreimage(hash, chainId, l2psUid)]`, or `[]` when
+     * `assertL2psUid` refuses `l2psUid`; the L1 and legacy forms are checked
+     * for any uid.
+     */
+    private static l2psPreimageIfValidUid(hash: string, chainId: number, l2psUid: string): Uint8Array[] {
+        try {
+            assertL2psUid(l2psUid);
+        } catch {
+            return [];
+        }
+        return [l2psTxSignaturePreimage(hash, chainId, l2psUid)];
     }
 
     /**

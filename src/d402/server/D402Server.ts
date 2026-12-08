@@ -12,8 +12,15 @@ import type {
 } from './types'
 import { demToOs, parseOsString } from '@/denomination'
 import { randomUUID } from 'crypto'
-import { normalizeHexAddress } from '@/utils'
+import { assertTimerDelay, normalizeHexAddress } from '@/utils'
 import { d402Memo } from '../memo'
+
+/** Deadline for one `getTxByHash` verification request. */
+const D402_FETCH_TIMEOUT_MS = 10_000
+/** Largest verification body accepted. A stored transaction fits well under this. */
+const D402_MAX_RESPONSE_BYTES = 1_048_576
+/** Most verified payments retained. Expired entries are removed first. */
+const D402_MAX_CACHE_ENTRIES = 1_000
 
 /**
  * Normalise a D402 dual-shape amount carrier to OS `bigint`.
@@ -73,11 +80,28 @@ export function _normalizeD402AmountToOsBigint(
 export class D402Server {
     private rpcUrl: string
     private cacheTTL: number
+    private maxCacheEntries: number
+    private fetchTimeoutMs: number
+    private maxResponseBytes: number
     private paymentCache: Map<string, CachedPayment>
 
     constructor(config: D402ServerConfig) {
         this.rpcUrl = config.rpcUrl
         this.cacheTTL = config.cacheTTL || 300 // Default 5 minutes
+        this.maxCacheEntries = config.maxCacheEntries ?? D402_MAX_CACHE_ENTRIES
+        this.fetchTimeoutMs = config.fetchTimeoutMs ?? D402_FETCH_TIMEOUT_MS
+        this.maxResponseBytes = config.maxResponseBytes ?? D402_MAX_RESPONSE_BYTES
+        assertTimerDelay(this.fetchTimeoutMs, 'fetchTimeoutMs')
+        if (!Number.isSafeInteger(this.maxCacheEntries) || this.maxCacheEntries < 1) {
+            throw new RangeError(
+                `maxCacheEntries must be a positive integer, got ${this.maxCacheEntries}`,
+            )
+        }
+        if (!Number.isSafeInteger(this.maxResponseBytes) || this.maxResponseBytes < 1) {
+            throw new RangeError(
+                `maxResponseBytes must be a positive integer, got ${this.maxResponseBytes}`,
+            )
+        }
         this.paymentCache = new Map()
     }
 
@@ -87,7 +111,9 @@ export class D402Server {
      * @returns Verification result with payment details
      */
     async verify(txHash: string): Promise<D402VerificationResult> {
-        // Check cache first
+        // Drop expired entries on every lookup. Otherwise a process that
+        // verifies distinct hashes retains each one until it exits.
+        this.cleanCache()
         const cached = this.paymentCache.get(txHash)
         if (cached && Date.now() < cached.expiresAt) {
             return {
@@ -108,12 +134,7 @@ export class D402Server {
             }
 
             const timestamp = Date.now()
-            this.paymentCache.set(txHash, {
-                txHash,
-                ...payment,
-                timestamp,
-                expiresAt: timestamp + (this.cacheTTL * 1000)
-            })
+            this.remember(txHash, payment, timestamp)
 
             return {
                 valid: true,
@@ -139,33 +160,48 @@ export class D402Server {
      * error or the string "error".
      */
     private async fetchStoredTx(txHash: string): Promise<any> {
-        const response = await fetch(this.rpcUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                method: 'nodeCall',
-                params: [
-                    {
-                        type: 'nodeCall',
-                        message: 'getTxByHash',
-                        sender: null,
-                        receiver: null,
-                        timestamp: null,
-                        data: { hash: txHash },
-                        extra: '',
-                        muid: randomMuid()
-                    }
-                ]
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), this.fetchTimeoutMs)
+        try {
+            const response = await fetch(this.rpcUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: controller.signal,
+                body: JSON.stringify({
+                    method: 'nodeCall',
+                    params: [
+                        {
+                            type: 'nodeCall',
+                            message: 'getTxByHash',
+                            sender: null,
+                            receiver: null,
+                            timestamp: null,
+                            data: { hash: txHash },
+                            extra: '',
+                            muid: randomMuid()
+                        }
+                    ]
+                })
             })
-        })
-        if (!response.ok) {
-            return null
+            if (!response.ok) {
+                await response.body?.cancel().catch(() => undefined)
+                return null
+            }
+            const reply = JSON.parse(await readLimitedText(response, this.maxResponseBytes))
+            if (Number(reply?.result) !== 200) {
+                return null
+            }
+            return reply.response
+        } catch (error) {
+            if (controller.signal.aborted) {
+                throw new Error(
+                    `D402 verification request exceeded ${this.fetchTimeoutMs} ms`,
+                )
+            }
+            throw error
+        } finally {
+            clearTimeout(timer)
         }
-        const reply = await response.json()
-        if (Number(reply?.result) !== 200) {
-            return null
-        }
-        return reply.response
     }
 
     /**
@@ -254,6 +290,35 @@ export class D402Server {
         }
 
         return true
+    }
+
+    /**
+     * Keep a verified payment, after dropping expired entries and the oldest
+     * ones past the size cap. Re-inserting a hash refreshes its place in
+     * line without counting it twice.
+     */
+    private remember(
+        txHash: string,
+        payment: { from: string; to: string; amount: number | string; memo: string },
+        timestamp: number,
+    ): void {
+        this.cleanCache()
+        if (this.paymentCache.has(txHash)) {
+            this.paymentCache.delete(txHash)
+        }
+        while (this.paymentCache.size >= this.maxCacheEntries) {
+            const oldest = this.paymentCache.keys().next().value
+            if (oldest === undefined) {
+                break
+            }
+            this.paymentCache.delete(oldest)
+        }
+        this.paymentCache.set(txHash, {
+            txHash,
+            ...payment,
+            timestamp,
+            expiresAt: timestamp + (this.cacheTTL * 1000)
+        })
     }
 
     /**
@@ -359,6 +424,62 @@ function paymentFromStoredTx(
         amount,
         memo: typeof payload.memo === 'string' ? payload.memo : '',
     }
+}
+
+/**
+ * Read a verification body, refusing more than `maxBytes`.
+ *
+ * A real `fetch` body is streamed so a huge reply is cancelled mid-read.
+ * Test doubles that only implement `text` or `json` are measured after the
+ * fact and still rejected when they are over the cap.
+ */
+async function readLimitedText(response: Response, maxBytes: number): Promise<string> {
+    const declared = response.headers?.get?.('content-length')
+    if (declared != null && declared !== '') {
+        const size = Number(declared)
+        if (Number.isFinite(size) && size > maxBytes) {
+            await response.body?.cancel().catch(() => undefined)
+            throw new Error(`D402 verification response exceeded ${maxBytes} bytes`)
+        }
+    }
+
+    const body = response.body
+    if (body && typeof body.getReader === 'function') {
+        const reader = body.getReader()
+        const decoder = new TextDecoder()
+        let seen = 0
+        let text = ''
+        try {
+            for (;;) {
+                const { done, value } = await reader.read()
+                if (done) {
+                    return text + decoder.decode()
+                }
+                seen += value.byteLength
+                if (seen > maxBytes) {
+                    throw new Error(`D402 verification response exceeded ${maxBytes} bytes`)
+                }
+                text += decoder.decode(value, { stream: true })
+            }
+        } catch (error) {
+            await reader.cancel().catch(() => undefined)
+            throw error
+        }
+    }
+
+    const fallback = response as Response & {
+        text?: () => Promise<string>
+        json?: () => Promise<unknown>
+    }
+    const text = typeof fallback.text === 'function'
+        ? await fallback.text()
+        : typeof fallback.json === 'function'
+            ? JSON.stringify(await fallback.json())
+            : ''
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+        throw new Error(`D402 verification response exceeded ${maxBytes} bytes`)
+    }
+    return text
 }
 
 function randomMuid(): string {

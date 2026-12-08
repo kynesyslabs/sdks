@@ -1,4 +1,4 @@
-import { BaseChain } from "@/abstraction/providers/CoinAddresses"
+import { BaseChain, tokenAddresses } from "@/abstraction/providers/CoinAddresses"
 import { EvmCoinFinder } from "../../abstraction/EvmCoinFinder"
 import { ethers } from "ethers"
 const mockGetCode = jest.fn().mockResolvedValue("0x123")
@@ -71,6 +71,27 @@ describe("EVM COIN FINDER TESTS", () => {
         expect(result[OPTIMISM_CHAIN_ID]).toBeDefined()
     })
 
+    test.each(["usdc", "usdt"] as const)(
+        "findTokenPairs recognizes both address spellings for %s",
+        async token => {
+            const registry = tokenAddresses[token]
+            const lower = registry.ethereum.mainnet.toLowerCase()
+            for (const address of [ethers.getAddress(lower), lower]) {
+                const pairs = await EvmCoinFinder.findTokenPairs(
+                    address, ETHEREUM_CHAIN_ID, [ETHEREUM_CHAIN_ID, BSC_CHAIN_ID],
+                )
+                expect(pairs[ETHEREUM_CHAIN_ID]).toEqual({ native: address, wrapped: false })
+                expect(pairs[BSC_CHAIN_ID]).toEqual({ native: address, wrapped: registry.bsc.mainnet })
+            }
+        },
+    )
+
+    test("findTokenPairs returns false for an unlisted token", async () => {
+        const address = "0x0000000000000000000000000000000000000001"
+        const pairs = await EvmCoinFinder.findTokenPairs(address, ETHEREUM_CHAIN_ID, [BSC_CHAIN_ID])
+        expect(pairs[BSC_CHAIN_ID]).toEqual({ native: address, wrapped: false })
+    })
+
     test("findTokenPairs rejects invalid addresses", async () => {
         await expect(
             EvmCoinFinder.findTokenPairs("invalid-address", ETHEREUM_CHAIN_ID, [
@@ -99,6 +120,44 @@ describe("EVM COIN FINDER TESTS", () => {
         await expect(
             EvmCoinFinder.findTokenPairs(USDC_ETH, ETHEREUM_CHAIN_ID, [BSC_CHAIN_ID]),
         ).rejects.toBe(readError)
+    })
+
+    test("findTokenPairs treats an empty or zero stablecoin mapping as missing", async () => {
+        const zero = "0x0000000000000000000000000000000000000000"
+        const usdcOptimism = tokenAddresses.usdc.optimism
+        const usdtOptimism = tokenAddresses.usdt.optimism
+        const usdcOriginal = usdcOptimism.mainnet
+        const usdtOriginal = usdtOptimism.mainnet
+        const usdtEth = tokenAddresses.usdt.ethereum.mainnet
+
+        try {
+            usdcOptimism.mainnet = ""
+            const emptyUsdc = await EvmCoinFinder.findTokenPairs(
+                USDC_ETH,
+                ETHEREUM_CHAIN_ID,
+                [OPTIMISM_CHAIN_ID],
+            )
+            expect(emptyUsdc[OPTIMISM_CHAIN_ID].wrapped).toBe(false)
+
+            usdcOptimism.mainnet = zero.toUpperCase()
+            const zeroUsdc = await EvmCoinFinder.findTokenPairs(
+                USDC_ETH,
+                ETHEREUM_CHAIN_ID,
+                [OPTIMISM_CHAIN_ID],
+            )
+            expect(zeroUsdc[OPTIMISM_CHAIN_ID].wrapped).toBe(false)
+
+            usdtOptimism.mainnet = zero
+            const zeroUsdt = await EvmCoinFinder.findTokenPairs(
+                usdtEth,
+                ETHEREUM_CHAIN_ID,
+                [OPTIMISM_CHAIN_ID],
+            )
+            expect(zeroUsdt[OPTIMISM_CHAIN_ID].wrapped).toBe(false)
+        } finally {
+            usdcOptimism.mainnet = usdcOriginal
+            usdtOptimism.mainnet = usdtOriginal
+        }
     })
 
     test("getNativeForSupportedChain returns native addresses for all supported chains", () => {
