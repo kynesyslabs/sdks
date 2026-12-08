@@ -934,8 +934,10 @@ export class TLSNotaryService {
 
         const { publicKey } = await this.demos.crypto.getIdentity("ed25519")
         const publicKeyHex = uint8ArrayToHex(publicKey as Uint8Array)
-        const nonce = await resolveNonce(customNonce, () =>
-            this.demos.getAddressNonce(publicKeyHex),
+        const nonce = await resolveNonce(
+            customNonce,
+            () => this.demos.getAddressNonce(publicKeyHex),
+            this.demos._nonceReserver(publicKeyHex),
         )
 
         // Self-directed transaction (burns tokens). Pre-fork wire format:
@@ -977,8 +979,10 @@ export class TLSNotaryService {
 
         const { publicKey } = await this.demos.crypto.getIdentity("ed25519")
         const publicKeyHex = uint8ArrayToHex(publicKey as Uint8Array)
-        const nonce = await resolveNonce(customNonce, () =>
-            this.demos.getAddressNonce(publicKeyHex),
+        const nonce = await resolveNonce(
+            customNonce,
+            () => this.demos.getAddressNonce(publicKeyHex),
+            this.demos._nonceReserver(publicKeyHex),
         )
 
         // Pre-fork wire shape: DEM as JS number. Convert OS fee to DEM

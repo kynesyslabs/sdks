@@ -47,6 +47,8 @@ jobs:
               run: bun install --frozen-lockfile
             - name: Build package
               run: bun run build
+            - name: Run offline tests
+              run: bun run test:offline
             - name: Debug npm version
               run: npm --version
             - name: Publish 🎉

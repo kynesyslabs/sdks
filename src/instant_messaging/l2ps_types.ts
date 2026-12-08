@@ -51,6 +51,7 @@ export type ClientMessageType =
 
 /** Server → Client message types */
 export type ServerMessageType =
+    | "hello"
     | "registered"
     | "message"
     | "message_sent"
@@ -79,7 +80,7 @@ export interface RegisterMessage extends ProtocolFrame<"register"> {
         publicKey: string
         /** L2PS network UID to join */
         l2psUid: string
-        /** Proof: sign("register:{publicKey}:{timestamp}") */
+        /** Proof: sign(registerProofMessage(nodeKey, session, l2psUid, publicKey, timestamp)), see proofs.ts */
         proof: string
     }
 }
@@ -103,7 +104,7 @@ export interface HistoryMessage extends ProtocolFrame<"history"> {
         before?: number
         /** Max messages to return */
         limit?: number
-        /** Proof: sign("history:{peerKey}:{timestamp}") */
+        /** Proof: sign(historyProofMessage(nodeKey, session, l2psUid, peerKey, timestamp)), see proofs.ts */
         proof: string
     }
 }
@@ -120,6 +121,18 @@ export interface RequestPublicKeyMessage extends ProtocolFrame<"request_public_k
 }
 
 // ─── Server → Client Messages ────────────────────────────────────
+
+/** Sent by the node on connect: what every proof on this connection names. */
+export interface HelloFrame extends ProtocolFrame<"hello"> {
+    payload: {
+        /** The node's identity public key (hex) */
+        nodeKey: string
+        /** Random per node process */
+        session: string
+        /** "l2ps-im:v2" */
+        proofDomain: string
+    }
+}
 
 export interface RegisteredResponse extends ProtocolFrame<"registered"> {
     payload: {

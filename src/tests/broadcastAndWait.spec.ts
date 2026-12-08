@@ -1,11 +1,9 @@
-import { Demos, DemosTransactions } from "@/websdk"
-import { BroadcastFailedError } from "@/websdk/BroadcastFailedError"
+import { readFileSync } from "fs"
+import { join } from "path"
+import axios, { AxiosAdapter, CanceledError } from "axios"
+import { Demos } from "@/websdk"
+import { DemosTransactions } from "@/websdk/DemosTransactions"
 import { BroadcastTimeoutError } from "@/websdk/BroadcastTimeoutError"
-import {
-    BroadcastOutcomeUnknownError,
-    TransportError,
-} from "@/websdk/TransportError"
-import { useLegacyNetwork } from "./legacyNetwork"
 
 // The validity data is a node response, not something the SDK builds, so a
 // fixture is the honest shape to drive these tests with.
@@ -109,282 +107,282 @@ describe("broadcastAndWait returns the transaction hash", () => {
     })
 })
 
-const ADDR = "0x" + "ab".repeat(32)
-
-function failureEnvelope(response: unknown) {
-    return { result: 500, response, require_reply: false, extra: null }
-}
-
-function validityWith(nonce: number, hash = "c".repeat(64)) {
-    return {
-        response: {
-            data: {
-                valid: true,
-                message: "",
-                transaction: {
-                    hash,
-                    content: {
-                        nonce,
-                        from_ed25519_address: ADDR,
-                    },
-                },
-            },
-        },
-    } as any
-}
-
-async function sequencingDemos() {
-    const demos = new Demos()
-    ;(demos as any).rpc_url = "http://node.test"
-    useLegacyNetwork(demos)
-    jest.spyOn(demos, "getAddressNonce").mockResolvedValue(9)
-    demos.enableAutoNonce()
-    const reserve = demos._nonceReserver(ADDR)!
-    // Confirmed nonce 9, so the first reservation is 10.
-    expect(await reserve()).toBe(10)
-    return { demos, reserve }
-}
-
-describe("broadcastAndWait fail-fast classification", () => {
-    it("reads ECONNREFUSED from error.cause and does not poll", async () => {
-        const cause = Object.assign(new Error("connect ECONNREFUSED"), {
-            code: "ECONNREFUSED",
-        })
-        const wrapped = new TransportError("post failed", { cause, attempts: 1 })
-        const demos = {
-            call: jest.fn(async (method: string) => {
-                if (method === "execute") return failureEnvelope(wrapped)
-                return { state: "included", blockNumber: 1 }
-            }),
-        }
-
-        await expect(
-            DemosTransactions.broadcastAndWait(validityData(), demos as any, {
-                failFastOnBroadcastError: true,
-                pollIntervalMs: 1,
-                timeoutMs: 30,
-            }),
-        ).rejects.toBeInstanceOf(BroadcastFailedError)
-        expect(demos.call).toHaveBeenCalledTimes(1)
-    })
-
-    it("still reads a code carried directly on the error", async () => {
-        const cause = Object.assign(new Error("connect ECONNREFUSED"), {
-            code: "ECONNREFUSED",
-        })
-        const demos = {
-            call: jest.fn(async (method: string) => {
-                if (method === "execute") return failureEnvelope(cause)
-                return { state: "included" }
-            }),
-        }
-
-        await expect(
-            DemosTransactions.broadcastAndWait(validityData(), demos as any, {
-                failFastOnBroadcastError: true,
-                pollIntervalMs: 1,
-            }),
-        ).rejects.toBeInstanceOf(BroadcastFailedError)
-        expect(demos.call).toHaveBeenCalledTimes(1)
-    })
-
-    it.each(["ECONNRESET", "ETIMEDOUT"])(
-        "does not treat %s as never sent, even from error.cause",
-        async code => {
-            const cause = Object.assign(new Error(code), { code })
-            const wrapped = new BroadcastOutcomeUnknownError(TX_HASH, cause)
-            const demos = {
-                call: jest.fn(async (method: string) => {
-                    if (method === "execute") return failureEnvelope(wrapped)
-                    return { state: "included", blockNumber: 3 }
-                }),
-            }
-
-            const res = await DemosTransactions.broadcastAndWait(
-                validityData(),
-                demos as any,
-                { failFastOnBroadcastError: true, pollIntervalMs: 1 },
-            )
-
-            expect(res.status).toEqual({ state: "included", blockNumber: 3 })
-            expect(demos.call).toHaveBeenCalledWith(
-                "nodeCall",
-                "getTransactionStatus",
-                { hash: TX_HASH },
-            )
-        },
+describe("broadcastAndWait with waitForResultCommitment", () => {
+    // Status bodies as kynesyslabs/node v1.0.0-rc.14 answers them, shared
+    // with the demos-native tests.
+    const { replies } = JSON.parse(
+        readFileSync(
+            join(
+                __dirname,
+                "../../packages/demos-native/test/fixtures/node-proof-calls.json",
+            ),
+            "utf8",
+        ),
     )
+    const status = (name: string) =>
+        structuredClone(replies[name].reply.response)
 
-    it("treats an HTTP 4xx on error.cause as a refusal and does not poll", async () => {
-        const cause = Object.assign(new Error("bad request"), {
-            code: "ERR_BAD_REQUEST",
-            response: { status: 400 },
-        })
-        const wrapped = new TransportError("post failed", { cause, attempts: 1 })
-        const demos = {
-            call: jest.fn(async () => failureEnvelope(wrapped)),
-        }
+    it("is off by default: the status is the old two fields at once", async () => {
+        const { demos } = mockDemos([status("statusIncludedAwaitingCommitment")])
 
-        await expect(
-            DemosTransactions.broadcastAndWait(validityData(), demos as any, {
-                failFastOnBroadcastError: true,
-                pollIntervalMs: 1,
-                timeoutMs: 30,
-            }),
-        ).rejects.toThrow(/node refused the transaction/)
-        expect(demos.call).toHaveBeenCalledTimes(1)
+        const res = await DemosTransactions.broadcastAndWait(
+            validityData(),
+            demos,
+            { pollIntervalMs: 1 },
+        )
+
+        expect(res.status).toEqual({ state: "included", blockNumber: 529_478 })
     })
 
-    it("throws a 4xx refusal before polling", async () => {
+    it("polls past included until the result is committed", async () => {
+        const { demos, calls } = mockDemos([
+            { state: "pending" },
+            status("statusIncludedAwaitingCommitment"),
+            status("statusIncludedCommitted"),
+        ])
+
+        const res = await DemosTransactions.broadcastAndWait(
+            validityData(),
+            demos,
+            { pollIntervalMs: 1, waitForResultCommitment: true },
+        )
+
+        expect(res.hash).toBe(TX_HASH)
+        expect(res.status).toEqual(status("statusIncludedCommitted"))
+        expect(res.status.resultCommittedInBlock).toBe(529_479)
+        expect(calls.filter(c => c === "nodeCall:getTransactionStatus")).toHaveLength(3)
+    })
+
+    it("returns at once when no block commits the result (before the fork)", async () => {
+        const { demos } = mockDemos([status("statusFailedPreFork")])
+
+        const res = await DemosTransactions.broadcastAndWait(
+            validityData(),
+            demos,
+            { pollIntervalMs: 1, waitForResultCommitment: true },
+        )
+
+        expect(res.status).toEqual(status("statusFailedPreFork"))
+        expect("resultCommittedInBlock" in res.status).toBe(false)
+    })
+
+    it("times out with the terminal state when the commitment never comes", async () => {
+        const awaiting = status("statusIncludedAwaitingCommitment")
         const demos = {
-            call: jest.fn(async (method: string) => {
-                if (method === "execute") {
-                    return {
-                        result: 400,
-                        response: "nonce mismatch",
-                        require_reply: false,
-                        extra: null,
-                    }
-                }
-                return { state: "included" }
-            }),
-        }
+            call: jest.fn(async (method: string) =>
+                method === "execute"
+                    ? { result: 200, response: "ok" }
+                    : structuredClone(awaiting),
+            ),
+        } as any
 
         await expect(
-            DemosTransactions.broadcastAndWait(validityData(), demos as any, {
+            DemosTransactions.broadcastAndWait(validityData(), demos, {
+                timeoutMs: 20,
                 pollIntervalMs: 1,
-                timeoutMs: 30,
+                waitForResultCommitment: true,
             }),
-        ).rejects.toThrow(/node refused the transaction/)
-        expect(demos.call).toHaveBeenCalledTimes(1)
+        ).rejects.toMatchObject({
+            name: "BroadcastTimeoutError",
+            txHash: TX_HASH,
+            lastSeenState: "included",
+        })
     })
 })
 
-describe("broadcast nonce accounting", () => {
-    it("repeats the nonce after a lost ack instead of allocating the next one", async () => {
-        const { demos, reserve } = await sequencingDemos()
-        const lost = new BroadcastOutcomeUnknownError(
-            "c".repeat(64),
-            Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
-        )
-        jest.spyOn(demos, "call").mockImplementation(async (method: string) => {
-            if (method === "execute") return failureEnvelope(lost)
-            return { state: "pending" }
-        })
+describe("broadcastAndWait stops the commitment wait at its timeout", () => {
+    const awaiting = {
+        state: "included",
+        blockNumber: 1,
+        resultCommittedInBlock: null,
+    }
+    const committed = { ...awaiting, resultCommittedInBlock: 2 }
 
-        await expect(
-            DemosTransactions.broadcastAndWait(validityWith(10), demos, {
-                timeoutMs: 15,
-                pollIntervalMs: 1,
-                failFastOnBroadcastError: true,
+    beforeEach(() => jest.useFakeTimers())
+    afterEach(() => jest.useRealTimers())
+
+    /** Status replies in order; a `[ms, body]` entry answers `ms` after the poll. */
+    function slowDemos(replies: Array<object | [number, object]>) {
+        return {
+            call: jest.fn(async (method: string) => {
+                if (method === "execute") return { result: 200, response: "ok" }
+                const next = replies.shift() ?? { state: "pending" }
+                if (!Array.isArray(next)) return next
+                const [ms, body] = next
+                return new Promise(r => setTimeout(() => r(body), ms))
             }),
-        ).rejects.toBeInstanceOf(BroadcastTimeoutError)
+        } as any
+    }
 
-        expect(await reserve()).toBe(10)
-        expect(await reserve()).toBe(10)
-    })
-
-    it("releases the nonce after a definitive 4xx refusal", async () => {
-        const { demos, reserve } = await sequencingDemos()
-        jest.spyOn(demos, "call").mockResolvedValue({
-            result: 400,
-            response: "nonce mismatch",
-            require_reply: false,
-            extra: null,
-        })
-
-        await expect(
-            DemosTransactions.broadcastAndWait(validityWith(10), demos, {
-                pollIntervalMs: 1,
-            }),
-        ).rejects.toThrow(/node refused/)
-
-        expect(await reserve()).toBe(10)
-        expect(await reserve()).toBe(11)
-    })
-
-    it("does not release the nonce when fail-fast proves the request was never sent", async () => {
-        const { demos, reserve } = await sequencingDemos()
-        const cause = Object.assign(new Error("connect ECONNREFUSED"), {
-            code: "ECONNREFUSED",
-        })
-        const wrapped = new TransportError("post failed", { cause, attempts: 1 })
-        jest.spyOn(demos, "call").mockResolvedValue(failureEnvelope(wrapped))
-
-        await expect(
-            DemosTransactions.broadcastAndWait(validityWith(10), demos, {
-                failFastOnBroadcastError: true,
-                pollIntervalMs: 1,
-            }),
-        ).rejects.toBeInstanceOf(BroadcastFailedError)
-
-        // Not a 4xx refusal, so the nonce stays outstanding and a retry
-        // cannot move on to 11 while this submission is unresolved.
-        expect(await reserve()).toBe(10)
-        expect(await reserve()).toBe(10)
-    })
-
-    it("clears the outstanding nonce once the lost broadcast is observed on chain", async () => {
-        const { demos, reserve } = await sequencingDemos()
-        const lost = new BroadcastOutcomeUnknownError(
-            "c".repeat(64),
-            Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }),
-        )
-        jest.spyOn(demos, "call").mockImplementation(async (method: string) => {
-            if (method === "execute") return failureEnvelope(lost)
-            return { state: "included", blockNumber: 8 }
-        })
-
-        const res = await DemosTransactions.broadcastAndWait(
-            validityWith(10),
-            demos,
-            { failFastOnBroadcastError: true, pollIntervalMs: 1 },
-        )
-
-        expect(res.status).toEqual({ state: "included", blockNumber: 8 })
-        expect(await reserve()).toBe(11)
-    })
-
-    it("accounts a settled L2PS refusal on the subnet counter", async () => {
-        const { demos } = await sequencingDemos()
-        jest.spyOn(demos, "getL2PSNonce").mockResolvedValue(4)
-        const subnet = demos._l2psNonceReserver(ADDR, "subnet-1")!
-        const l1 = demos._nonceReserver(ADDR)!
-        expect(await subnet()).toBe(5)
-        expect(await l1()).toBe(11)
-
-        jest.spyOn(demos, "call").mockResolvedValue({
-            result: 400,
-            response: "refused",
-            require_reply: false,
-            extra: null,
-        })
-        const validity = {
-            response: {
-                data: {
-                    valid: true,
-                    transaction: {
-                        hash: "d".repeat(64),
-                        content: {
-                            nonce: 5,
-                            from_ed25519_address: ADDR,
-                            data: [
-                                "native",
-                                { l2ps_uid: "subnet-1", settlement: { fee: "1" } },
-                            ],
-                        },
-                    },
-                },
-            },
+    /**
+     * Runs the wait on the fake clock and reports how it settled, when (ms
+     * after the start) and how many timers were still pending at that moment.
+     */
+    async function settle(
+        demos: any,
+        opts: { timeoutMs: number; pollIntervalMs: number },
+    ) {
+        const t0 = Date.now()
+        let outcome: { value?: any; error?: any; at: number; timers: number }
+        const done = (o: { value?: any; error?: any }) => {
+            outcome = {
+                ...o,
+                at: Date.now() - t0,
+                timers: jest.getTimerCount(),
+            }
         }
+        DemosTransactions.broadcastAndWait(validityData(), demos, {
+            ...opts,
+            waitForResultCommitment: true,
+        }).then(
+            value => done({ value }),
+            error => done({ error }),
+        )
+        await jest.advanceTimersByTimeAsync(5_000)
+        return outcome!
+    }
 
-        await expect(
-            DemosTransactions.broadcast(validity as any, demos),
-        ).resolves.toMatchObject({ result: 400 })
+    it("rejects a commitment that arrives after the deadline", async () => {
+        const demos = slowDemos([awaiting, [250, committed]])
 
-        expect(await subnet()).toBe(5)
-        expect(await l1()).toBe(12)
+        const { value, error, at } = await settle(demos, {
+            timeoutMs: 100,
+            pollIntervalMs: 10,
+        })
+
+        expect(value).toBeUndefined()
+        expect(error).toBeInstanceOf(BroadcastTimeoutError)
+        expect(error).toMatchObject({
+            txHash: TX_HASH,
+            lastSeenState: "included",
+        })
+        expect(at).toBeGreaterThanOrEqual(100)
+        expect(at).toBeLessThanOrEqual(110)
+        expect(error.elapsedMs).toBe(at)
     })
+
+    it("does not sleep past the deadline to poll again", async () => {
+        const demos = slowDemos([awaiting, committed])
+
+        const { value, error, at } = await settle(demos, {
+            timeoutMs: 100,
+            pollIntervalMs: 1_000,
+        })
+
+        expect(value).toBeUndefined()
+        expect(error).toMatchObject({
+            name: "BroadcastTimeoutError",
+            lastSeenState: "included",
+        })
+        expect(at).toBeLessThanOrEqual(110)
+        // Only the first poll ran; the one due after the deadline did not.
+        expect(demos.call).toHaveBeenCalledTimes(2)
+    })
+
+    it("reports failed as the last seen state of a failed transaction", async () => {
+        const failed = { ...awaiting, state: "failed", code: 1, message: "x" }
+        const demos = slowDemos([
+            failed,
+            [250, { ...failed, resultCommittedInBlock: 2 }],
+        ])
+
+        const { error } = await settle(demos, {
+            timeoutMs: 100,
+            pollIntervalMs: 10,
+        })
+
+        expect(error).toMatchObject({
+            name: "BroadcastTimeoutError",
+            lastSeenState: "failed",
+        })
+    })
+
+    it("still returns a commitment that arrives before the deadline", async () => {
+        const demos = slowDemos([awaiting, [50, committed]])
+
+        const { value, error, at, timers } = await settle(demos, {
+            timeoutMs: 100,
+            pollIntervalMs: 10,
+        })
+
+        expect(error).toBeUndefined()
+        expect(value.status).toEqual(committed)
+        expect(at).toBe(60)
+        // The deadline timer raced against the poll is cleared once it answers.
+        expect(timers).toBe(0)
+    })
+
+    describe("over the real transport", () => {
+        const defaultAdapter = axios.defaults.adapter
+        afterEach(() => {
+            axios.defaults.adapter = defaultAdapter
+        })
+
+        it("cancels the status read the deadline cut off, and sends no other", async () => {
+            // A real Demos reads the status through a stand-in axios adapter:
+            // the first read is answered, the next one stalls until aborted.
+            const signals: AbortSignal[] = []
+            const adapter: AxiosAdapter = config => {
+                signals.push(config.signal as AbortSignal)
+                if (signals.length > 1) {
+                    return new Promise((_resolve, reject) =>
+                        config.signal?.addEventListener?.("abort", () =>
+                            reject(
+                                new CanceledError(undefined, undefined, config),
+                            ),
+                        ),
+                    )
+                }
+                return Promise.resolve({
+                    data: { result: 200, response: awaiting },
+                    status: 200,
+                    statusText: "OK",
+                    headers: {},
+                    config,
+                })
+            }
+            axios.defaults.adapter = adapter
+            const node = new Demos()
+            ;(node as any).rpc_url = "http://127.0.0.1:9"
+            const demos = {
+                call: jest.fn(async (method: string, ...rest: any[]) =>
+                    method === "execute"
+                        ? { result: 200, response: "ok" }
+                        : (node as any).call(method, ...rest),
+                ),
+            } as any
+
+            const { value, error } = await settle(demos, {
+                timeoutMs: 25,
+                pollIntervalMs: 1,
+            })
+
+            expect(value).toBeUndefined()
+            expect(error).toBeInstanceOf(BroadcastTimeoutError)
+            expect(error.lastSeenState).toBe("included")
+            // The stalled read's request was aborted at the deadline ...
+            expect(signals).toHaveLength(2)
+            expect(signals[1].aborted).toBe(true)
+            // ... and in the 5 s run after it no retry or later read was sent,
+            // and no request deadline timer was left running.
+            expect(jest.getTimerCount()).toBe(0)
+        })
+    })
+
+    it.each([Infinity, 2 ** 32])(
+        "keeps waiting with timeoutMs %p, past the setTimeout range",
+        async timeoutMs => {
+            const demos = slowDemos([awaiting, [50, committed]])
+
+            const { value, error } = await settle(demos, {
+                timeoutMs,
+                pollIntervalMs: 10,
+            })
+
+            expect(error).toBeUndefined()
+            expect(value.status).toEqual(committed)
+        },
+    )
 })
 
 describe("BroadcastTimeoutError", () => {

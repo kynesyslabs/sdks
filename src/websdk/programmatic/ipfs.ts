@@ -39,8 +39,8 @@ export function createIpfsNamespace(ctx: ProgrammaticContext) {
      * Assemble an UNSIGNED `ipfs` transaction around a ready IPFS payload.
      *
      * Replicates the nonce pattern from `demos.storagePrograms.sign`: read the
-     * sender's ed25519 public key, fetch its on-chain nonce and set
-     * `content.nonce = nonce + 1`. The transaction is returned unsigned; the
+     * sender's ed25519 public key, then take an explicit nonce, the auto-nonce
+     * sequence, or confirmed + 1. The transaction is returned unsigned; the
      * shared runner signs it.
      *
      * @param payload - An IPFS payload from an `IPFSOperations.create*` method.
@@ -50,12 +50,13 @@ export function createIpfsNamespace(ctx: ProgrammaticContext) {
         payload: IPFSPayload,
         customNonce?: number,
     ): Promise<Transaction> => {
-        const nonce = await resolveNonce(customNonce, async () => {
-            const { publicKey } = await ctx.demos.crypto.getIdentity("ed25519")
-            return ctx.demos.getAddressNonce(
-                uint8ArrayToHex(publicKey as Uint8Array),
-            )
-        })
+        const { publicKey } = await ctx.demos.crypto.getIdentity("ed25519")
+        const address = uint8ArrayToHex(publicKey as Uint8Array)
+        const nonce = await resolveNonce(
+            customNonce,
+            () => ctx.demos.getAddressNonce(address),
+            ctx.demos._nonceReserver(address),
+        )
 
         const tx = DemosTransactions.empty()
         tx.content.type = "ipfs"
