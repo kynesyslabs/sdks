@@ -121,13 +121,19 @@ export interface SolanaSignTxOptions {
 
 export interface SolanarunProgramParams {
     /**
-     * The IDL of the program to call. If not provided, the IDL will be fetched from the network.
+     * The IDL of the program to call. Required unless `allowRpcIdl` is set.
      */
     idl?:
         | Idl
         | {
               [key: string]: any
           }
+
+    /**
+     * Fetch the IDL from the network when `idl` is not given. The IDL lays
+     * out the signed instruction, so this lets the RPC choose that layout.
+     */
+    allowRpcIdl?: boolean
 
     /**
      * The name of the instruction to call.

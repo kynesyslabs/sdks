@@ -18,6 +18,21 @@ import { IPayParams } from "./types/interfaces"
 import { assertTimerDelay } from "@/utils"
 import { required } from "./utils"
 import { verifyInputWithinBounds } from "./chainGuards"
+import { ChainIdMismatchError, FeeCapError } from "./chainErrors"
+
+/**
+ * Fee ceilings the adapter applies when the caller sets none: the fee data
+ * comes from the RPC, so without them one reply could spend the balance.
+ */
+export const EVM_DEFAULT_MAX_FEE_PER_GAS = 5_000n * 10n ** 9n // 5000 gwei
+export const EVM_DEFAULT_MAX_TOTAL_FEE = 5n * 10n ** 17n // 0.5 of the native coin
+
+export interface EvmFeeCaps {
+    /** Highest maxFeePerGas or gasPrice to sign, in wei; null for none. */
+    maxFeePerGas: bigint | null
+    /** Highest gasLimit × fee per gas to sign, in wei; null for none. */
+    maxTotalFee: bigint | null
+}
 
 const ERC20_ABI = [
     {
@@ -121,13 +136,43 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
     contracts: Map<string, Contract> = new Map()
     isEIP1559: boolean
     chainId: number
+    feeCaps: EvmFeeCaps = {
+        maxFeePerGas: EVM_DEFAULT_MAX_FEE_PER_GAS,
+        maxTotalFee: EVM_DEFAULT_MAX_TOTAL_FEE,
+    }
+
+    /** The chain the caller named; the RPC's report must match it. */
+    private expectedChainId: number | undefined
+    /** What the RPC reported when it disagreed with expectedChainId. */
+    private mismatchedChainId: number | undefined
 
     constructor(rpc_url: string, chainId?: number, isEIP1559?: boolean) {
         super(rpc_url)
         this.name = "evm"
 
         this.chainId = chainId
+        this.expectedChainId = chainId || undefined
         this.isEIP1559 = isEIP1559
+    }
+
+    /**
+     * Like `EVM.create`, but for the chain the caller names: the RPC must
+     * report `chainId`, or the instance is not connected and signs nothing.
+     */
+    static async createForChain<T extends EVM>(
+        this: new (rpc_url: string, chainId?: number) => T,
+        rpc_url: string,
+        chainId: number,
+    ): Promise<T> {
+        const instance = new this(rpc_url, chainId)
+        instance.setRpc(rpc_url)
+        await instance.connect(chainId)
+        return instance
+    }
+
+    /** Sets the fee ceilings checked before every signature; null lifts one. */
+    setFeeCaps(caps: Partial<EvmFeeCaps>) {
+        this.feeCaps = { ...this.feeCaps, ...caps }
     }
 
     override setRpc(rpc_url: string): void {
@@ -143,11 +188,15 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
      * @param isEIP1559 (Optional) Whether this network uses EIP-1559
      * @returns A boolean indicating whether the connection was successful
      *
-     * When parameters are not provided, they are automatically inferred from the network.
+     * When no chain id is given here or to the constructor, it is taken from
+     * the network. When one is given, the network must report the same id:
+     * otherwise the instance is not connected and refuses to sign, so a
+     * transaction meant for one chain is never signed for another.
      */
     async connect(chainId?: number, isEIP1559?: boolean) {
         if (chainId) {
             this.chainId = chainId
+            this.expectedChainId = chainId
         }
 
         if (isEIP1559) {
@@ -156,7 +205,16 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
 
         try {
             const network = await this.provider.getNetwork()
-            this.chainId = toNumber(network.chainId)
+            const reported = toNumber(network.chainId)
+            this.mismatchedChainId = undefined
+            if (this.expectedChainId !== undefined && reported !== this.expectedChainId) {
+                this.mismatchedChainId = reported
+                this.chainId = this.expectedChainId
+                this.connected = false
+                console.error(new ChainIdMismatchError(this.name, this.expectedChainId, reported).message)
+                return this.connected
+            }
+            this.chainId = reported
             this.connected = this.chainId > 0
         } catch (error) {
             console.error(error)
@@ -262,6 +320,9 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
         const this_address = this.getAddress()
         let currentNonce = await this.provider.getTransactionCount(this_address)
 
+        this.assertChainAgreed()
+        for (const tx of transactions) this.assertFeeWithinCaps(tx)
+
         // INFO: Return a list of signed transactions
         return Promise.all(
             transactions.map(async tx => {
@@ -314,6 +375,7 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
     // SECTION EVM Specific methods
     // INFO Generic transaction skeleton for both EIP-1559 and legacy chains
     async prepareBaseTxWithType() {
+        this.assertChainAgreed()
         const feeData = await this.provider.getFeeData()
         // INFO: Check if the chain uses EIP-1559
         // If the user has set the isEIP1559 flag, use it
@@ -337,6 +399,40 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
         return {
             ...baseTx,
             gasPrice: feeData.gasPrice,
+        }
+    }
+
+    /** Throws when the RPC reported another chain than the caller named. */
+    private assertChainAgreed() {
+        if (this.mismatchedChainId !== undefined && this.expectedChainId !== undefined) {
+            throw new ChainIdMismatchError(this.name, this.expectedChainId, this.mismatchedChainId)
+        }
+    }
+
+    /** Throws when `tx` pays more per gas, or in all, than the fee caps allow. */
+    private assertFeeWithinCaps(tx: {
+        gasLimit?: unknown
+        gasPrice?: unknown
+        maxFeePerGas?: unknown
+    }) {
+        const perGasRaw = tx.maxFeePerGas ?? tx.gasPrice
+        if (perGasRaw === null || perGasRaw === undefined) return
+        const perGas = BigInt(perGasRaw as bigint)
+        const { maxFeePerGas, maxTotalFee } = this.feeCaps
+        if (maxFeePerGas !== null && perGas > maxFeePerGas) {
+            throw new FeeCapError(
+                this.name,
+                `fee per gas ${perGas} wei is over the cap of ${maxFeePerGas} wei. Nothing was signed.`,
+            )
+        }
+        if (maxTotalFee !== null && tx.gasLimit !== null && tx.gasLimit !== undefined) {
+            const total = perGas * BigInt(tx.gasLimit as bigint)
+            if (total > maxTotalFee) {
+                throw new FeeCapError(
+                    this.name,
+                    `fee of up to ${total} wei is over the cap of ${maxTotalFee} wei. Nothing was signed.`,
+                )
+            }
         }
     }
 
@@ -465,6 +561,11 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
         // Ensure transaction has required fields
         if (!populatedTx.chainId) {
             populatedTx.chainId = this.chainId
+        } else if (
+            this.expectedChainId !== undefined &&
+            toNumber(populatedTx.chainId) !== this.expectedChainId
+        ) {
+            throw new ChainIdMismatchError(this.name, this.expectedChainId, toNumber(populatedTx.chainId))
         }
 
         // Get base transaction data (gas pricing, etc.)
@@ -478,6 +579,7 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
             // Override gasLimit if provided in options
             ...(options?.gasLimit && { gasLimit: options.gasLimit }),
         }
+        this.assertFeeWithinCaps(finalTx)
 
         // Sign the transaction for node execution
         return await this.wallet.signTransaction(finalTx)
