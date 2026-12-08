@@ -19,8 +19,129 @@ const getFs = async () => (await import("fs")).promises
 import * as bip39 from "@scure/bip39"
 import { HexToForge } from "@/utils/dataManipulation"
 import { Hashing } from "./Hashing"
+import { warnLegacySeedPath } from "./legacySeedWarning"
 
-const algorithm = "aes-256-cbc"
+/** Authenticated private-key file: scrypt (N=16384, r=8, p=1) and AES-256-GCM. */
+const ENCRYPTED_KEY_VERSION = 1
+const ENCRYPTED_KEY_AAD = Buffer.from("demos-encrypted-key-v1")
+const ENCRYPTED_KEY_SALT_BYTES = 16
+const ENCRYPTED_KEY_IV_BYTES = 12
+const ENCRYPTED_KEY_TAG_BYTES = 16
+const ENCRYPTED_KEY_LENGTH = 64
+const SCRYPT_KEY_BYTES = 32
+const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1 } as const
+
+interface EncryptedKeyEnvelope {
+    v: typeof ENCRYPTED_KEY_VERSION
+    salt: string
+    iv: string
+    tag: string
+    ct: string
+}
+
+function privateKeyBytes(privateKey: unknown): Buffer {
+    if (typeof privateKey === "string") {
+        const hex = privateKey.startsWith("0x") ? privateKey.slice(2) : privateKey
+        if (!/^[0-9a-f]+$/i.test(hex) || hex.length % 2 !== 0) {
+            throw new Error("Private key hex is invalid")
+        }
+        return Buffer.from(hex, "hex")
+    }
+    if (Buffer.isBuffer(privateKey) || privateKey instanceof Uint8Array) {
+        return Buffer.from(privateKey)
+    }
+    throw new Error("Private key must be 64 bytes")
+}
+
+function isEncryptedKeyEnvelope(value: unknown): value is EncryptedKeyEnvelope {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        return false
+    }
+    const record = value as Record<string, unknown>
+    return (
+        record.v === ENCRYPTED_KEY_VERSION &&
+        typeof record.salt === "string" &&
+        typeof record.iv === "string" &&
+        typeof record.tag === "string" &&
+        typeof record.ct === "string"
+    )
+}
+
+function decodeEnvelopeField(value: string, expectedLength: number): Buffer | null {
+    const bytes = Buffer.from(value, "base64")
+    return bytes.length === expectedLength ? bytes : null
+}
+
+function encryptPrivateKey(plaintext: Buffer, password: string): string {
+    const salt = crypto.randomBytes(ENCRYPTED_KEY_SALT_BYTES)
+    const iv = crypto.randomBytes(ENCRYPTED_KEY_IV_BYTES)
+    const key = crypto.scryptSync(password, salt, SCRYPT_KEY_BYTES, SCRYPT_PARAMS)
+    const cipher = crypto.createCipheriv("aes-256-gcm", key, iv)
+    cipher.setAAD(ENCRYPTED_KEY_AAD)
+    const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()])
+    const envelope: EncryptedKeyEnvelope = {
+        v: ENCRYPTED_KEY_VERSION,
+        salt: salt.toString("base64"),
+        iv: iv.toString("base64"),
+        tag: cipher.getAuthTag().toString("base64"),
+        ct: ciphertext.toString("base64"),
+    }
+    return JSON.stringify(envelope)
+}
+
+function decryptPrivateKey(encoded: string, password: string): Buffer {
+    let parsed: unknown
+    try {
+        parsed = JSON.parse(encoded)
+    } catch {
+        throw new Error("Encrypted key file is not valid")
+    }
+    if (!isEncryptedKeyEnvelope(parsed)) {
+        throw new Error("Encrypted key file is not valid")
+    }
+
+    const salt = decodeEnvelopeField(parsed.salt, ENCRYPTED_KEY_SALT_BYTES)
+    const iv = decodeEnvelopeField(parsed.iv, ENCRYPTED_KEY_IV_BYTES)
+    const tag = decodeEnvelopeField(parsed.tag, ENCRYPTED_KEY_TAG_BYTES)
+    const ciphertext = Buffer.from(parsed.ct, "base64")
+    if (!salt || !iv || !tag || ciphertext.length === 0) {
+        throw new Error("Encrypted key file is not valid")
+    }
+
+    const key = crypto.scryptSync(password, salt, SCRYPT_KEY_BYTES, SCRYPT_PARAMS)
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv)
+    decipher.setAAD(ENCRYPTED_KEY_AAD)
+    decipher.setAuthTag(tag)
+    let plaintext: Buffer
+    try {
+        plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()])
+    } catch {
+        throw new Error("Failed to decrypt key: wrong password or tampered ciphertext")
+    }
+    if (plaintext.length !== ENCRYPTED_KEY_LENGTH) {
+        throw new Error("Failed to decrypt key: wrong password or tampered ciphertext")
+    }
+    return plaintext
+}
+
+/** @internal Shared legacy derivation, including its existing warning behavior. */
+export function deriveKeyPairFromSeed(seed: string | Buffer | Uint8Array) {
+    // UnifiedCrypto supplies a 32-byte HKDF result, not a mnemonic/BIP39 seed.
+    if (typeof seed === "string" || seed.length === 64) {
+        warnLegacySeedPath("legacy")
+    }
+    if (typeof seed === "string") {
+        seed = bip39.mnemonicToSeedSync(seed)
+    }
+
+    const stringSeed = seed.toString()
+    // "raw" keeps keys derived from a Buffer seed (whose toString is
+    // not ASCII) the same as before Hashing.sha256 switched to UTF-8
+    const hashedSeed = Hashing.sha256(stringSeed, "raw")
+    const bufferSeed = Buffer.from(hashedSeed, "hex")
+
+    return forge.pki.ed25519.generateKeyPair({ seed: bufferSeed })
+}
 
 export class Cryptography {
     /**
@@ -53,20 +174,15 @@ export class Cryptography {
 
     // INFO Method to generate a new key pair from a seed
     /**
-     * Creates a new keypair from a mnemonic
-     * @param seed White-space separated string of words
+     * Creates a new keypair from a phrase or seed bytes.
+     * @deprecated For new wallets, use Demos.connectWallet(mnemonic).
+     * Both phrase and byte inputs use this low-level legacy derivation. Raw derived
+     * seeds are still used internally by UnifiedCrypto; do not change their encoding.
+     * @param seed White-space separated words or seed bytes.
      * @returns A new keypair
      */
     static newFromSeed(seed: string | Buffer | Uint8Array) {
-        if (typeof seed === "string") {
-            seed = bip39.mnemonicToSeedSync(seed)
-        }
-
-        const stringSeed = seed.toString()
-        const hashedSeed = Hashing.sha256(stringSeed)
-        const bufferSeed = Buffer.from(hashedSeed, "hex")
-
-        return forge.pki.ed25519.generateKeyPair({ seed: bufferSeed })
+        return deriveKeyPairFromSeed(seed)
     }
 
     // TODO Eliminate the old legacy compatibility
@@ -93,35 +209,22 @@ export class Cryptography {
         password: string,
     ) {
         const fs = await getFs()
-        const key = crypto.createCipher(algorithm, password)
-        // Getting the private key in hex form
-        const hex_key = keypair.privateKey.toString("hex")
-        // Encrypting and saving
-        const encryptedMessage = key.update(hex_key, "utf8", "hex")
-        await fs.writeFile(path, encryptedMessage)
+        const safePath = Cryptography.validateFilePath(path)
+        const plaintext = privateKeyBytes(keypair.privateKey)
+        if (plaintext.length !== ENCRYPTED_KEY_LENGTH) {
+            throw new Error("Private key must be 64 bytes")
+        }
+        await fs.writeFile(safePath, encryptPrivateKey(plaintext, password), "utf8")
     }
 
     static async loadEncrypted(path: string, password: string) {
         const fs = await getFs()
-        let keypair: forge.pki.KeyPair = {
-            privateKey: null,
-            publicKey: null,
-        }
         // Validate and sanitize the file path to prevent path traversal attacks
         const safePath = Cryptography.validateFilePath(path)
-
-        // Preparing the environment
-        const decipher = crypto.createDecipher(algorithm, password)
-        const contentOfFile = await fs.readFile(safePath, "utf8")
-        // Decrypting
-        const decryptedKey = decipher.update(contentOfFile, "hex", "utf8")
-        // Loading
-        if (decryptedKey.includes("{")) {
-            keypair = Cryptography.loadFromBufferString(contentOfFile)
-        } else {
-            keypair = Cryptography.loadFromHex(contentOfFile)
-        }
-        return keypair
+        const encoded = await fs.readFile(safePath, "utf8")
+        const privateKey = decryptPrivateKey(encoded, password)
+        const publicKey = forge.pki.ed25519.publicKeyFromPrivateKey({ privateKey })
+        return { privateKey, publicKey }
     }
     // !SECTION Encrypted save and load
 

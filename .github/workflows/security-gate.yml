@@ -1,0 +1,14 @@
+name: Security gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  gate:
+    uses: kynesyslabs/.github/.github/workflows/security-gate.yml@0c9fd05fc8107bc4cd023a3cae11d3b5b336ab60 # main

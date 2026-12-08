@@ -8,7 +8,7 @@ import { GCREdit } from "./GCREdit"
 import { INativePayload } from "../native"
 // import { SubnetPayload } from "../../l2ps" // Obsolete - using new L2PS implementation
 import { IdentityPayload } from "../abstraction"
-import { InstantMessagingPayload } from "../instantMessaging"
+import { InstantMessagingPayload, L2PSInstantMessagingPayload } from "../instantMessaging"
 import { BridgeOperationCompiled, NativeBridgeTxPayload } from "@/bridge/nativeBridgeTypes"
 import { L2PSEncryptedPayload } from "@/l2ps"
 import { StoragePayload } from "./TransactionSubtypes/StorageTransaction"
@@ -20,6 +20,13 @@ import { D402PaymentPayload } from "./TransactionSubtypes/D402PaymentTransaction
 import { EscrowPayload } from "./TransactionSubtypes/EscrowTransaction"
 import { IPFSPayload } from "./TransactionSubtypes/IPFSTransaction"
 import { TokenCreationPayload, TokenExecutionPayload } from "./TransactionSubtypes/TokenTransaction"
+import { ValidatorStakePayload } from "./TransactionSubtypes/ValidatorStakeTransaction"
+import { ValidatorUnstakePayload } from "./TransactionSubtypes/ValidatorUnstakeTransaction"
+import { ValidatorExitPayload } from "./TransactionSubtypes/ValidatorExitTransaction"
+import { ValidatorChallengePayload } from "./TransactionSubtypes/ValidatorChallengeTransaction"
+import { NetworkUpgradePayload } from "./TransactionSubtypes/NetworkUpgradeTransaction"
+import { NetworkUpgradeVotePayload } from "./TransactionSubtypes/NetworkUpgradeVoteTransaction"
+import { AtomicWorkPayload } from "./TransactionSubtypes/AtomicWorkTransaction"
 import { CustomCharges } from "./CustomCharges"
 
 // TODO Implement multisignature transactions
@@ -38,6 +45,7 @@ export type TransactionContentData =
     | ["l2psEncryptedTx", L2PSEncryptedPayload]
     | ["identity", IdentityPayload]
     | ["instantMessaging", InstantMessagingPayload]
+    | ["l2psInstantMessaging", L2PSInstantMessagingPayload]
     | ["nativeBridge", NativeBridgeTxPayload]
     | ["storage", StoragePayload]
     | ["storageProgram", StorageProgramPayload]
@@ -49,6 +57,13 @@ export type TransactionContentData =
     | ["ipfs", IPFSPayload]
     | ["tokenCreation", TokenCreationPayload]
     | ["tokenExecution", TokenExecutionPayload]
+    | ["validatorStake", ValidatorStakePayload]
+    | ["validatorUnstake", ValidatorUnstakePayload]
+    | ["validatorExit", ValidatorExitPayload]
+    | ["validatorChallenge", ValidatorChallengePayload]
+    | ["networkUpgrade", NetworkUpgradePayload]
+    | ["networkUpgradeVote", NetworkUpgradeVotePayload]
+    | ["atomicWork", AtomicWorkPayload]
 
 // NOTE: This type replaced the above _TransactionContent
 // It uses a DemoScript to handle the data field as per the DEMOS specifications
@@ -63,6 +78,7 @@ export interface TransactionContent {
     | "NODE_ONLINE"
     | "identity"
     | "instantMessaging"
+    | "l2psInstantMessaging"
     | "nativeBridge"
     | "l2psEncryptedTx"
     | "storage"
@@ -75,10 +91,30 @@ export interface TransactionContent {
     | "ipfs"
     | "tokenCreation"
     | "tokenExecution"
+    | "validatorStake"
+    | "validatorUnstake"
+    | "validatorExit"
+    | "validatorChallenge"
+    | "networkUpgrade"
+    | "networkUpgradeVote"
+    | "atomicWork"
     from: string
     from_ed25519_address: string
     to: string
-    amount: number
+    /**
+     * Native DEM amount transferred by this transaction.
+     *
+     * Wire-format compatibility:
+     * - Pre-fork node: encoded as JS `number` in DEM.
+     * - Post-fork node: encoded as a decimal `string` in OS (1 DEM = 10^9 OS).
+     *
+     * Both shapes are accepted on input; the SDK's `serializerGate`
+     * (P4 commit 2) normalises to the right wire shape per fork status
+     * before signing. SDK-internal arithmetic always uses `bigint` OS via
+     * `denomination` utilities — never raw `number`, which loses precision
+     * above 2^53 OS (~9 million DEM).
+     */
+    amount: number | string
     // TODO Replace below with data: XMPayload | Web2Payload | NativePayload when ready
     data: TransactionContentData
     // REVIEW Operation structure
@@ -86,9 +122,30 @@ export interface TransactionContent {
     nonce: number // Increments every time a transaction is sent from the same account
     timestamp: number // Is the registered unix timestamp when the transaction was sent the first time
     transaction_fee: TxFee // Is the signed message where the sender locks X tokens until the tx is confirmed
+    /**
+     * Chain height the transaction was signed against. The node counts the
+     * transaction's lifetime from it and refuses a transaction without one.
+     * Set by `sign()`.
+     */
+    reference_block?: number
     // REVIEW: Phase 9 - Custom charges for variable-cost operations (IPFS, compute, etc.)
     // Client includes this BEFORE signing to specify maximum cost they agree to pay
     custom_charges?: CustomCharges
+}
+
+export interface TransactionAttrs {
+    /** Copy of `content.reference_block` written by the node. */
+    reference_block: number
+    expectedNonce?: number
+    actualNonce?: number
+    code?: string
+    /**
+     * Set by the node on native send confirmation: the fee it will charge,
+     * as a decimal string in ledger units (OS once the `osDenomination`
+     * fork is active, whole DEM before). Only valid for the state it was
+     * quoted on; older nodes don't set it.
+     */
+    total_fee?: string
 }
 
 export interface Transaction {
@@ -102,6 +159,7 @@ export interface Transaction {
     hash: string
     status: string
     blockNumber: number | null
+    attrs?: TransactionAttrs
 }
 
 // Re-export specific transaction types

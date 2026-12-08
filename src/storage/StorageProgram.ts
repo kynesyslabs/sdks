@@ -53,7 +53,7 @@ export interface StorageProgramListItem {
 /**
  * Response from storage program RPC endpoints
  */
-interface StorageProgramResponse {
+export interface StorageProgramResponse {
     success: boolean
     storageAddress?: string
     owner?: string
@@ -136,6 +136,21 @@ export interface StorageProgramFieldTypeResponse {
     type: StorageFieldType
 }
 
+/**
+ * A storage query reached the node and got a non-success or unreadable
+ * envelope. Transport failures reject with the underlying axios error.
+ * `null` and `[]` are reserved for a confirmed miss or a confirmed empty list.
+ */
+export class StorageProgramQueryError extends Error {
+    readonly resultCode: number
+
+    constructor(message: string, resultCode: number) {
+        super(message)
+        this.name = "StorageProgramQueryError"
+        this.resultCode = resultCode
+    }
+}
+
 // REVIEW: Unified Storage Program class for both JSON and Binary storage with robust ACL
 
 /**
@@ -179,6 +194,12 @@ export interface StorageProgramFieldTypeResponse {
  * ```
  */
 export class StorageProgram {
+    /**
+     * Wall-clock deadline for public storage `nodeCall` POSTs.
+     * Matches the SDK RPC timeout so a stuck node cannot hang a read forever.
+     */
+    static readonly NODE_CALL_TIMEOUT_MS = 120_000
+
     // ========================================================================
     // Address Derivation
     // ========================================================================
@@ -497,20 +518,28 @@ export class StorageProgram {
     }
 
     /**
-     * Calculate storage fee based on data size
+     * Calculate storage fee based on data size.
      *
-     * Pricing: 1 DEM per 10KB (minimum 1 DEM)
+     * Pricing: 1 DEM per 10KB chunk (minimum 1 DEM).
      *
-     * @param data - Data to calculate fee for (JSON object or base64 string)
-     * @param encoding - Encoding type ("json" or "binary")
-     * @returns Fee in DEM (bigint)
+     * P4: returns the fee in **OS** (smallest unit, 1 DEM = 10^9 OS) as
+     * a `bigint`. Pre-P4 this constant was off by 10^9 (the
+     * `FEE_PER_CHUNK` was `1n` ≈ 1 OS instead of `OS_PER_DEM` ≈ 1 DEM);
+     * fixing the SDK side here means storage txs now charge the
+     * intended 1 DEM/chunk. Matching node-side constant alignment is
+     * tracked for P5.
+     *
+     * @param data - Data to calculate fee for (JSON object or base64 string).
+     * @param encoding - Encoding type ("json" or "binary").
+     * @returns Fee in OS as a `bigint`.
      *
      * @example
      * ```typescript
-     * const fee = StorageProgram.calculateStorageFee({ key: 'value' }, 'json')
-     * console.log(`Storage fee: ${fee} DEM`)
+     * const feeOs = StorageProgram.calculateStorageFee({ key: 'value' }, 'json')
+     * import { denomination } from '@kynesyslabs/demosdk'
+     * console.log(`Storage fee: ${denomination.osToDem(feeOs)} DEM`)
      *
-     * // Examples:
+     * // Examples (DEM):
      * // 5KB -> 1 DEM
      * // 15KB -> 2 DEM
      * // 100KB -> 10 DEM
@@ -766,25 +795,117 @@ export class StorageProgram {
     // ========================================================================
 
     /**
-     * Internal helper to make nodeCall RPC calls
-     * nodeCall is used for public endpoints that don't require authentication
+     * Internal helper to make nodeCall RPC calls.
+     * nodeCall is used for public endpoints that don't require authentication.
      */
     private static async nodeCall<T>(
         rpcUrl: string,
         message: string,
         data: Record<string, unknown>,
+        timeoutMs: number = StorageProgram.NODE_CALL_TIMEOUT_MS,
     ): Promise<{ result: number; response: T; extra?: unknown }> {
-        const response = await axios.post<{ result: number; response: T; extra?: unknown }>(
-            rpcUrl,
-            {
-                method: "nodeCall",
-                params: [{ message, data, muid: `storage-${Date.now()}` }],
-            },
-            {
-                headers: { "Content-Type": "application/json" },
-            },
-        )
-        return response.data
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), timeoutMs)
+        try {
+            const response = await axios.post<{
+                result: number
+                response: T
+                extra?: unknown
+            }>(
+                rpcUrl,
+                {
+                    method: "nodeCall",
+                    params: [{ message, data, muid: `storage-${Date.now()}` }],
+                },
+                {
+                    headers: { "Content-Type": "application/json" },
+                    timeout: timeoutMs,
+                    signal: controller.signal,
+                },
+            )
+            const body = response.data
+            if (
+                !body ||
+                typeof body !== "object" ||
+                typeof body.result !== "number"
+            ) {
+                throw new StorageProgramQueryError(
+                    `Storage program ${message} returned a malformed response`,
+                    -1,
+                )
+            }
+            return body
+        } finally {
+            clearTimeout(timer)
+        }
+    }
+
+    /**
+     * A 200 envelope with a null body is a confirmed miss. Any other result
+     * code is a failed query and must not look like "not found".
+     */
+    private static unwrapOne<T>(
+        message: string,
+        result: { result: number; response: T | null },
+    ): T | null {
+        if (result.result !== 200) {
+            throw new StorageProgramQueryError(
+                `Storage program ${message} failed with result ${result.result}`,
+                result.result,
+            )
+        }
+        return result.response ?? null
+    }
+
+    /**
+     * A 200 envelope with a null or empty array is a confirmed empty list.
+     * A non-array body is not an empty list.
+     */
+    private static unwrapList<T>(
+        message: string,
+        result: { result: number; response: T[] | null },
+    ): T[] {
+        if (result.result !== 200) {
+            throw new StorageProgramQueryError(
+                `Storage program ${message} failed with result ${result.result}`,
+                result.result,
+            )
+        }
+        if (result.response == null) return []
+        if (!Array.isArray(result.response)) {
+            throw new StorageProgramQueryError(
+                `Storage program ${message} returned a non-array response`,
+                result.result,
+            )
+        }
+        return result.response
+    }
+
+    /** HTTP 404 is the node's confirmed not-found. Every other failure propagates. */
+    private static async queryOne<T>(
+        rpcUrl: string,
+        message: string,
+        data: Record<string, unknown>,
+    ): Promise<T | null> {
+        try {
+            const result = await this.nodeCall<T | null>(rpcUrl, message, data)
+            return this.unwrapOne(message, result)
+        } catch (error) {
+            if (error instanceof StorageProgramQueryError) throw error
+            if (axios.isAxiosError(error) && error.response?.status === 404) {
+                return null
+            }
+            throw error
+        }
+    }
+
+    private static async queryList<T>(
+        rpcUrl: string,
+        message: string,
+        data: Record<string, unknown>,
+    ): Promise<T[]> {
+        const result = await this.nodeCall<T[] | null>(rpcUrl, message, data)
+        return this.unwrapList(message, result)
     }
 
     /**
@@ -811,24 +932,10 @@ export class StorageProgram {
         storageAddress: string,
         identity?: string,
     ): Promise<StorageProgramData | null> {
-        try {
-            const result = await this.nodeCall<StorageProgramData | null>(
-                rpcUrl,
-                "getStorageProgram",
-                { storageAddress, requesterAddress: identity },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return null
-            }
-
-            return result.response
-        } catch (error) {
-            if (axios.isAxiosError(error) && error.response?.status === 404) {
-                return null
-            }
-            throw error
-        }
+        return this.queryOne<StorageProgramData>(rpcUrl, "getStorageProgram", {
+            storageAddress,
+            requesterAddress: identity,
+        })
     }
 
     /**
@@ -853,21 +960,11 @@ export class StorageProgram {
         owner: string,
         identity?: string,
     ): Promise<StorageProgramListItem[]> {
-        try {
-            const result = await this.nodeCall<StorageProgramListItem[]>(
-                rpcUrl,
-                "getStorageProgramsByOwner",
-                { owner, requesterAddress: identity },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return []
-            }
-
-            return result.response
-        } catch (error) {
-            return []
-        }
+        return this.queryList<StorageProgramListItem>(
+            rpcUrl,
+            "getStorageProgramsByOwner",
+            { owner, requesterAddress: identity },
+        )
     }
 
     /**
@@ -911,29 +1008,19 @@ export class StorageProgram {
             identity?: string
         },
     ): Promise<StorageProgramListItem[]> {
-        try {
-            const result = await this.nodeCall<StorageProgramListItem[]>(
-                rpcUrl,
-                "searchStoragePrograms",
-                {
-                    query: nameQuery,
-                    options: {
-                        limit: options?.limit,
-                        offset: options?.offset,
-                        exactMatch: options?.exactMatch,
-                    },
-                    requesterAddress: options?.identity,
+        return this.queryList<StorageProgramListItem>(
+            rpcUrl,
+            "searchStoragePrograms",
+            {
+                query: nameQuery,
+                options: {
+                    limit: options?.limit,
+                    offset: options?.offset,
+                    exactMatch: options?.exactMatch,
                 },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return []
-            }
-
-            return result.response
-        } catch (error) {
-            return []
-        }
+                requesterAddress: options?.identity,
+            },
+        )
     }
 
     // ========================================================================
@@ -963,21 +1050,11 @@ export class StorageProgram {
         storageAddress: string,
         identity?: string,
     ): Promise<StorageProgramFieldsResponse | null> {
-        try {
-            const result = await this.nodeCall<StorageProgramFieldsResponse>(
-                rpcUrl,
-                "getStorageProgramFields",
-                { storageAddress, requesterAddress: identity },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return null
-            }
-
-            return result.response
-        } catch (error) {
-            return null
-        }
+        return this.queryOne<StorageProgramFieldsResponse>(
+            rpcUrl,
+            "getStorageProgramFields",
+            { storageAddress, requesterAddress: identity },
+        )
     }
 
     /**
@@ -1007,21 +1084,11 @@ export class StorageProgram {
         field: string,
         identity?: string,
     ): Promise<StorageProgramValueResponse<T> | null> {
-        try {
-            const result = await this.nodeCall<StorageProgramValueResponse<T>>(
-                rpcUrl,
-                "getStorageProgramValue",
-                { storageAddress, field, requesterAddress: identity },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return null
-            }
-
-            return result.response
-        } catch (error) {
-            return null
-        }
+        return this.queryOne<StorageProgramValueResponse<T>>(
+            rpcUrl,
+            "getStorageProgramValue",
+            { storageAddress, field, requesterAddress: identity },
+        )
     }
 
     /**
@@ -1060,21 +1127,11 @@ export class StorageProgram {
         index: number,
         identity?: string,
     ): Promise<StorageProgramItemResponse<T> | null> {
-        try {
-            const result = await this.nodeCall<StorageProgramItemResponse<T>>(
-                rpcUrl,
-                "getStorageProgramItem",
-                { storageAddress, field, index, requesterAddress: identity },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return null
-            }
-
-            return result.response
-        } catch (error) {
-            return null
-        }
+        return this.queryOne<StorageProgramItemResponse<T>>(
+            rpcUrl,
+            "getStorageProgramItem",
+            { storageAddress, field, index, requesterAddress: identity },
+        )
     }
 
     /**
@@ -1104,21 +1161,11 @@ export class StorageProgram {
         field: string,
         identity?: string,
     ): Promise<StorageProgramHasFieldResponse | null> {
-        try {
-            const result = await this.nodeCall<StorageProgramHasFieldResponse>(
-                rpcUrl,
-                "hasStorageProgramField",
-                { storageAddress, field, requesterAddress: identity },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return null
-            }
-
-            return result.response
-        } catch (error) {
-            return null
-        }
+        return this.queryOne<StorageProgramHasFieldResponse>(
+            rpcUrl,
+            "hasStorageProgramField",
+            { storageAddress, field, requesterAddress: identity },
+        )
     }
 
     /**
@@ -1148,21 +1195,11 @@ export class StorageProgram {
         field: string,
         identity?: string,
     ): Promise<StorageProgramFieldTypeResponse | null> {
-        try {
-            const result = await this.nodeCall<StorageProgramFieldTypeResponse>(
-                rpcUrl,
-                "getStorageProgramFieldType",
-                { storageAddress, field, requesterAddress: identity },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return null
-            }
-
-            return result.response
-        } catch (error) {
-            return null
-        }
+        return this.queryOne<StorageProgramFieldTypeResponse>(
+            rpcUrl,
+            "getStorageProgramFieldType",
+            { storageAddress, field, requesterAddress: identity },
+        )
     }
 
     /**
@@ -1189,21 +1226,11 @@ export class StorageProgram {
         storageAddress: string,
         identity?: string,
     ): Promise<StorageProgramData | null> {
-        try {
-            const result = await this.nodeCall<StorageProgramData>(
-                rpcUrl,
-                "getStorageProgramAll",
-                { storageAddress, requesterAddress: identity },
-            )
-
-            if (result.result !== 200 || !result.response) {
-                return null
-            }
-
-            return result.response
-        } catch (error) {
-            return null
-        }
+        return this.queryOne<StorageProgramData>(
+            rpcUrl,
+            "getStorageProgramAll",
+            { storageAddress, requesterAddress: identity },
+        )
     }
 
     // ========================================================================

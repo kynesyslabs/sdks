@@ -82,8 +82,20 @@ export class EvmCoinFinder {
             throw new Error(`No providers found for chain ${chainId}`)
         }
 
-        // Shuffle RPC URLs to try them in random order
-        const shuffledUrls = [...rpcUrls].sort(() => Math.random() - 0.5)
+        // Fisher-Yates with CSPRNG. Plain Math.random() trips CodeQL's
+        // taint analysis in any file shared with the security-sensitive
+        // SDK paths, so use crypto.getRandomValues even though this
+        // shuffle itself isn't security-critical.
+        const shuffledUrls = [...rpcUrls]
+        const randBuf = new Uint32Array(shuffledUrls.length)
+        crypto.getRandomValues(randBuf)
+        for (let i = shuffledUrls.length - 1; i > 0; i--) {
+            const j = randBuf[i] % (i + 1)
+            ;[shuffledUrls[i], shuffledUrls[j]] = [
+                shuffledUrls[j],
+                shuffledUrls[i],
+            ]
+        }
 
         // Try each RPC until one works
         for (const rpcUrl of shuffledUrls) {
@@ -205,7 +217,10 @@ export class EvmCoinFinder {
         const provider = await this.getRandomProvider(sourceChainId)
         const code = await provider.getCode(tokenAddress)
         if (code === "0x") {
-            throw new Error("Token contract not found on source chain")
+            throw new EvmError(
+                "Token contract not found on source chain",
+                "CONTRACT_NOT_FOUND",
+            )
         }
 
         // Get chain names for lookup
@@ -214,6 +229,7 @@ export class EvmCoinFinder {
             throw new Error(`Unsupported chain ID: ${sourceChainId}`)
         }
 
+        const lookupAddress = tokenAddress.toLowerCase()
         for (const targetChainId of targetChainIds) {
             // Same chain = same address
             if (targetChainId === sourceChainId) {
@@ -234,7 +250,7 @@ export class EvmCoinFinder {
             }
 
             // Check USDC mapping
-            if (tokenAddress === tokenAddresses.usdc[sourceChain]?.mainnet) {
+            if (lookupAddress === tokenAddresses.usdc[sourceChain]?.mainnet?.toLowerCase()) {
                 result[targetChainId] = {
                     native: tokenAddress,
                     wrapped: tokenAddresses.usdc[targetChain]?.mainnet || false,
@@ -243,7 +259,7 @@ export class EvmCoinFinder {
             }
 
             // Check USDT mapping
-            if (tokenAddress === tokenAddresses.usdt[sourceChain]?.mainnet) {
+            if (lookupAddress === tokenAddresses.usdt[sourceChain]?.mainnet?.toLowerCase()) {
                 result[targetChainId] = {
                     native: tokenAddress,
                     wrapped: tokenAddresses.usdt[targetChain]?.mainnet || false,

@@ -10,10 +10,13 @@ import {
     InferFromGithubPayload,
     InferFromXPayload,
     InferFromSignaturePayload,
+    InferFromSignatureTargetIdentityPayload,
     PqcIdentityAssignPayload,
     PqcIdentityRemovePayload,
     DiscordProof,
     InferFromDiscordPayload,
+    InferFromDomainPayload,
+    DomainProof,
     InferFromTelegramPayload,
     TelegramSignedAttestation,
     FindDemosIdByWeb2IdentityQuery,
@@ -27,6 +30,8 @@ import {
     InferFromTLSNPayload,
     TLSNProofRanges,
     HumanPassportIdentityData,
+    HumanPassportClaim,
+    Web2IdentityRemovePayload,
 } from "@/types/abstraction"
 import {
     SavedHumanPassportIdentity,
@@ -37,8 +42,95 @@ import { PQCAlgorithm } from "@/types/cryptography"
 import { Account, RPCResponse, RPCResponseWithValidityData } from "@/types"
 import { uint8ArrayToHex, UnifiedCrypto } from "@/encryption"
 import { _required as required, DemosTransactions } from "@/websdk"
+import { resolveNonce } from "@/utils"
+import { xmBoundProofMessage } from "./xmProof"
+import { isKeylessWeb2IdentityActive, isTlsnVerifiedActive } from "@/tlsnotary/network"
 
 type IdentityContext = "xm" | "web2" | "pqc" | "ud" | "nomis" | "humanpassport" | "ethos" | "tlsn"
+
+/**
+ * Adds the platform userId to a remove payload as a string, the form links
+ * are stored in. Without one the payload is left as given, so the signed
+ * transaction is the same as from earlier SDK versions.
+ */
+function withUserId<T extends object>(
+    payload: T,
+    userId: string | number | null | undefined,
+): T | (T & { userId: string }) {
+    if (userId === undefined || userId === null || userId === "") return payload
+    // A number past 2^53 was already rounded before it got here, and the
+    // node picks the link by this id, so it could name another account.
+    if (typeof userId === "number" && !Number.isSafeInteger(userId)) {
+        throw new Error(
+            `userId ${userId} is not a safe integer; pass platform ids as strings`,
+        )
+    }
+    return { ...payload, userId: String(userId) }
+}
+
+function assertHumanPassportScore(claim: Partial<HumanPassportClaim>): void {
+    const finite = (v: unknown) => typeof v === "number" && Number.isFinite(v)
+    if (!finite(claim.score) || !finite(claim.threshold)) {
+        throw new Error(
+            "Human Passport payload needs score and threshold: build it from getHumanPassportClaim",
+        )
+    }
+    if (claim.score! < claim.threshold!) {
+        throw new Error(
+            `Human Passport score ${claim.score} is below the threshold ${claim.threshold}`,
+        )
+    }
+}
+
+/** Contexts that `keylessWeb2Identity` moves off the web2 proof-URL path. */
+const KEYLESS_WEB2_CONTEXTS: ReadonlySet<string> = new Set(["github", "discord", "twitter"])
+
+/**
+ * Failing locally saves the fee of a link the node would refuse. A client
+ * that cannot read the network's forks sends the transaction and lets the
+ * node decide.
+ */
+async function keylessWeb2IdentityActive(demos: Demos): Promise<boolean> {
+    if (typeof demos?.getNetworkInfo !== "function") return false
+    try {
+        return isKeylessWeb2IdentityActive(await demos.getNetworkInfo())
+    } catch {
+        return false
+    }
+}
+
+async function assertWeb2ProofPathOpen(demos: Demos, context: string): Promise<void> {
+    if (KEYLESS_WEB2_CONTEXTS.has(context) && (await keylessWeb2IdentityActive(demos))) {
+        throw new Error(
+            `${context} accounts link through TLSNotary on this network (keylessWeb2Identity); use addWeb2IdentityViaTLSN.`,
+        )
+    }
+}
+
+/**
+ * GitHub login allowlist: one alphanumeric, then up to 38 more characters
+ * that are alphanumeric or `-`, and a login longer than one character must
+ * end alphanumeric. 39 characters at most.
+ */
+const GITHUB_USERNAME = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/
+
+/** Deadline for the api.github.com user lookup. axios treats `0` as no timeout. */
+const GITHUB_USER_LOOKUP_TIMEOUT_MS = 10_000
+
+/**
+ * The GitHub login named by a proof URL (`https://<host>/<login>/...`).
+ * Rejects anything outside the login allowlist so the segment cannot change
+ * the user-lookup request when it is placed in the path.
+ */
+function githubUsernameFromProof(proof: string): string {
+    const username = proof.split("/")[3]
+    if (!username || !GITHUB_USERNAME.test(username)) {
+        throw new Error(
+            "Invalid GitHub username in proof URL: expected 1-39 alphanumeric characters, with hyphens only in the middle",
+        )
+    }
+    return username
+}
 
 export class Identities {
     formats = {
@@ -53,25 +145,121 @@ export class Identities {
                 "https://discord.com/channels",
                 "https://ptb.discord.com/channels",
             ],
+            domain: ["https://"],
         },
     }
 
     /**
-     * Create a web2 proof payload for use with web2 identity inference.
+     * Create a web2 proof payload to publish on the account being claimed.
      *
-     * @param keypair The keypair of the demos account.
-     * @returns The web2 proof payload string.
+     * The signature is bound to the claim (`context` + `username`): the
+     * signed message is `demos-web2:v1:<context>:<username>:<ed25519Address>`,
+     * matching the node's `web2BoundProofMessage`.
+     *
+     * The claim is required because mainnet runs `web2ProofBinding` from
+     * genesis. The legacy constant `"dw2p"` says only that the key took part,
+     * so a proof copied out of a public post is a valid proof under whatever
+     * handle it is republished on, and its signer can claim that handle.
+     * `legacy: true` still signs it, for networks where the fork is not
+     * active.
+     *
+     * @param demos A connected Demos instance.
+     * @param claim The identity being claimed.
+     * @param options `legacy: true` signs `"dw2p"` instead of the claim.
+     * @returns The proof payload string (`demos:dw2p:<algorithm>:<signature>`).
+     * @throws When neither a claim nor `legacy: true` is given.
      */
-    async createWeb2ProofPayload(demos: Demos) {
-        const message = "dw2p"
+    async createWeb2ProofPayload(
+        demos: Demos,
+        claim?: { context: "twitter" | "github" | "discord"; username: string },
+        options: { legacy?: boolean } = {},
+    ) {
+        if (!options.legacy && !claim) {
+            throw new Error(
+                "createWeb2ProofPayload needs the claim ({ context, username }): nodes with web2ProofBinding active, mainnet among them, refuse the unbound \"dw2p\" proof. Pass { legacy: true } only for a network without that fork.",
+            )
+        }
+        const sender = await demos.getEd25519Address()
+        const message = options.legacy
+            ? "dw2p"
+            : `demos-web2:v1:${claim.context}:${claim.username.toLowerCase()}:${sender.toLowerCase()}`
         const signature = await demos.crypto.sign(
             demos.algorithm,
             new TextEncoder().encode(message),
         )
 
-        return `demos:${message}:${demos.algorithm}:${uint8ArrayToHex(
+        // The published tag stays "dw2p": it is what the node's parsers scan
+        // posts for, and what identifies the string as a Demos proof.
+        return `demos:dw2p:${demos.algorithm}:${uint8ArrayToHex(
             signature.signature,
         )}`
+    }
+
+    /**
+     * The message a cross-chain identity proof signs:
+     * `demos-xm:v1:<chain>:<targetAddress>:<ed25519Address>:<issuedAt>`,
+     * matching the node's `xmBoundProofMessage`. Use it when the wallet signs
+     * outside this SDK; otherwise {@link createXmIdentityProof} does both.
+     *
+     * @param demos A connected Demos instance; its ed25519 address is the
+     *   account the proof is for.
+     * @param chain The chain id the payload names (`target_identity.chain`).
+     * @param targetAddress The wallet address being linked, as the payload
+     *   sends it.
+     * @param issuedAt Epoch milliseconds; nodes refuse a proof older than ten
+     *   minutes, so sign and submit right away.
+     */
+    async createXmProofMessage(
+        demos: Demos,
+        chain: string,
+        targetAddress: string,
+        issuedAt: number = Date.now(),
+    ): Promise<string> {
+        const sender = await demos.getEd25519Address()
+        return xmBoundProofMessage(chain, targetAddress, sender, issuedAt)
+    }
+
+    /**
+     * Build a signed cross-chain identity proof for {@link inferXmIdentity}.
+     *
+     * `sign` signs the bound message ({@link createXmProofMessage}) with the
+     * wallet being linked, e.g. `(m) => evm.signMessage(m)`. Nodes accept the
+     * bound message before and after the `xmProofBinding` fork; once it is
+     * active, it is the only message they accept.
+     *
+     * `legacy: true` signs the account's ed25519 address instead, the text
+     * older SDK flows signed. Nodes accept it only while `xmProofBinding` is
+     * not active.
+     *
+     * @param demos A connected Demos instance.
+     * @param target The wallet being linked, without signature and signedData.
+     * @param sign Signs a UTF-8 message with the target wallet and returns the
+     *   signature in the form the chain's verifier expects.
+     * @param options `issuedAt` (epoch ms, default now) or `legacy`.
+     */
+    async createXmIdentityProof(
+        demos: Demos,
+        target: Omit<InferFromSignatureTargetIdentityPayload, "signature" | "signedData">,
+        sign: (message: string) => Promise<string>,
+        options: { issuedAt?: number; legacy?: boolean } = {},
+    ): Promise<InferFromSignaturePayload> {
+        // Copied before any await: a caller editing its object while the
+        // wallet prompt is open would otherwise send fields the signature
+        // does not cover.
+        const identity = { ...target }
+        const signedData = options.legacy
+            ? await demos.getEd25519Address()
+            : await this.createXmProofMessage(
+                demos,
+                identity.chain,
+                identity.targetAddress,
+                options.issuedAt,
+            )
+        const signature = await sign(signedData)
+        return {
+            method: "identity_assign_from_signature",
+            target_identity: { ...identity, signedData, signature },
+        }
     }
 
     /**
@@ -87,8 +275,19 @@ export class Identities {
         demos: Demos,
         context: IdentityContext,
         payload: any,
+        options?: { nonce?: number },
     ): Promise<RPCResponseWithValidityData> {
         if (context === "web2") {
+            await assertWeb2ProofPathOpen(demos, payload.context)
+            if (
+                payload.context !== "telegram" &&
+                typeof payload.proof === "string" &&
+                /[^\x00-\x7F]/.test(payload.proof)
+            ) {
+                throw new Error(
+                    "web2 identity proof URLs must be ASCII; percent-encode non-ASCII path and query characters; use the punycode (xn--) form for hostnames",
+                )
+            }
             // Skip validation for telegram as it uses custom attestation format, not URL proofs
             if (
                 payload.context !== "telegram" &&
@@ -107,31 +306,36 @@ export class Identities {
                     throw new Error(errorMessage)
                 }
             }
+
+            // The scheme-only format check above cannot enforce a path suffix,
+            // so validate the full domain proof URL shape here: any caller
+            // (e.g. inferWeb2Identity) passing context "domain" must point at
+            // exactly https://<host>/.well-known/demos-cci.txt.
+            if (payload.context === "domain") {
+                let valid = false
+                try {
+                    const u = new URL(payload.proof)
+                    valid =
+                        u.protocol === "https:" &&
+                        u.pathname === "/.well-known/demos-cci.txt"
+                } catch {
+                    valid = false
+                }
+                if (!valid) {
+                    throw new Error(
+                        "Invalid domain proof URL: must be https://<host>/.well-known/demos-cci.txt",
+                    )
+                }
+            }
         }
 
-        const tx = DemosTransactions.empty()
-        const ed25519 = await demos.crypto.getIdentity("ed25519")
-        const address = uint8ArrayToHex(ed25519.publicKey as Uint8Array)
-
-        tx.content = {
-            ...tx.content,
-            type: "identity",
-            to: address,
-            amount: 0,
-            data: [
-                "identity",
-                {
-                    context: context as any,
-                    method: (context + "_identity_assign") as any,
-                    payload: payload,
-                },
-            ],
-            nonce: 1,
-            timestamp: Date.now(),
-        }
-
-        const signedTx = await demos.sign(tx)
-        return await demos.confirm(signedTx)
+        return await this.confirmIdentityTx(
+            demos,
+            context,
+            context + "_identity_assign",
+            payload,
+            options,
+        )
     }
 
     /**
@@ -145,11 +349,39 @@ export class Identities {
         demos: Demos,
         context: IdentityContext,
         payload: any,
+        options?: { nonce?: number },
+    ): Promise<RPCResponseWithValidityData> {
+        return await this.confirmIdentityTx(
+            demos,
+            context,
+            context + "_identity_remove",
+            payload,
+            options,
+        )
+    }
+
+    /**
+     * Sign and confirm one identity transaction.
+     *
+     * Nonce is the caller's, the auto-nonce sequence, or confirmed + 1.
+     * A hardcoded nonce of 1 only worked for a fresh account and broke the
+     * next identity op on that account.
+     */
+    private async confirmIdentityTx(
+        demos: Demos,
+        context: IdentityContext,
+        method: string,
+        payload: any,
+        options?: { nonce?: number },
     ): Promise<RPCResponseWithValidityData> {
         const tx = DemosTransactions.empty()
-
         const ed25519 = await demos.crypto.getIdentity("ed25519")
         const address = uint8ArrayToHex(ed25519.publicKey as Uint8Array)
+        const nonce = await resolveNonce(
+            options?.nonce,
+            () => demos.getAddressNonce(address),
+            demos._nonceReserver(address),
+        )
 
         tx.content = {
             ...tx.content,
@@ -160,11 +392,11 @@ export class Identities {
                 "identity",
                 {
                     context: context as any,
-                    method: (context + "_identity_remove") as any,
+                    method: method as any,
                     payload: payload,
                 },
             ],
-            nonce: 1,
+            nonce: nonce,
             timestamp: Date.now(),
         }
 
@@ -183,11 +415,17 @@ export class Identities {
         demos: Demos,
         payload: InferFromSignaturePayload,
         referralCode?: string,
+        options?: { nonce?: number },
     ) {
-        return await this.inferIdentity(demos, "xm", {
-            ...payload,
-            referralCode: referralCode,
-        })
+        return await this.inferIdentity(
+            demos,
+            "xm",
+            {
+                ...payload,
+                referralCode: referralCode,
+            },
+            options,
+        )
     }
 
     /**
@@ -201,8 +439,9 @@ export class Identities {
     async inferWeb2Identity(
         demos: Demos,
         payload: Web2CoreTargetIdentityPayload,
+        options?: { nonce?: number },
     ) {
-        return await this.inferIdentity(demos, "web2", payload)
+        return await this.inferIdentity(demos, "web2", payload, options)
     }
 
     /**
@@ -212,12 +451,20 @@ export class Identities {
      * @param payload The payload to remove the identity.
      * @returns The response from the RPC call.
      */
-    async removeXmIdentity(demos: Demos, payload: XMCoreTargetIdentityPayload) {
-        return await this.removeIdentity(demos, "xm", payload)
+    async removeXmIdentity(
+        demos: Demos,
+        payload: XMCoreTargetIdentityPayload,
+        options?: { nonce?: number },
+    ) {
+        return await this.removeIdentity(demos, "xm", payload, options)
     }
 
     /**
      * Remove a web2 identity from the network.
+     *
+     * A username is not unique on its own: one account can hold links of two
+     * platform accounts that share it. Pass the platform `userId` to name the
+     * exact link; nodes that do not read it fall back to the username.
      *
      * @param demos A Demos instance to communicate with the RPC.
      * @param payload The payload to remove the identity.
@@ -225,12 +472,15 @@ export class Identities {
      */
     async removeWeb2Identity(
         demos: Demos,
-        payload: {
-            context: string
-            username: string
-        },
+        payload: Web2IdentityRemovePayload["payload"],
+        options?: { nonce?: number },
     ) {
-        return await this.removeIdentity(demos, "web2", payload)
+        return await this.removeIdentity(
+            demos,
+            "web2",
+            withUserId(payload, payload.userId),
+            options,
+        )
     }
 
     /**
@@ -244,10 +494,18 @@ export class Identities {
         demos: Demos,
         payload: GithubProof,
         referralCode?: string,
+        options?: { nonce?: number },
     ) {
-        const username = payload.split("/")[3]
+        // Before the platform lookup, so the caller sees why the link is
+        // refused rather than a lookup error.
+        await assertWeb2ProofPathOpen(demos, "github")
+        // The username is one path segment of a caller-supplied proof URL.
+        // Allowlist it before it is placed in the GitHub API URL: a `?`, `#`,
+        // or other reserved character would otherwise change the request.
+        const username = githubUsernameFromProof(payload)
         const ghUser = await axios.get(
-            `https://api.github.com/users/${username}`,
+            `https://api.github.com/users/${encodeURIComponent(username)}`,
+            { timeout: GITHUB_USER_LOOKUP_TIMEOUT_MS },
         )
 
         if (!ghUser.data.login) {
@@ -262,7 +520,7 @@ export class Identities {
             referralCode: referralCode,
         }
 
-        return await this.inferIdentity(demos, "web2", githubPayload)
+        return await this.inferIdentity(demos, "web2", githubPayload, options)
     }
 
     /**
@@ -273,14 +531,21 @@ export class Identities {
      * - "github": api.github.com/user
      * - "discord": discord.com/api/users/@me
      * - "telegram": backend's /api/telegram/user
+     * - "twitter": api.x.com/2/users/me (user OAuth2 token; `data.username`,
+     *   `data.id` as a decimal string), with keylessWeb2Identity active
      *
      * @param demos A Demos instance to communicate with the RPC.
-     * @param context The platform context ("github", "discord", or "telegram").
+     * @param context The platform context ("github", "discord", "telegram" or "twitter").
      * @param proof The TLSNotary presentation (from attestResult.presentation).
      * @param username Username from the proven response.
      * @param userId User ID from the proven response.
      * @param referralCode Optional referral code.
+     * @param options `legacy: true` sends the link to a network that has
+     *   neither `tlsnVerified` nor `tlsnProofEnforcement`.
      * @returns The response from the RPC call.
+     * @throws When the network does not verify TLSNotary presentations
+     *   (`tlsnVerified` inactive) and `legacy` is not set, and for the
+     *   telegram context once `tlsnVerified` is active.
      */
     async addWeb2IdentityViaTLSN(
         demos: Demos,
@@ -292,7 +557,34 @@ export class Identities {
         username: string,
         userId: string | number,
         referralCode?: string,
+        options?: { nonce?: number; legacy?: boolean },
     ): Promise<RPCResponseWithValidityData> {
+        // Failing here saves the fee of a transaction the node would refuse.
+        const info = await demos.getNetworkInfo()
+        // Only nodes with keylessWeb2Identity know the X endpoint; `legacy`
+        // keeps older links working and does not open a new context.
+        if (context === "twitter" && !isKeylessWeb2IdentityActive(info)) {
+            throw new Error(
+                "TLSN identity links for the twitter context need keylessWeb2Identity active on the network.",
+            )
+        }
+        if (isTlsnVerifiedActive(info)) {
+            // The node verifies the notary signature and the sender binding,
+            // but a Telegram proof comes from the Demos backend, not from
+            // Telegram, so it proves nothing about the account.
+            if (context === "telegram") {
+                throw new Error(
+                    "TLSN identity links for the telegram context are refused on networks with tlsnVerified active; link Telegram with addTelegramIdentity.",
+                )
+            }
+        } else if (!options?.legacy) {
+            // Without tlsnVerified the node checks only the presentation's
+            // shape, so any account could attach any handle by authoring its
+            // own bytes; networks with tlsnProofEnforcement refuse the link.
+            throw new Error(
+                "TLSN identity links are refused on networks with tlsnProofEnforcement active until tlsnVerified is active. Pass { legacy: true } only for a network without either fork.",
+            )
+        }
         const payload: InferFromTLSNPayload = {
             context: context,
             proof: proof,
@@ -304,7 +596,7 @@ export class Identities {
             referralCode,
         }
 
-        return await this.inferIdentity(demos, "tlsn", payload)
+        return await this.inferIdentity(demos, "tlsn", payload, options)
     }
 
     /**
@@ -313,17 +605,27 @@ export class Identities {
      * @param demos A Demos instance to communicate with the RPC.
      * @param context The platform context ("github", "discord", or "telegram").
      * @param username The username to remove.
+     * @param options `userId` names the exact link when two share the username.
      * @returns The response from the RPC call.
      */
     async removeWeb2IdentityViaTLSN(
         demos: Demos,
         context: TLSNIdentityContext,
         username: string,
+        options?: { nonce?: number; userId?: string | number },
     ): Promise<RPCResponseWithValidityData> {
-        return await this.removeIdentity(demos, "tlsn", {
-            context: context,
-            username: username,
-        })
+        return await this.removeIdentity(
+            demos,
+            "tlsn",
+            withUserId(
+                {
+                    context: context,
+                    username: username,
+                },
+                options?.userId,
+            ),
+            { nonce: options?.nonce },
+        )
     }
 
     /**
@@ -337,7 +639,11 @@ export class Identities {
         demos: Demos,
         payload: TwitterProof,
         referralCode?: string,
+        options?: { nonce?: number },
     ) {
+        // Before the platform lookup, so the caller sees why the link is
+        // refused rather than a lookup error.
+        await assertWeb2ProofPathOpen(demos, "twitter")
         const data = await demos.web2.getTweet(payload)
 
         if (!data.success) {
@@ -358,7 +664,7 @@ export class Identities {
             referralCode: referralCode,
         }
 
-        return await this.inferIdentity(demos, "web2", twitterPayload)
+        return await this.inferIdentity(demos, "web2", twitterPayload, options)
     }
 
     /**
@@ -372,7 +678,11 @@ export class Identities {
         demos: Demos,
         payload: DiscordProof,
         referralCode?: string,
+        options?: { nonce?: number },
     ) {
+        // Before the platform lookup, so the caller sees why the link is
+        // refused rather than a lookup error.
+        await assertWeb2ProofPathOpen(demos, "discord")
         const data = await demos.web2.getDiscordMessage(payload)
 
         if (!data.success) {
@@ -396,7 +706,7 @@ export class Identities {
             referralCode: referralCode,
         }
 
-        return await this.inferIdentity(demos, "web2", discordPayload)
+        return await this.inferIdentity(demos, "web2", discordPayload, options)
     }
 
     /**
@@ -412,6 +722,7 @@ export class Identities {
         demos: Demos,
         payload: TelegramSignedAttestation,
         referralCode?: string,
+        options?: { nonce?: number },
     ) {
         const telegramPayload: InferFromTelegramPayload & {
             referralCode?: string
@@ -423,13 +734,193 @@ export class Identities {
             referralCode: referralCode,
         }
 
-        return await this.inferIdentity(demos, "web2", telegramPayload)
+        return await this.inferIdentity(demos, "web2", telegramPayload, options)
+    }
+
+    // SECTION: Domain Identities
+
+    /**
+     * Build the proof payload a domain owner must host to prove control.
+     *
+     * Host the returned string at `https://<host>/.well-known/demos-cci.txt`,
+     * then call {@link addDomainIdentity}. The format is identical to the web2
+     * proof payload, so the node verifies it with the same parser.
+     *
+     * The signed message is domain-separated and bound to the host + signer
+     * (`dacs-domain:v1:<host>:<ed25519Address>`), so a signature cannot be
+     * lifted across domains, identities, or web2 contexts (node #897 / DEM-767).
+     * NOTE: the exact message shape MUST stay in lockstep with the node's
+     * verifyWeb2Proof reconstruction. Freshness (nonce/issuedAt) is the Tier-2
+     * follow-up tracked in DEM-767.
+     *
+     * @param demos A connected Demos instance.
+     * @param hostname The domain this proof is for (e.g. "example.com"). Must be
+     *   the same domain later passed to {@link addDomainIdentity}.
+     * @returns The proof payload string (`demos:dw2p:<algorithm>:<signature>`).
+     */
+    async createDomainProofPayload(demos: Demos, hostname: string) {
+        const { hostname: host } = this.buildDomainProof(hostname)
+        const sender = await demos.getEd25519Address()
+        // Domain-separated, host+signer-bound message (must match the node).
+        const message = `dacs-domain:v1:${host}:${sender}`
+        const signature = await demos.crypto.sign(
+            demos.algorithm,
+            new TextEncoder().encode(message),
+        )
+        return `demos:dw2p:${demos.algorithm}:${uint8ArrayToHex(
+            signature.signature,
+        )}`
+    }
+
+    /**
+     * Add a domain identity to the GCR (CCI).
+     *
+     * Proves the connected wallet controls a web domain by pointing at a
+     * well-known file the owner hosts:
+     * `https://<host>/.well-known/demos-cci.txt`. The file body must be the
+     * payload from {@link createDomainProofPayload}. The node fetches the file
+     * over HTTPS (the TLS cert binds the content to the hostname), verifies the
+     * signed payload against the sender, and writes a `web2.domain` entry on
+     * the CCI.
+     *
+     * Mirrors {@link addTwitterIdentity}.
+     *
+     * @param demos A Demos instance to communicate with the RPC.
+     * @param hostname The domain being claimed (e.g. "example.com"). A full
+     *   URL is also accepted; only the hostname is used.
+     * @param referralCode Optional referral code for incentive points.
+     * @returns The response from the RPC call.
+     *
+     * @example
+     * ```typescript
+     * const identities = new Identities()
+     * // 1. Generate the proof the user hosts at /.well-known/demos-cci.txt
+     * const proof = await identities.createDomainProofPayload(demos)
+     * // 2. After the file is live, link the domain:
+     * await identities.addDomainIdentity(demos, "example.com")
+     * ```
+     */
+    async addDomainIdentity(
+        demos: Demos,
+        hostname: string,
+        referralCode?: string,
+        options?: { nonce?: number },
+    ) {
+        const { proofUrl, hostname: host } = this.buildDomainProof(hostname)
+
+        // Fail fast if the well-known file is missing or unparseable, mirroring
+        // addTwitterIdentity's pre-fetch via getTweet.
+        const data = await demos.web2.getDomainProof(proofUrl)
+        if (!data.success) {
+            throw new Error(
+                data.error ||
+                    `Could not read domain proof at ${proofUrl}`,
+            )
+        }
+        // Assert the success fields exist (mirrors the Twitter/Discord flows
+        // validating their fetched fields) and confirm the node fetched/verified
+        // the same host we are about to store — both derive from the same URL,
+        // so a mismatch means something rewrote the target.
+        if (!data.hostname) {
+            throw new Error("Domain proof response missing verified hostname")
+        }
+        if (!data.body) {
+            throw new Error(`Empty domain proof at ${proofUrl}`)
+        }
+        if (data.hostname.toLowerCase() !== host) {
+            throw new Error(
+                `Verified host "${data.hostname}" does not match requested "${host}"`,
+            )
+        }
+
+        const domainPayload: InferFromDomainPayload = {
+            context: "domain",
+            proof: proofUrl,
+            username: host,
+            userId: host,
+            referralCode: referralCode,
+        }
+
+        return await this.inferIdentity(demos, "web2", domainPayload, options)
+    }
+
+    /**
+     * Remove a domain identity from the GCR (CCI).
+     *
+     * @param demos A Demos instance to communicate with the RPC.
+     * @param hostname The domain to unlink (e.g. "example.com").
+     * @returns The response from the RPC call.
+     */
+    async removeDomainIdentity(
+        demos: Demos,
+        hostname: string,
+        options?: { nonce?: number },
+    ) {
+        // Same canonicalisation as addDomainIdentity so add/remove round-trip.
+        const { hostname: host } = this.buildDomainProof(hostname)
+        return await this.removeIdentity(
+            demos,
+            "web2",
+            {
+                context: "domain",
+                username: host,
+            },
+            options,
+        )
+    }
+
+    /**
+     * Build the canonical domain proof URL and hostname from a hostname or URL.
+     *
+     * Parses the input with the URL API (which correctly brackets IPv6 literals
+     * in the resulting URL while exposing the bare host via `.hostname`), forces
+     * https + the well-known CCI path, and strips any query/fragment/userinfo.
+     * Throws on anything that does not parse to a real host — no silent fallback.
+     *
+     * @example "https://Example.COM/x?y" -> { proofUrl: "https://example.com/.well-known/demos-cci.txt", hostname: "example.com" }
+     * @example "[::1]" -> { proofUrl: "https://[::1]/.well-known/demos-cci.txt", hostname: "[::1]" }
+     */
+    private buildDomainProof(input: string): {
+        proofUrl: DomainProof
+        hostname: string
+    } {
+        const trimmed = input.trim()
+        if (!trimmed) {
+            throw new Error("hostname must not be empty")
+        }
+
+        let url: URL
+        try {
+            url = new URL(
+                trimmed.includes("://") ? trimmed : `https://${trimmed}`,
+            )
+        } catch {
+            throw new Error(`Invalid hostname: "${input}"`)
+        }
+
+        if (!url.hostname) {
+            throw new Error(`Invalid hostname: "${input}"`)
+        }
+
+        url.protocol = "https:"
+        url.username = ""
+        url.password = ""
+        url.search = ""
+        url.hash = ""
+        url.pathname = "/.well-known/demos-cci.txt"
+
+        // URL already lower-cases the host; toString() brackets IPv6 correctly.
+        return {
+            proofUrl: url.toString() as DomainProof,
+            hostname: url.hostname.toLowerCase(),
+        }
     }
 
     // SECTION: PQC Identities
     async bindPqcIdentity(
         demos: Demos,
         algorithms: "all" | PQCAlgorithm[] = "all",
+        options?: { nonce?: number },
     ) {
         let addressTypes: PQCAlgorithm[] = []
 
@@ -463,12 +954,13 @@ export class Identities {
             })
         }
 
-        return await this.inferIdentity(demos, "pqc", payloads)
+        return await this.inferIdentity(demos, "pqc", payloads, options)
     }
 
     async removePqcIdentity(
         demos: Demos,
         algorithms: "all" | PQCAlgorithm[] = "all",
+        options?: { nonce?: number },
     ) {
         let addressTypes: PQCAlgorithm[] = []
 
@@ -494,7 +986,7 @@ export class Identities {
             })
         }
 
-        return await this.removeIdentity(demos, "pqc", payloads)
+        return await this.removeIdentity(demos, "pqc", payloads, options)
     }
 
     /**
@@ -510,6 +1002,16 @@ export class Identities {
         address?: string,
     ) {
         if (!address) {
+            // Reading your own identities needs a connected wallet to know the
+            // address; reading someone else's only needs their address. Fail with
+            // a clear message instead of crashing on an undefined keypair.
+            if (!demos.walletConnected) {
+                throw new Error(
+                    "getIdentities: no address given and no wallet connected. " +
+                        "Pass an `address` to read a specific account's identities, " +
+                        "or connect a wallet to read your own.",
+                )
+            }
             const ed25519 = await demos.crypto.getIdentity("ed25519")
             address = uint8ArrayToHex(ed25519.publicKey as Uint8Array)
         }
@@ -524,7 +1026,9 @@ export class Identities {
             ],
         }
 
-        return await demos.rpcCall(request, true)
+        // Identities for an address are public data — only authenticate when a
+        // wallet is connected, so indexers/verifiers can read without a keypair.
+        return await demos.rpcCall(request, demos.walletConnected)
     }
 
     /**
@@ -1047,7 +1551,11 @@ export class Identities {
         signingAddress: string,
     ): string {
         const timestamp = Date.now()
-        const nonce = Math.random().toString(36).substring(7)
+        const nonceBuf = new Uint8Array(8)
+        crypto.getRandomValues(nonceBuf)
+        const nonce = Array.from(nonceBuf, b =>
+            b.toString(16).padStart(2, "0"),
+        ).join("")
 
         return (
             `Link ${signingAddress} to Demos identity ${demosPublicKey}\n` +
@@ -1120,6 +1628,7 @@ export class Identities {
         challenge: string,
         resolutionData: UnifiedDomainResolution,
         referralCode?: string,
+        options?: { nonce?: number },
     ): Promise<RPCResponseWithValidityData> {
         const publicKey = await demos.getEd25519Address()
         const signatureType = this.detectSignatureType(signingAddress)
@@ -1152,10 +1661,15 @@ export class Identities {
             registryType: resolutionData.registryType,
         }
 
-        return await this.inferIdentity(demos, "ud" as any, {
-            ...udPayload,
-            referralCode,
-        })
+        return await this.inferIdentity(
+            demos,
+            "ud" as any,
+            {
+                ...udPayload,
+                referralCode,
+            },
+            options,
+        )
     }
 
     /**
@@ -1169,8 +1683,9 @@ export class Identities {
     async removeUnstoppableDomainIdentity(
         demos: Demos,
         domain: string,
+        options?: { nonce?: number },
     ): Promise<RPCResponseWithValidityData> {
-        return await this.removeIdentity(demos, "ud", { domain })
+        return await this.removeIdentity(demos, "ud", { domain }, options)
     }
 
     /**
@@ -1237,8 +1752,9 @@ export class Identities {
     async addNomisIdentity(
         demos: Demos,
         payload: NomisWalletIdentity,
+        options?: { nonce?: number },
     ): Promise<RPCResponseWithValidityData> {
-        return await this.inferIdentity(demos, "nomis", payload)
+        return await this.inferIdentity(demos, "nomis", payload, options)
     }
 
     /**
@@ -1251,21 +1767,23 @@ export class Identities {
     async removeNomisIdentity(
         demos: Demos,
         payload: NomisWalletIdentity,
+        options?: { nonce?: number },
     ): Promise<RPCResponseWithValidityData> {
-        return await this.removeIdentity(demos, "nomis", payload)
+        return await this.removeIdentity(demos, "nomis", payload, options)
     }
 
     // ==================== Human Passport Identity ====================
 
     /**
-     * Fetch Human Passport score for an address.
+     * Fetch the bare Human Passport score for an address.
      *
-     * Calls the `getHumanPassportScore` GCR routine via the Demos RPC.
-     * This fetches the score from the node's cached data, not directly from Human Passport API.
+     * Calls the `getHumanPassportScore` GCR routine; `response` is the score
+     * as a number. To link the identity use {@link getHumanPassportClaim}:
+     * the assign has to carry the threshold and stamps too.
      *
      * @param demos A Demos instance used to communicate with the RPC.
      * @param address The EVM address to retrieve the Human Passport score for.
-     * @returns The RPC response containing the Human Passport score data.
+     * @returns The RPC response containing the Human Passport score.
      */
     async getHumanPassportScore(
         demos: Demos,
@@ -1282,6 +1800,81 @@ export class Identities {
         }
 
         return await demos.rpcCall(request, true)
+    }
+
+    /**
+     * Fetch the Human Passport claim an identity assign has to carry.
+     *
+     * Calls the `getHumanPassportClaim` GCR routine, which asks Human Passport
+     * for the current score. Pass the result to
+     * {@link createHumanPassportPayload} and sign the assign soon after:
+     * admission compares the claim with the provider's score at that time.
+     *
+     * @param demos A Demos instance used to communicate with the RPC.
+     * @param address The EVM address the claim is for.
+     * @returns The claim as the node reports it.
+     * @throws When the node does not answer with a claim.
+     */
+    async getHumanPassportClaim(
+        demos: Demos,
+        address: string,
+    ): Promise<HumanPassportClaim> {
+        const request = {
+            method: "gcr_routine",
+            params: [
+                {
+                    method: "getHumanPassportClaim",
+                    params: [address],
+                },
+            ],
+        }
+
+        const response = await demos.rpcCall(request, true)
+        if (response.result !== 200 || !response.response) {
+            const reason =
+                (response.extra as { error?: string } | undefined)?.error ??
+                (response as RPCResponse & { error?: { message: string } }).error?.message ??
+                `unexpected status ${response.result}`
+            throw new Error(`Failed to get Human Passport claim: ${reason}`)
+        }
+        return response.response as HumanPassportClaim
+    }
+
+    /**
+     * Build the Human Passport identity assign payload from a claim.
+     *
+     * Copies only the fields the node's admission reads, so a claim object
+     * that carries more (a later node version, a UI model) still yields the
+     * payload the node checks field by field against the provider.
+     *
+     * @param claim The claim from {@link getHumanPassportClaim}.
+     * @param options Onchain chain id, referral code, ownership signature.
+     * @returns The payload for {@link addHumanPassportIdentity}.
+     */
+    createHumanPassportPayload(
+        claim: HumanPassportClaim,
+        options: { chainId?: number; referralCode?: string; signature?: string } = {},
+    ): HumanPassportIdentityData {
+        assertHumanPassportScore(claim)
+        const payload: HumanPassportIdentityData = {
+            address: claim.address,
+            verificationMethod: claim.verificationMethod,
+            score: claim.score,
+            threshold: claim.threshold,
+        }
+        if (claim.stamps !== undefined) payload.stamps = [...claim.stamps]
+        if (claim.lastScoreTimestamp !== undefined) {
+            payload.lastScoreTimestamp = claim.lastScoreTimestamp
+        }
+        if (claim.expirationTimestamp !== undefined) {
+            payload.expirationTimestamp = claim.expirationTimestamp
+        }
+        if (options.chainId !== undefined) payload.chainId = options.chainId
+        if (options.signature !== undefined) payload.signature = options.signature
+        if (options.referralCode !== undefined) {
+            payload.referralCode = options.referralCode
+        }
+        return payload
     }
 
     /**
@@ -1321,30 +1914,36 @@ export class Identities {
     /**
      * Link a Human Passport identity to the GCR.
      *
-     * Verifies the Human Passport score via the node and persists
-     * the identity if the score meets the threshold (default: 20).
+     * The node checks the signed score, threshold and stamps against Human
+     * Passport and stores them as signed, so the payload must be built from
+     * a fresh {@link getHumanPassportClaim}. The wallet must already be
+     * linked to the account as an EVM xm identity.
      *
      * @param demos A Demos instance used to communicate with the RPC.
-     * @param payload The Human Passport identity data to be linked.
+     * @param payload The payload from {@link createHumanPassportPayload}.
      * @returns The RPC response for the identity inference operation.
      *
      * @example
      * ```typescript
-     * const result = await identities.addHumanPassportIdentity(demos, {
-     *     address: "0x...",
-     *     verificationMethod: "api"
-     * })
+     * const claim = await identities.getHumanPassportClaim(demos, "0x...")
+     * const result = await identities.addHumanPassportIdentity(
+     *     demos,
+     *     identities.createHumanPassportPayload(claim),
+     * )
      * ```
      */
     async addHumanPassportIdentity(
         demos: Demos,
         payload: HumanPassportIdentityData,
+        options?: { nonce?: number },
     ): Promise<RPCResponseWithValidityData> {
         if (payload.verificationMethod === 'onchain' && payload.chainId == null) {
             throw new Error('chainId must be provided for onchain verification')
         }
+        // Fail here rather than pay for a transaction the node refuses.
+        assertHumanPassportScore(payload)
 
-        return await this.inferIdentity(demos, "humanpassport", payload)
+        return await this.inferIdentity(demos, "humanpassport", payload, options)
     }
 
     /**
@@ -1357,8 +1956,14 @@ export class Identities {
     async removeHumanPassportIdentity(
         demos: Demos,
         address: string,
+        options?: { nonce?: number },
     ): Promise<RPCResponseWithValidityData> {
-        return await this.removeIdentity(demos, "humanpassport", { address })
+        return await this.removeIdentity(
+            demos,
+            "humanpassport",
+            { address },
+            options,
+        )
     }
 
     // ==================== Ethos Identity ====================
@@ -1529,9 +2134,10 @@ export class Identities {
     async addEthosIdentity(
         demos: Demos,
         payload: EthosWalletIdentity,
+        options?: { nonce?: number },
     ): Promise<RPCResponseWithValidityData> {
         this.validateEthosPayload(payload, true)
-        return await this.inferIdentity(demos, "ethos", payload)
+        return await this.inferIdentity(demos, "ethos", payload, options)
     }
 
     /**
@@ -1593,8 +2199,9 @@ export class Identities {
     async removeEthosIdentity(
         demos: Demos,
         payload: EthosIdentityRemoveData,
+        options?: { nonce?: number },
     ): Promise<RPCResponseWithValidityData> {
         this.validateEthosRemovePayload(payload)
-        return await this.removeIdentity(demos, "ethos", payload)
+        return await this.removeIdentity(demos, "ethos", payload, options)
     }
 }

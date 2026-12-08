@@ -102,6 +102,24 @@ export interface InferFromGithubPayload extends Web2CoreTargetIdentityPayload {
     proof: GithubProof
 }
 
+// ANCHOR Domain Identities
+/**
+ * A domain proof is the HTTPS URL of the well-known file the domain owner
+ * hosts to prove control:  https://<host>/.well-known/demos-cci.txt
+ * The file body is the standard web2 proof payload produced by
+ * Identities.createDomainProofPayload (i.e. `demos:dw2p:<algorithm>:<signature>`).
+ */
+export type DomainProof = `https://${string}/.well-known/demos-cci.txt`
+
+export interface InferFromDomainPayload extends Web2CoreTargetIdentityPayload {
+    context: "domain"
+    proof: DomainProof
+    /** The hostname being claimed (e.g. "example.com"). */
+    username: string
+    /** Domains have no separate numeric id; mirrors `username`. */
+    userId: string
+}
+
 // ANCHOR X Identities (aka Twitter Identities)
 export type XProof = `https://x.com/${string}/${string}` // TODO Better scope for X posts
 export type TwitterProof = XProof
@@ -178,6 +196,7 @@ export interface Web2IdentityAssignPayload extends BaseWeb2IdentityPayload {
         | InferFromTwitterPayload
         | InferFromTelegramPayload
         | InferFromDiscordPayload
+        | InferFromDomainPayload
 }
 
 export interface Web2IdentityRemovePayload extends BaseWeb2IdentityPayload {
@@ -185,6 +204,8 @@ export interface Web2IdentityRemovePayload extends BaseWeb2IdentityPayload {
     payload: {
         context: string
         username: string
+        /** The platform account id; names the exact link when two share a username. */
+        userId?: string | number
     }
 }
 
@@ -303,17 +324,37 @@ export interface BaseHumanPassportIdentityPayload {
 }
 
 /**
- * Human Passport identity verification payload
- * Contains minimal data needed for node-side verification
- * Node will fetch fresh score from Human Passport API
+ * A Human Passport score as the node's `getHumanPassportClaim` routine
+ * reports it. The identity assign carries these values: every node stores the
+ * signed score instead of asking Human Passport during apply, so admission
+ * compares each value with what the provider reports and refuses a mismatch.
  */
-export interface HumanPassportIdentityData {
-    /** EVM address to verify */
+export interface HumanPassportClaim {
+    /** EVM address the score belongs to */
     address: string
-    /** Signature proving address ownership (optional, for enhanced verification) */
-    signature?: string
     /** Verification method: API or onchain */
     verificationMethod: "api" | "onchain"
+    /** Humanity score */
+    score: number
+    /** Passing threshold the score was judged against */
+    threshold: number
+    /** Provider names of the verified stamps */
+    stamps?: string[]
+    /** When Human Passport last computed the score (ISO date) */
+    lastScoreTimestamp?: string
+    /** When the score expires (ISO date), or null */
+    expirationTimestamp?: string | null
+}
+
+/**
+ * Human Passport identity assign payload: the claim from
+ * `getHumanPassportClaim`, sent unchanged. Build it with
+ * `Identities.createHumanPassportPayload`; nodes refuse a payload without
+ * `score` and `threshold`.
+ */
+export interface HumanPassportIdentityData extends HumanPassportClaim {
+    /** Not checked by the node: ownership is the linked xm identity */
+    signature?: string
     /** Chain ID for onchain verification */
     chainId?: number
     /** Optional referral code */
@@ -401,7 +442,7 @@ export type EthosIdentityPayload =
 /**
  * Supported TLSN identity contexts
  */
-export type TLSNIdentityContext = "github" | "discord" | "telegram"
+export type TLSNIdentityContext = "github" | "discord" | "telegram" | "twitter"
 
 /**
  * Generic Web2 identity payload via TLSNotary
@@ -457,12 +498,55 @@ export interface TLSNIdentityRemovePayload extends BaseTLSNIdentityPayload {
     payload: {
         context: string
         username: string
+        /** The platform account id; names the exact link when two share a username. */
+        userId?: string
     }
 }
 
 export type TLSNIdentityPayload =
     | TLSNIdentityAssignPayload
     | TLSNIdentityRemovePayload
+
+// SECTION ZK Identities
+export interface IdentityCommitmentPayload {
+    commitment_hash: string
+    provider: string
+    timestamp: number
+}
+
+export interface Groth16Proof {
+    pi_a: string[]
+    pi_b: string[][]
+    pi_c: string[]
+    protocol: string
+    curve?: string
+}
+
+export interface IdentityAttestationPayload {
+    nullifier_hash: string
+    merkle_root: string
+    proof: Groth16Proof
+    public_signals: string[]
+    provider: string
+}
+
+export interface BaseZkIdentityPayload {
+    context: "zk"
+}
+
+export interface ZkCommitmentAddPayload extends BaseZkIdentityPayload {
+    method: "zk_commitmentadd"
+    payload: IdentityCommitmentPayload[]
+}
+
+export interface ZkAttestationAddPayload extends BaseZkIdentityPayload {
+    method: "zk_attestationadd"
+    payload: IdentityAttestationPayload[]
+}
+
+export type ZkIdentityPayload =
+    | ZkCommitmentAddPayload
+    | ZkAttestationAddPayload
 
 // SECTION Final payload type
 export type IdentityPayload =
@@ -474,6 +558,7 @@ export type IdentityPayload =
     | HumanPassportIdentityTxPayload
     | EthosIdentityPayload
     | TLSNIdentityPayload
+    | ZkIdentityPayload
 export interface UserPoints {
     userId: string
     referralCode: string
@@ -512,7 +597,7 @@ export interface UserPoints {
 
 export interface FindDemosIdByWeb2IdentityQuery {
     type: "web2"
-    context: "twitter" | "telegram" | "github" | "discord"
+    context: "twitter" | "telegram" | "github" | "discord" | "domain"
     username: string
     userId?: string
 }

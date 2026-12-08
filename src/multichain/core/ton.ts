@@ -15,6 +15,68 @@ import { KeyPair, mnemonicToPrivateKey, mnemonicValidate, sign, signVerify } fro
 
 import { IPayOptions, required } from "."
 import { DefaultChain } from "./types/defaultChain"
+import { InvalidAmountError, InvalidChainAddressError, InvalidChainKeyError } from "./chainErrors"
+import { assertNonEmptySecret, assertRpcReady, rethrowChainGuard, verifyInputWithinBounds } from "./chainGuards"
+import { chainRpcLimits, limitingAxiosAdapter } from "./rpcLimits"
+
+async function tonKeyPair(mnemonics: string): Promise<KeyPair> {
+    const secret = assertNonEmptySecret("ton", mnemonics, "TON mnemonic")
+    const mnemonicArray = secret.split(/\s+/)
+    if (mnemonicArray.length !== 24) {
+        throw new InvalidChainKeyError(
+            "ton",
+            `Invalid mnemonic: expected 24 words, got ${mnemonicArray.length}`,
+        )
+    }
+    const isValid = await mnemonicValidate(mnemonicArray)
+    if (!isValid) {
+        throw new InvalidChainKeyError("ton", "Invalid TON mnemonic: validation failed")
+    }
+    try {
+        return await mnemonicToPrivateKey(mnemonicArray)
+    } catch (error) {
+        rethrowChainGuard(error)
+        throw new InvalidChainKeyError("ton", "Invalid TON mnemonic: validation failed")
+    }
+}
+
+function assertTonAddress(address: string): Address {
+    if (typeof address !== "string" || address.trim() === "") {
+        throw new InvalidChainAddressError("ton", "TON address is empty")
+    }
+    let parsed: Address
+    try {
+        parsed = Address.parse(address.trim())
+    } catch {
+        throw new InvalidChainAddressError("ton", "TON address is invalid")
+    }
+    const hash = parsed.hash
+    let zero = true
+    for (const byte of hash) {
+        if (byte !== 0) {
+            zero = false
+            break
+        }
+    }
+    if (zero) {
+        throw new InvalidChainAddressError("ton", "TON address is the zero address")
+    }
+    return parsed
+}
+
+function assertTonAmount(amount: number | string): bigint {
+    const raw = typeof amount === "number" ? amount : String(amount ?? "").trim()
+    let nano: bigint
+    try {
+        nano = toNano(raw as string)
+    } catch {
+        throw new InvalidAmountError("ton", "TON amount is invalid")
+    }
+    if (nano <= 0n) {
+        throw new InvalidAmountError("ton", "TON amount must be greater than zero")
+    }
+    return nano
+}
 
 export class TON extends DefaultChain {
     declare provider: TonClient
@@ -26,15 +88,32 @@ export class TON extends DefaultChain {
         this.name = "ton"
     }
 
+    private _apiKey?: string
+
     override setRpc(rpc_url: string): void {
         this.rpc_url = rpc_url
 
         this.provider = new TonClient({
             endpoint: this.rpc_url,
+            timeout: chainRpcLimits.timeoutMs,
+            httpAdapter: limitingAxiosAdapter("ton"),
+            ...(this._apiKey && { apiKey: this._apiKey }),
         })
     }
 
+    setApiKey(apiKey: string): void {
+        this._apiKey = apiKey
+        // Recreate provider with the API key
+        if (this.rpc_url) {
+            this.setRpc(this.rpc_url)
+        }
+    }
+
     async connect() {
+        if (!this.rpc_url || !this.provider) {
+            this.connected = false
+            return false
+        }
         try {
             const info = await this.provider.getMasterchainInfo()
             this.connected = !!info
@@ -46,32 +125,12 @@ export class TON extends DefaultChain {
     }
 
     async connectWallet(mnemonics: string) {
-        const mnemonicArray = mnemonics.trim().split(/\s+/)
-
-        // Validate mnemonic - must be exactly 24 words and valid TON mnemonic
-        if (mnemonicArray.length !== 24) {
-            throw new Error(`Invalid mnemonic: expected 24 words, got ${mnemonicArray.length}`)
-        }
-
-        const isValid = await mnemonicValidate(mnemonicArray)
-        if (!isValid) {
-            throw new Error("Invalid TON mnemonic: validation failed")
-        }
-
-        try {
-            this.signer = await mnemonicToPrivateKey(mnemonicArray)
-
-            this.wallet = WalletContractV5R1.create({
-                publicKey: this.signer.publicKey,
-                workchain: 0,
-            })
-
-            return this.wallet
-        } catch (error) {
-            console.error("[TON SDK] connectWallet error:", error)
-
-            throw error
-        }
+        this.signer = await tonKeyPair(mnemonics)
+        this.wallet = WalletContractV5R1.create({
+            publicKey: this.signer.publicKey,
+            workchain: 0,
+        })
+        return this.wallet
     }
 
     // SECTION: Information
@@ -88,13 +147,16 @@ export class TON extends DefaultChain {
     }
 
     async getBalance(address: string) {
-        const addr = Address.parse(address)
-
+        const addr = assertTonAddress(address)
+        assertRpcReady("ton", this.rpc_url, this.provider)
         const bal = await this.provider.getBalance(addr)
         return new BigNumber(bal as any).toString()
     }
 
     override async signMessage(message: string, options?: { privateKey?: string }): Promise<string> {
+        if (options?.privateKey !== undefined) {
+            assertNonEmptySecret("ton", options.privateKey, "TON mnemonic")
+        }
         required(this.signer || options?.privateKey, "Wallet not connected")
 
         const messageBuffer = Buffer.from(message, 'utf-8');
@@ -106,6 +168,7 @@ export class TON extends DefaultChain {
     }
 
     override async verifyMessage(message: string, signature: string, publicKey: string): Promise<boolean> {
+        if (!verifyInputWithinBounds(message, signature, publicKey)) return false
         const messageBuffer = Buffer.from(message, 'utf-8');
         const signatureBuffer = Buffer.from(signature, 'base64');
         const publicKeyBuffer = Buffer.from(publicKey, 'hex');
@@ -159,26 +222,37 @@ export class TON extends DefaultChain {
             privateKey: string
         },
     ) {
+        const transfers = []
+        for (const payment of payments) {
+            transfers.push({
+                to: assertTonAddress(payment.address),
+                value: assertTonAmount(payment.amount),
+            })
+        }
+        if (options?.privateKey !== undefined) {
+            assertNonEmptySecret("ton", options.privateKey, "TON mnemonic")
+        }
         required(this.signer || options?.privateKey, "Wallet not connected")
+        assertRpcReady("ton", this.rpc_url, this.provider)
 
         let signer = this.signer
 
         if (options?.privateKey) {
-            signer = await mnemonicToPrivateKey(options.privateKey.split(" "))
+            signer = await tonKeyPair(options.privateKey)
         }
 
         const contract = this.provider.open(this.wallet)
         let seqNo = await contract.getSeqno()
 
-        const txs = payments.map(payment => {
+        const txs = transfers.map(payment => {
             const cell = contract.createTransfer({
                 seqno: seqNo,
                 secretKey: signer.secretKey,
                 sendMode: SendMode.PAY_GAS_SEPARATELY,
                 messages: [
                     internal({
-                        value: toNano(payment.amount),
-                        to: payment.address,
+                        value: payment.value,
+                        to: payment.to,
                         bounce: true,
                     }),
                 ],
@@ -199,6 +273,7 @@ export class TON extends DefaultChain {
      * @returns The cell as a sendable file
      */
     async cellsToSendableFile(cells: Cell[]) {
+        assertRpcReady("ton", this.rpc_url, this.provider)
         // NOTE: All this is done to retrieve the the final tx hash
         const contract = this.provider.open(this.wallet)
         let neededInit = null
@@ -239,7 +314,10 @@ export class TON extends DefaultChain {
      * @returns Fee estimate in nanotons as bigint
      */
     async estimateFee(receiver: string, amount: string): Promise<bigint> {
+        const destination = assertTonAddress(receiver)
+        const value = assertTonAmount(amount)
         required(this.signer, "Wallet not connected")
+        assertRpcReady("ton", this.rpc_url, this.provider)
 
         const contract = this.provider.open(this.wallet)
         const seqNo = await contract.getSeqno()
@@ -250,8 +328,8 @@ export class TON extends DefaultChain {
             sendMode: SendMode.PAY_GAS_SEPARATELY,
             messages: [
                 internal({
-                    value: toNano(amount),
-                    to: receiver,
+                    value,
+                    to: destination,
                     bounce: true,
                 }),
             ],

@@ -1,40 +1,57 @@
 name: Build and Publish
 
-# INFO: This workflow can't push to the repository
-permissions: read-all
+# OIDC trusted publishing to npm (no token required)
+permissions:
+  contents: read
+  id-token: write
 
-# INFO: Run workflow on changes to the sdks
-on: 
+# Releases come from main only. An unrestricted `push:` let any branch publish
+# the `latest` dist-tag: a commit whose message starts with "release", pushed to
+# a throwaway branch, was enough to ship that branch's build to every consumer.
+on:
   push:
+    branches:
+      - main
   workflow_dispatch:
+
+# Releases publish one at a time, in push order, so `latest` never moves
+# backward. A group holds only one pending run, so a third release pushed while
+# one publishes would drop the second; the release scripts refuse to push while
+# a publish is running or queued, which keeps it from getting there.
+concurrency:
+  group: publish-demosdk
+  cancel-in-progress: false
 
 jobs:
     build:
         name: Build
         runs-on: ubuntu-latest
-        if: startsWith(github.event.head_commit.message, 'release')
+        # `head_commit` is null outside `push`, so a manual dispatch evaluates to
+        # false and publishes nothing — the branch guard above is the boundary
+        # that matters, this stays as the release-intent marker.
+        if: github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release')
         steps:
-            - uses: actions/checkout@v3
+            - uses: actions/checkout@v4
             - name: Setup Bun
-              uses: oven-sh/setup-bun@v1
+              uses: oven-sh/setup-bun@f4d14e03ff726c06358e5557344e1da148b56cf7 # v1
               with:
-                  bun-version: latest
+                  bun-version: '1.4.4'
+            - name: Setup Node (for npm publish via OIDC)
+              uses: actions/setup-node@v4
+              with:
+                  node-version: '22.18.0'
+                  registry-url: 'https://registry.npmjs.org'
+            - name: Upgrade npm to >=11.5.1 (required for trusted publishing)
+              run: npm install -g npm@11.5.1 && hash -r
             - name: Install dependencies
-              run: bun install
+              run: bun install --frozen-lockfile
             - name: Build package
               run: bun run build
-            - name: Setup NPM Auth for Bun
-              run: |
-                  echo "//registry.npmjs.org/:_authToken=${{ secrets.NPM_PUBLISH_KEY }}" >> ~/.npmrc
-                  echo "registry=https://registry.npmjs.org/" >> ~/.npmrc
-                  echo "access=public" >> ~/.npmrc
-            - name: Debug NPM config
-              run: |
-                  echo "NPM config:"
-                  cat ~/.npmrc
-                  echo "Checking npm whoami:"
-                  npm whoami || echo "npm whoami failed"
+            - name: Run offline tests
+              run: bun run test:offline
+            - name: Debug npm version
+              run: npm --version
             - name: Publish 🎉
-              run: |
-                  echo "Publishing with npm..."
-                  npm publish --access public
+              # --tag latest forces dist-tag bypassing semver max-version check
+              # (orphan 6.0.1 on registry would otherwise block latest assignment)
+              run: npm publish --provenance --access public --tag latest

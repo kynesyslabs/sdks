@@ -2,13 +2,12 @@ import { Transaction, parseEther } from "ethers"
 
 import { EVM } from "@/multichain/localsdk"
 import { getSampleTranfers, verifyNumberOrder } from "../utils"
+import { legacySeed } from "../utils/legacySeed"
 import { wallets } from "../utils/wallets"
 import chainProviders from "./chainProviders"
 import { Demos, prepareXMPayload, prepareXMScript } from "@/websdk"
 
 describe("EVM CHAIN TESTS", () => {
-    const rpc = "https://node2.demos.sh"
-    const demos = new Demos()
     const instance = new EVM(chainProviders.eth.mainnet)
 
     beforeAll(async () => {
@@ -16,11 +15,6 @@ describe("EVM CHAIN TESTS", () => {
         await instance.connectWallet(wallets.evm.privateKey)
 
         expect(connected).toBe(true)
-
-        await demos.connect(rpc)
-        await demos.connectWallet(
-            "polar scale globe beauty stock employ rail exercise goat into sample embark",
-        )
     })
 
     test("preparePay returns a signed transaction", async () => {
@@ -193,6 +187,13 @@ describe("EVM CHAIN TESTS", () => {
             is_evm: true,
         })
 
+        const demos = new Demos()
+        await demos.connect("https://node2.demos.sh")
+        await demos.connectWallet(
+            legacySeed(
+                "polar scale globe beauty stock employ rail exercise goat into sample embark",
+            ),
+        )
         const signedDemosTx = await prepareXMPayload(xmscript, demos)
 
         const validityData = await demos.confirm(signedDemosTx)

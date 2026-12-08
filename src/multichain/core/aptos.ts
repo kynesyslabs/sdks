@@ -13,8 +13,12 @@ import {
 import { generateSignedTransaction } from "@aptos-labs/ts-sdk";
 
 import { DefaultChain } from "./types/defaultChain"
+import { hideSecretFields } from "@/encryption/secretFields"
 import { IPayParams, XmTransactionResponse } from "./types/interfaces"
 import { required } from "./utils"
+import { InvalidChainAddressError, InvalidChainKeyError } from "./chainErrors"
+import { assertNonEmptySecret, assertPositiveIntegerAmount, assertRpcReady, rethrowChainGuard, verifyInputWithinBounds } from "./chainGuards"
+import { boundedAptosClient } from "./rpcLimits"
 import { XMScript } from "@/types"
 import { hexToUint8Array, uint8ArrayToHex } from "@/encryption/unifiedCrypto";
 
@@ -104,6 +108,22 @@ export interface AptosDefaultChain extends DefaultChain {
     waitForTransaction: (transactionHash: string) => Promise<UserTransactionResponse>
 }
 
+function assertAptosAddress(address: string): string {
+    if (typeof address !== "string" || address.trim() === "") {
+        throw new InvalidChainAddressError("aptos", "Aptos address is empty")
+    }
+    let parsed: AccountAddress
+    try {
+        parsed = AccountAddress.from(address.trim())
+    } catch {
+        throw new InvalidChainAddressError("aptos", "Aptos address is invalid")
+    }
+    if (parsed.toStringLong() === AccountAddress.ZERO.toStringLong()) {
+        throw new InvalidChainAddressError("aptos", "Aptos address is the zero address")
+    }
+    return parsed.toString()
+}
+
 /**
  * Aptos SDK implementation following official @aptos-labs/ts-sdk patterns
  */
@@ -115,17 +135,31 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
 
     constructor(rpc_url: string = "", network: Network = Network.DEVNET) {
         super(rpc_url)
+        // The connected Account holds the private key.
+        hideSecretFields(this, ["account"])
         this.name = "aptos"
         this.network = network
 
         // Initialize Aptos client with network configuration
-        const config = new AptosConfig({
-            network: this.network,
-            // If custom RPC URL provided, use it
-            ...(rpc_url && { fullnode: rpc_url })
-        })
+        const config = this.aptosConfig(rpc_url)
         this.aptos = new Aptos(config)
         this.provider = this.aptos
+    }
+
+    private aptosConfig(rpc_url: string = this.rpc_url): AptosConfig {
+        return new AptosConfig({
+            network: this.network,
+            // If custom RPC URL provided, use it. An empty URL keeps the
+            // network's default fullnode, which is how devnet is selected.
+            ...(rpc_url && { fullnode: rpc_url }),
+            client: boundedAptosClient,
+        })
+    }
+
+    private assertOnline(): void {
+        assertRpcReady("aptos", this.rpc_url, this.provider, {
+            allowMissingUrl: true,
+        })
     }
 
     /**
@@ -134,10 +168,7 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
     override setRpc(rpc_url: string): void {
         this.rpc_url = rpc_url
 
-        const config = new AptosConfig({
-            network: this.network,
-            fullnode: rpc_url
-        })
+        const config = this.aptosConfig(rpc_url)
         this.aptos = new Aptos(config)
         this.provider = this.aptos
     }
@@ -148,10 +179,7 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
     setNetwork(network: Network): void {
         this.network = network
 
-        const config = new AptosConfig({
-            network: this.network,
-            ...(this.rpc_url && { fullnode: this.rpc_url })
-        })
+        const config = this.aptosConfig(this.rpc_url)
         this.aptos = new Aptos(config)
         this.provider = this.aptos
     }
@@ -162,13 +190,17 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
      * @returns A boolean indicating whether the connection was successful
      */
     async connect(): Promise<boolean> {
+        if (!this.aptos) {
+            this.connected = false
+            return false
+        }
         try {
             // Test connection by getting ledger info
             await this.aptos.getLedgerInfo()
+            this.provider = this.aptos
             this.connected = true
             return true
         } catch (error) {
-            console.error("Failed to connect to Aptos network:", error)
             this.connected = false
             return false
         }
@@ -180,18 +212,19 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
      * @returns The Account object
      */
     async connectWallet(privateKey: string): Promise<Account> {
-        required(privateKey, "Private key is required")
+        const secret = assertNonEmptySecret("aptos", privateKey, "Aptos private key")
 
         try {
             // Create Ed25519PrivateKey from hex string
-            const privateKeyBytes = new Ed25519PrivateKey(privateKey)
+            const privateKeyBytes = new Ed25519PrivateKey(secret)
 
             // Create account from private key using official SDK method
             this.account = Account.fromPrivateKey({ privateKey: privateKeyBytes })
             this.wallet = this.account
             return this.account
         } catch (error) {
-            throw new Error(`Failed to connect wallet: ${error}`)
+            rethrowChainGuard(error)
+            throw new InvalidChainKeyError("aptos", "Aptos private key is invalid")
         }
     }
 
@@ -204,12 +237,15 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
      * @returns The balance as a string (in Octas)
      */
     async getAPTBalanceDirect(address: string): Promise<string> {
+        const accountAddress = assertAptosAddress(address)
+        this.assertOnline()
         try {
             const balance = await this.aptos.getAccountAPTAmount({
-                accountAddress: address
+                accountAddress
             })
             return balance.toString()
         } catch (error) {
+            rethrowChainGuard(error)
             throw new Error(`Failed to get APT balance: ${error}`)
         }
     }
@@ -224,13 +260,19 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
      * @returns The balance as a string
      */
     async getCoinBalanceDirect(coinType: string, address: string): Promise<string> {
+        if (typeof coinType !== "string" || coinType.trim() === "") {
+            throw new InvalidChainAddressError("aptos", "Aptos coin type is empty")
+        }
+        const accountAddress = assertAptosAddress(address)
+        this.assertOnline()
         try {
             const resource = await this.aptos.getAccountResource({
-                accountAddress: address,
-                resourceType: `0x1::coin::CoinStore<${coinType}>`
+                accountAddress,
+                resourceType: `0x1::coin::CoinStore<${coinType.trim()}>`
             })
             return (resource as any).coin.value
         } catch (error) {
+            rethrowChainGuard(error)
             throw new Error(`Failed to get coin balance: ${error}`)
         }
     }
@@ -319,7 +361,10 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
      * @returns The signed Aptos transaction as hex string
      */
     async preparePay(receiver: string, amount: string): Promise<string> {
+        const destination = assertAptosAddress(receiver)
+        const octas = assertPositiveIntegerAmount("aptos", amount, "APT amount")
         required(this.account, "[Core] Wallet not connected")
+        this.assertOnline()
 
         try {
             // INFO: Construct the transaction
@@ -328,13 +373,14 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
                 data: {
                     function: "0x1::coin::transfer",
                     typeArguments: ["0x1::aptos_coin::AptosCoin"],
-                    functionArguments: [receiver, amount]
+                    functionArguments: [destination, octas]
                 }
             })
 
             // INFO: Sign the transaction
             return this.signTransaction(transaction)
         } catch (error) {
+            rethrowChainGuard(error)
             throw new Error(`Failed to prepare payment: ${error}`)
         }
     }
@@ -364,6 +410,7 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
      */
     async getEmptyTransaction(): Promise<SimpleTransaction> {
         required(this.account, "Wallet not connected")
+        this.assertOnline()
 
         return await this.aptos.transaction.build.simple({
             sender: this.account.accountAddress,
@@ -430,6 +477,7 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
         signature: string,
         publicKey: string
     ): Promise<boolean> {
+        if (!verifyInputWithinBounds(message, signature, publicKey)) return false
         try {
             const publicKeyBytes = hexToUint8Array(publicKey)
             const signatureBytes = hexToUint8Array(signature)
@@ -511,14 +559,15 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
         args: any[],
         typeArguments: string[] = []
     ): Promise<any> {
+        const module = assertAptosAddress(moduleAddress)
+        if (typeof moduleName !== "string" || moduleName.trim() === "" || typeof functionName !== "string" || functionName.trim() === "") {
+            throw new InvalidChainAddressError("aptos", "Aptos module or function name is empty")
+        }
+        this.assertOnline()
         try {
-            // Validate module address format
-            if (!this.isAddress(moduleAddress)) {
-                throw new Error(`Invalid module address format: ${moduleAddress}`)
-            }
 
             // Build the view function payload with proper typing
-            const fullFunctionName = `${moduleAddress}::${moduleName}::${functionName}` as `${string}::${string}::${string}`
+            const fullFunctionName = `${module}::${moduleName.trim()}::${functionName.trim()}` as `${string}::${string}::${string}`
 
             const payload = {
                 function: fullFunctionName,
@@ -529,6 +578,7 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
             const result = await this.aptos.view({ payload })
             return result
         } catch (error: any) {
+            rethrowChainGuard(error)
             // Enhanced error handling for Move-specific errors
             const errorMsg = error?.message || error?.toString() || 'Unknown error'
 
@@ -563,6 +613,10 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
         args: any[],
         typeArguments: string[] = []
     ): Promise<XMScript> {
+        assertAptosAddress(moduleAddress)
+        if (typeof moduleName !== "string" || moduleName.trim() === "" || typeof functionName !== "string" || functionName.trim() === "") {
+            throw new InvalidChainAddressError("aptos", "Aptos module or function name is empty")
+        }
         const subchain = this.network === Network.MAINNET ? "mainnet" :
             this.network === Network.TESTNET ? "testnet" : "devnet"
         return {
@@ -608,7 +662,12 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
         args: any[],
         typeArguments: string[] = []
     ): Promise<XMScript> {
+        assertAptosAddress(moduleAddress)
+        if (typeof moduleName !== "string" || moduleName.trim() === "" || typeof functionName !== "string" || functionName.trim() === "") {
+            throw new InvalidChainAddressError("aptos", "Aptos module or function name is empty")
+        }
         required(this.account, "Wallet not connected")
+        this.assertOnline()
 
         try {
             const transaction = await this.aptos.transaction.build.simple({
@@ -641,6 +700,7 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
                 operations_order: ["aptos_contract_write"]
             }
         } catch (error) {
+            rethrowChainGuard(error)
             throw new Error(`Failed to prepare contract write transaction: ${error}`)
         }
     }
@@ -652,11 +712,16 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
      * @returns The transaction response
      */
     async waitForTransaction(transactionHash: string): Promise<UserTransactionResponse> {
+        if (typeof transactionHash !== "string" || transactionHash.trim() === "") {
+            throw new InvalidChainAddressError("aptos", "Aptos transaction hash is empty")
+        }
+        this.assertOnline()
         try {
             return await this.aptos.waitForTransaction({
-                transactionHash
+                transactionHash: transactionHash.trim()
             }) as UserTransactionResponse
         } catch (error) {
+            rethrowChainGuard(error)
             throw new Error(`Failed to wait for transaction: ${error}`)
         }
     }

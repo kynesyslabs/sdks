@@ -1,10 +1,11 @@
 import { Demos } from "@/websdk"
 import { Identities } from "@/abstraction"
+import { legacySeed } from "../utils/legacySeed"
 
 describe("Web2 Identities", () => {
     // const rpc = "http://node2.demos.sh:53560"
-    const rpc = "https://node2.demos.sh"
     // const rpc = "https://node2.demos.sh"
+    const rpc = "http://localhost:53550"
 
     const demos = new Demos()
     const identities = new Identities()
@@ -13,12 +14,15 @@ describe("Web2 Identities", () => {
         await demos.connect(rpc)
         const mnemonic =
             "polar scale globe beauty stock employ rail exercise goat into sample embark"
-        await demos.connectWallet(mnemonic)
+        await demos.connectWallet(legacySeed(mnemonic))
     })
 
     test.skip("Create Web2 Proof Payload", async () => {
         const identities = new Identities()
-        const payload = await identities.createWeb2ProofPayload(demos)
+        const payload = await identities.createWeb2ProofPayload(demos, {
+            context: "twitter",
+            username: "cwilvxi",
+        })
         console.log(payload)
     })
 
@@ -29,7 +33,7 @@ describe("Web2 Identities", () => {
         console.log(res)
     })
 
-    test.skip("Remove Twitter Identity", async () => {
+    test.only("Remove Twitter Identity", async () => {
         const payload = {
             context: "twitter",
             username: "cwilvxi",

@@ -7,7 +7,7 @@ import {
 } from "@/types"
 import { DemosWorkOutputKey } from "@/types/demoswork"
 import { Operand } from "@/types/demoswork/steps"
-import { DemosWorkOperation } from ".."
+import { DemosWorkOperation } from "../index.js"
 
 export class ConditionalOperation extends DemosWorkOperation {
     override type: OperationType = "conditional"
@@ -68,7 +68,6 @@ export class ConditionalOperation extends DemosWorkOperation {
         for (const work of condition.work.values()) {
             this.addWork(work)
         }
-        delete condition.work
 
         const entry = {
             operator: condition.operator,

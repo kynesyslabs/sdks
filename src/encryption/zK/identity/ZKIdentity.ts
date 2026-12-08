@@ -11,6 +11,8 @@
 
 import * as CommitmentService from './CommitmentService'
 import * as ProofGenerator from './ProofGenerator'
+import { ZK_ATTESTATION_CONTEXT } from './attestationContext'
+import { hideSecretFields, INSPECT_CUSTOM, redactedInspect } from '../../secretFields'
 
 export interface IdentityCommitmentPayload {
     commitment_hash: string
@@ -24,6 +26,110 @@ export interface IdentityAttestationPayload {
     proof: ProofGenerator.ZKProof
     public_signals: string[]
     provider: string
+}
+
+const ZK_RPC_TIMEOUT_MS = 10_000
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isSiblingList(value: unknown): value is Array<Array<string | number>> {
+    return (
+        Array.isArray(value) &&
+        value.every(
+            row =>
+                Array.isArray(row) &&
+                row.every(item => typeof item === 'string' || typeof item === 'number'),
+        )
+    )
+}
+
+function isPathIndices(value: unknown): value is number[] {
+    return (
+        Array.isArray(value) &&
+        value.every(index => typeof index === 'number' && Number.isInteger(index))
+    )
+}
+
+/**
+ * Fetch one ZK RPC URL and return its JSON body.
+ * A timeout, a non-2xx status, or a body that is not JSON fails closed.
+ */
+async function fetchZkJson(url: string): Promise<unknown> {
+    let response: Response
+    try {
+        response = await fetch(url, { signal: AbortSignal.timeout(ZK_RPC_TIMEOUT_MS) })
+    } catch (error) {
+        const timedOut =
+            error instanceof Error &&
+            (error.name === 'TimeoutError' || error.name === 'AbortError')
+        if (timedOut) {
+            throw new Error(`ZK identity request timed out after ${ZK_RPC_TIMEOUT_MS}ms`)
+        }
+        throw error
+    }
+
+    if (!response.ok) {
+        throw new Error(`ZK identity request failed (${response.status})`)
+    }
+
+    try {
+        return await response.json()
+    } catch {
+        throw new Error('ZK identity response was not JSON')
+    }
+}
+
+function merkleProofFromResponse(
+    body: unknown,
+    commitment: string,
+): ProofGenerator.MerkleProof {
+    const proof = isRecord(body) && isRecord(body.proof) ? body.proof : null
+    const siblings = proof?.siblings
+    if (!isSiblingList(siblings)) {
+        throw new Error('Merkle proof response is missing proof.siblings')
+    }
+
+    const pathIndices = proof?.pathIndices
+    if (!isPathIndices(pathIndices) || pathIndices.length !== siblings.length) {
+        throw new Error('Merkle proof response is missing proof.pathIndices')
+    }
+
+    const root = proof?.root
+    if (typeof root !== 'string' || root.length === 0) {
+        throw new Error('Merkle proof response is missing proof.root')
+    }
+
+    const leaf = proof?.leaf
+    if (leaf !== undefined && typeof leaf !== 'string') {
+        throw new Error('Merkle proof response has an invalid proof.leaf')
+    }
+
+    return {
+        siblings: siblings.map(row => row.map(String)),
+        pathIndices,
+        root,
+        leaf: typeof leaf === 'string' && leaf.length > 0 ? leaf : commitment,
+    }
+}
+
+function merkleRootFromResponse(body: unknown): string {
+    if (!isRecord(body) || typeof body.rootHash !== 'string' || body.rootHash.length === 0) {
+        throw new Error('Merkle root response is missing rootHash')
+    }
+    return body.rootHash
+}
+
+function assertNullifierFresh(body: unknown, context: string): void {
+    if (!isRecord(body) || typeof body.used !== 'boolean') {
+        throw new Error('Nullifier response is missing used')
+    }
+    if (body.used) {
+        throw new Error(
+            `Nullifier already used for context "${context}". Each identity can only attest once per context.`,
+        )
+    }
 }
 
 /**
@@ -61,8 +167,18 @@ export class ZKIdentity {
      * If lost, you cannot create attestations for this commitment.
      */
     constructor(providerId: string, secret?: string) {
+        hideSecretFields(this, ['secret'])
         this.providerId = providerId
         this.secret = secret || CommitmentService.generateSecret()
+    }
+
+    /** Serialises without the secret. Use export() for a backup that includes it. */
+    toJSON() {
+        return { providerId: this.providerId }
+    }
+
+    [INSPECT_CUSTOM]() {
+        return redactedInspect('ZKIdentity', this.toJSON())
     }
 
     /**
@@ -126,61 +242,39 @@ export class ZKIdentity {
      * without revealing which one. Uses ZK-SNARKs for privacy.
      *
      * @param rpcUrl - Node RPC URL
-     * @param context - Context string for this attestation (e.g., "dao_vote_123")
+     * @param context - Context to prove under. Defaults to
+     *   `ZK_ATTESTATION_CONTEXT`, the only one nodes accept: any other
+     *   context would mint a fresh nullifier, and points, for the same
+     *   identity.
      * @returns Attestation transaction payload
      *
      * NOTE: Each context can only be used once per identity (nullifier prevents reuse)
      */
     async createAttestationTransaction(
         rpcUrl: string,
-        context: string,
+        context: string = ZK_ATTESTATION_CONTEXT,
     ): Promise<IdentityAttestationPayload> {
         // 1. Check if commitment exists in Merkle tree
         const commitment = this.getCommitment()
 
         // 2. Fetch Merkle proof for our commitment
-        const proofResponse = await fetch(`${rpcUrl}/zk/merkle/proof/${commitment}`)
-
-        if (!proofResponse.ok) {
-            const error = await proofResponse.json()
-            throw new Error(
-                `Failed to get Merkle proof: ${error.error || 'Unknown error'}`,
-            )
-        }
-
-        const proofData = await proofResponse.json()
-        const merkleProof: ProofGenerator.MerkleProof = {
-            siblings: proofData.proof.siblings,
-            pathIndices: proofData.proof.pathIndices,
-            root: proofData.proof.root,
-            leaf: proofData.proof.leaf || commitment,
-        }
+        const proofData = await fetchZkJson(`${rpcUrl}/zk/merkle/proof/${commitment}`)
+        const merkleProof = merkleProofFromResponse(proofData, commitment)
 
         // 3. Fetch current Merkle root
-        const rootResponse = await fetch(`${rpcUrl}/zk/merkle-root`)
+        const rootData = await fetchZkJson(`${rpcUrl}/zk/merkle-root`)
+        const merkleRoot = merkleRootFromResponse(rootData)
 
-        if (!rootResponse.ok) {
-            throw new Error('Failed to get Merkle root')
-        }
-
-        const rootData = await rootResponse.json()
-        const merkleRoot = rootData.rootHash
-
-        // 4. Check if nullifier has been used for this context
-        const nullifier = CommitmentService.generateNullifier(
+        // 4. Check if nullifier has been used for this context.
+        // A non-2xx or unreadable body fails closed: skipping the check would
+        // let an already-used nullifier through.
+        const nullifier = CommitmentService.generateAttestationNullifier(
             this.providerId,
+            this.secret,
             context,
         )
-        const nullifierResponse = await fetch(`${rpcUrl}/zk/nullifier/${nullifier}`)
-
-        if (nullifierResponse.ok) {
-            const nullifierData = await nullifierResponse.json()
-            if (nullifierData.used) {
-                throw new Error(
-                    `Nullifier already used for context "${context}". Each identity can only attest once per context.`,
-                )
-            }
-        }
+        const nullifierData = await fetchZkJson(`${rpcUrl}/zk/nullifier/${nullifier}`)
+        assertNullifierFresh(nullifierData, context)
 
         // 5. Generate ZK proof
         const { proof, publicSignals } =
@@ -195,7 +289,7 @@ export class ZKIdentity {
         // 6. Create attestation payload
         const payload: IdentityAttestationPayload = {
             nullifier_hash: publicSignals[0],
-            merkle_root: publicSignals[1],
+            merkle_root: publicSignals[2],
             proof,
             public_signals: publicSignals,
             provider: this.getProvider(),

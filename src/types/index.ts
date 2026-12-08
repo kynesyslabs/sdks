@@ -30,6 +30,8 @@ export {
 // Export all specific transaction types
 export {
     L2PSTransaction,
+    type L2PSTransferSettlement,
+    type L2PSInnerSendPayload,
     Web2Transaction,
     CrosschainTransaction,
     NativeTransaction,
@@ -54,7 +56,28 @@ export {
     // REVIEW: DEM-481 - Pin expiration extension
     isIPFSExtendPinPayload,
     isIPFSPayload,
-} from "./blockchain/TransactionSubtypes"
+    // Validator staking (Phase 0 / upgradable_network)
+    ValidatorStakeTransaction,
+    ValidatorStakePayload,
+    ValidatorUnstakeTransaction,
+    ValidatorUnstakePayload,
+    ValidatorExitTransaction,
+    ValidatorExitPayload,
+    ValidatorChallengeTransaction,
+    ValidatorChallengePayload,
+    ValidatorNftProof,
+    // Stackable-genesis governance (Phase 1 / upgradable_network)
+    NetworkUpgradeTransaction,
+    NetworkUpgradePayload,
+    NetworkUpgradeVoteTransaction,
+    NetworkUpgradeVotePayload,
+    // Atomic DemosWork
+    AtomicWorkTransaction,
+    type AtomicWorkTransactionContent,
+    type AtomicWorkPayload,
+    type AtomicWorkEdit,
+    type AtomicWorkTransfer,
+} from "./blockchain/TransactionSubtypes/index.js"
 
 // L2PSEncryptedPayload removed to avoid circular dependency - import directly from @/l2ps
 
@@ -176,10 +199,29 @@ export {
     GCREditNonce,
     GCREditSubnetsTx,
     GCREditStorageProgram,
+    GCREditValidatorStake,
+    GCREditNetworkUpgrade,
+    GCREditNetworkUpgradeVote,
+    GCREditResourceSlot,
+    GCREditWorkAttempt,
+    GCREditStoragePut,
     Web2GCRData,
     XmGCRData,
     XmGCRIdentityData,
 } from "./blockchain/GCREdit"
+export {
+    type ValidatorInfo,
+    type ValidatorStatus,
+} from "./validator/ValidatorTypes"
+export {
+    type NetworkParameters,
+    type NetworkParameterKey,
+    type NetworkUpgradeProposal,
+    type ProposalStatus,
+    type ProposalVoteInfo,
+} from "./blockchain/NetworkParameters"
+// Answer types of the finality and storage proof reads (types only).
+export * from "./blockchain/finality"
 export { BridgeTradePayload } from "./bridge/bridgeTradePayload"
 export {
     ChainProviders,
@@ -271,4 +313,4 @@ export {
     validateTokenCreationParams,
     applyMutations,
     hasPermission,
-} from "./token"
+} from "./token/index.js"

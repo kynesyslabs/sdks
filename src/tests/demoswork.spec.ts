@@ -9,7 +9,7 @@ import {
     prepareWeb2Step,
     prepareXMStep,
 } from "@/demoswork"
-import createTestScript from "@/demoswork/utils/createTestWorkScript"
+import createTestScript from "@/tests/utils/createTestWorkScript"
 import { EVM } from "@/multichain/websdk"
 import pprint from "@/utils/pprint"
 import { Demos, DemosWebAuth } from "@/websdk"
@@ -108,6 +108,13 @@ describe("Demos Workflow", () => {
     })
 
     test.only("conditional", async () => {
+        const memberApiKey = process.env.DEMOSWORK_MEMBER_API_KEY?.trim()
+        if (!memberApiKey) {
+            throw new Error(
+                "DEMOSWORK_MEMBER_API_KEY is unset. This networked spec needs it for the member API call.",
+            )
+        }
+
         // Web2 step to do a GET API call
         const address = "0x8A6575025DE23CB2DcB0fE679E588da9fE62f3B6"
         const isMember = prepareWeb2Step({
@@ -118,7 +125,7 @@ describe("Demos Workflow", () => {
 
         // Web2 step to do a POST API call
         const addMember = prepareWeb2Step({
-            url: `https://api.[redacted].com/v1/eth_sepolia/address/${address}?key=ckey_5a044cf0034a43089e6b308b023`,
+            url: `https://api.[redacted].com/v1/eth_sepolia/address/${address}?key=${memberApiKey}`,
             method: "POST",
         })
 

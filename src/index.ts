@@ -4,6 +4,8 @@ export * as types from "./types"
 export * as encryption from "./encryption"
 export * as utils from "./utils"
 
+export * as denomination from "./denomination"
+
 //  Specific features of the SDK
 export * as xmlocalsdk from "./multichain/localsdk"
 export * as xmwebsdk from "./multichain/websdk"

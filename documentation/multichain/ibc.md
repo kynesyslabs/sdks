@@ -26,14 +26,15 @@ await instance.connectWallet(mnemonic, {
     prefix: "stars",
     gasPrice: "0.012ustars",
 })
+```
 
 Or
 
+```ts
 await instance.connectWallet(mnemonic, {
     prefix: "cosmos",
     gasPrice: "0",
 })
-
 ```
 
 When connecting your wallet, you also need to specify the address prefix for your chain and the gas price to be used when creating transactions.
@@ -87,16 +88,12 @@ await instance.disconnect()
 ## Signing a message
 
 ```ts
-await instance.signMessage(message: string)
-
-await instance.signMessage(message: string, {
-                          privateKey: string,
-                      })
-
-`privateKey` is the private key of that wallet address, which is used to connect the wallet
-
-returns signature: string
+const signature = await instance.signMessage("message to sign", {
+    privateKey: mnemonic,
+})
 ```
+
+`privateKey` is the wallet mnemonic or hex private key. The method returns a string of the form `<signature>|<publicKey>`.
 
 ## Verifying a message
 

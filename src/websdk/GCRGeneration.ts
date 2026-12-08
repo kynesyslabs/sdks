@@ -2,11 +2,14 @@ import {
     GCREdit,
     GCREditIdentity,
     GCREditStorageProgram,
+    GCREditValidatorStake,
     Web2TLSNGCRData,
     Web2GCRData,
 } from "@/types/blockchain/GCREdit"
 import {
     IdentityPayload,
+    IdentityAttestationPayload,
+    IdentityCommitmentPayload,
     InferFromSignaturePayload,
     TelegramSignedAttestation,
     Web2CoreTargetIdentityPayload,
@@ -15,10 +18,51 @@ import {
 import { Hashing } from "@/encryption/Hashing"
 import { INativePayload } from "@/types/native"
 import { Transaction, TransactionContent } from "@/types/blockchain/Transaction"
+import type { ValidatorNftProof } from "@/types/blockchain/TransactionSubtypes/ValidatorStakeTransaction"
 import {
     StorageProgramPayload,
     STORAGE_PROGRAM_CONSTANTS,
 } from "@/types/blockchain/TransactionSubtypes/StorageProgramTransaction"
+import { OS_PER_DEM } from "@/denomination"
+import { validateEd25519Address } from "@/utils"
+
+const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{32,88}$/
+// The node derives the evict edit from this same pattern, so the SDK must not
+// be stricter or looser than it about the challenged address.
+const ED25519_HEX = /^(0x)?[0-9a-fA-F]{64}$/
+
+/** Whether `value` is a base58 string of Solana address or signature length. */
+export function isSolanaBase58(value: unknown): value is string {
+    return typeof value === "string" && BASE58.test(value)
+}
+
+/** Types that ship no gas edit on any network. */
+const ALWAYS_GASLESS_TX_TYPES: ReadonlySet<string> = new Set([
+    "identity",
+    "d402_payment",
+])
+
+/** Validator seat transactions; they pay no gas under `nftValidatorGating`. */
+export const VALIDATOR_SEAT_TX_TYPES: ReadonlySet<string> = new Set([
+    "validatorStake",
+    "validatorUnstake",
+    "validatorExit",
+    "validatorChallenge",
+])
+
+/** Network rules edit generation depends on, read from `getNetworkInfo().forks`. */
+export interface GCRGenerationOptions {
+    /** `nftValidatorGating` is active: seats are NFT-backed and seat txs are gasless. */
+    nftValidatorGating?: boolean
+}
+
+/** Whether a transaction of `type` ships no gas edit. Mirrors the node's rule. */
+export function isGaslessTxType(type: string, nftValidatorGating = false): boolean {
+    return (
+        ALWAYS_GASLESS_TX_TYPES.has(type) ||
+        (nftValidatorGating && VALIDATOR_SEAT_TX_TYPES.has(type))
+    )
+}
 
 /**
  * This class is responsible for generating the GCREdit for a transaction and is used
@@ -26,10 +70,53 @@ import {
  * Note that the node will be responsible for checking if the gas can be paid.
  */
 export class GCRGeneration {
+    /** The three base58 fields of an NFT proof, or a throw naming the bad one. */
+    private static requireNftProof(raw: unknown): ValidatorNftProof {
+        if (raw === null || typeof raw !== "object") {
+            throw new Error("[GCRGeneration] validatorStake.nft must be an object")
+        }
+        const nft = raw as Record<string, unknown>
+        for (const key of ["mint", "owner", "proofTx"] as const) {
+            if (!isSolanaBase58(nft[key])) {
+                throw new Error(
+                    `[GCRGeneration] validatorStake.nft.${key} must be a base58 string`,
+                )
+            }
+        }
+        return {
+            mint: nft.mint as string,
+            owner: nft.owner as string,
+            proofTx: nft.proofTx as string,
+        }
+    }
+
+    // Fail-fast payload extractor — throws explicitly instead of silently
+    // defaulting missing/wrong-typed fields, which can flip semantics
+    // (e.g. a vote without `approve` would become an implicit reject).
+    private static requirePayload<T>(
+        content: TransactionContent,
+        expectedType: TransactionContent["type"],
+    ): T {
+        const tuple = content.data as unknown
+        if (
+            !Array.isArray(tuple) ||
+            tuple[0] !== expectedType ||
+            tuple[1] == null ||
+            typeof tuple[1] !== "object"
+        ) {
+            throw new Error(
+                `[GCRGeneration] Invalid payload for ${expectedType} transaction`,
+            )
+        }
+        return tuple[1] as T
+    }
+
     static async generate(
         tx: Transaction,
         isRollback: boolean = false,
+        options: GCRGenerationOptions = {},
     ): Promise<GCREdit[]> {
+        const nftGating = options.nftValidatorGating === true
         const gcrEdits: GCREdit[] = []
         const { content } = tx
 
@@ -75,17 +162,197 @@ export class GCRGeneration {
                 gcrEdits.push(...storageProgramEdits)
                 break
             }
+            // Phase 0 staking — synthesize a GCREditValidatorStake from
+            // the tx payload. Server-side handleStakingTx still validates
+            // policy (sender is validator, lock elapsed, etc.) but does
+            // NOT mutate gcr_edits — this generator runs identically on
+            // both sides so the hash comparison in handleValidateTransaction
+            // matches.
+            case "validatorStake": {
+                const p = this.requirePayload<{
+                    amount: string
+                    connectionUrl: string
+                    nft?: ValidatorNftProof
+                }>(content, "validatorStake")
+                if (typeof p.amount !== "string" || !/^\d+$/.test(p.amount)) {
+                    throw new Error(
+                        "[GCRGeneration] validatorStake.amount must be a non-negative bigint string",
+                    )
+                }
+                if (typeof p.connectionUrl !== "string") {
+                    throw new Error(
+                        "[GCRGeneration] validatorStake.connectionUrl must be a string",
+                    )
+                }
+                const edit: GCREditValidatorStake = {
+                    type: "validatorStake",
+                    isRollback,
+                    account: content.from_ed25519_address,
+                    operation: "stake",
+                    amount: p.amount,
+                    connectionUrl: p.connectionUrl,
+                    txhash: tx.hash,
+                }
+                // Before the fork the node reads no proof, so none may reach the edit.
+                if (nftGating && p.nft !== undefined) {
+                    edit.nft = this.requireNftProof(p.nft)
+                }
+                gcrEdits.push(edit)
+                break
+            }
+            case "validatorChallenge": {
+                // The type does not exist before the fork; it gets only the
+                // universal edits, as every unknown type does.
+                if (!nftGating) break
+                const p = this.requirePayload<{
+                    validator: string
+                    evidenceTx: string
+                    proofTx: string
+                }>(content, "validatorChallenge")
+                if (
+                    typeof p.validator !== "string" ||
+                    !ED25519_HEX.test(p.validator)
+                ) {
+                    throw new Error(
+                        "[GCRGeneration] validatorChallenge.validator must be an ed25519 address",
+                    )
+                }
+                if (!isSolanaBase58(p.evidenceTx)) {
+                    throw new Error(
+                        "[GCRGeneration] validatorChallenge.evidenceTx must be a base58 signature",
+                    )
+                }
+                if (!isSolanaBase58(p.proofTx)) {
+                    throw new Error(
+                        "[GCRGeneration] validatorChallenge.proofTx must be a base58 signature",
+                    )
+                }
+                gcrEdits.push({
+                    type: "validatorStake",
+                    isRollback,
+                    account: p.validator,
+                    operation: "evict",
+                    amount: "0",
+                    evidenceTx: p.evidenceTx,
+                    proofTx: p.proofTx,
+                    txhash: tx.hash,
+                })
+                break
+            }
+            case "validatorUnstake": {
+                gcrEdits.push({
+                    type: "validatorStake",
+                    isRollback,
+                    account: content.from_ed25519_address,
+                    operation: "unstake",
+                    amount: "0",
+                    txhash: tx.hash,
+                })
+                break
+            }
+            case "validatorExit": {
+                gcrEdits.push({
+                    type: "validatorStake",
+                    isRollback,
+                    account: content.from_ed25519_address,
+                    operation: "exit",
+                    amount: "0",
+                    txhash: tx.hash,
+                })
+                break
+            }
+            // Phase 1 governance — proposal + vote. Server-derived
+            // fields (version, snapshotBlock, tallyBlock, weight,
+            // blockNumber) are filled at apply time by
+            // GCRNetworkUpgradeRoutines so the edit shape stays
+            // deterministic from tx content alone.
+            case "networkUpgrade": {
+                const p = this.requirePayload<{
+                    proposalId: string
+                    proposedParameters: Record<string, unknown>
+                    rationale: string
+                    effectiveAtBlock: number
+                }>(content, "networkUpgrade")
+                if (typeof p.proposalId !== "string" || !p.proposalId) {
+                    throw new Error(
+                        "[GCRGeneration] networkUpgrade.proposalId must be a non-empty string",
+                    )
+                }
+                if (
+                    typeof p.proposedParameters !== "object" ||
+                    p.proposedParameters === null ||
+                    Array.isArray(p.proposedParameters)
+                ) {
+                    throw new Error(
+                        "[GCRGeneration] networkUpgrade.proposedParameters must be a plain object",
+                    )
+                }
+                if (typeof p.rationale !== "string") {
+                    throw new Error(
+                        "[GCRGeneration] networkUpgrade.rationale must be a string",
+                    )
+                }
+                if (
+                    typeof p.effectiveAtBlock !== "number" ||
+                    !Number.isInteger(p.effectiveAtBlock) ||
+                    p.effectiveAtBlock < 0
+                ) {
+                    throw new Error(
+                        "[GCRGeneration] networkUpgrade.effectiveAtBlock must be a non-negative integer",
+                    )
+                }
+                gcrEdits.push({
+                    type: "networkUpgrade",
+                    isRollback,
+                    account: content.from_ed25519_address,
+                    proposalId: p.proposalId,
+                    proposedParameters: p.proposedParameters,
+                    rationale: p.rationale,
+                    effectiveAtBlock: p.effectiveAtBlock,
+                    txhash: tx.hash,
+                })
+                break
+            }
+            case "networkUpgradeVote": {
+                const p = this.requirePayload<{
+                    proposalId: string
+                    approve: boolean
+                }>(content, "networkUpgradeVote")
+                if (typeof p.proposalId !== "string" || !p.proposalId) {
+                    throw new Error(
+                        "[GCRGeneration] networkUpgradeVote.proposalId must be a non-empty string",
+                    )
+                }
+                if (typeof p.approve !== "boolean") {
+                    throw new Error(
+                        "[GCRGeneration] networkUpgradeVote.approve must be a boolean",
+                    )
+                }
+                gcrEdits.push({
+                    type: "networkUpgradeVote",
+                    isRollback,
+                    account: content.from_ed25519_address,
+                    proposalId: p.proposalId,
+                    approve: p.approve,
+                    txhash: tx.hash,
+                })
+                break
+            }
+            case "atomicWork": {
+                gcrEdits.push(
+                    ...this.atomicWorkEdits(tx, isRollback),
+                )
+                break
+            }
         }
 
         // SECTION Operations valid for all tx types
 
         // Add gas operation edit with check for availability of gas amount in the sender's balance
         nonceEdits: try {
-            // INFO: Skip gas for identity and D402 payments (gasless/sponsored transactions)
-            if (
-                content.type === "identity" ||
-                content.type === "d402_payment"
-            ) {
+            // INFO: Skip gas for identity and D402 payments (gasless/sponsored
+            // transactions), and for validator seat txs under nftValidatorGating
+            if (isGaslessTxType(content.type, nftGating)) {
                 break nonceEdits
             }
 
@@ -120,6 +387,76 @@ export class GCRGeneration {
         }
 
         return gcrEdits
+    }
+
+    private static readonly ATOMIC_WORK_EDIT_TYPES = new Set([
+        "work-attempt",
+        "resource-slot-cas",
+        "storage-program-put",
+    ])
+
+    /**
+     * The edits of one Work, taken from the signed payload in order, with the
+     * sender's transfers placed right after the attempt. Only Work edit kinds
+     * are accepted from the payload: anything else (a balance credit, say)
+     * would let a sender sign state changes the Work itself does not own.
+     */
+    private static atomicWorkEdits(
+        tx: Transaction,
+        isRollback: boolean,
+    ): GCREdit[] {
+        const payload = this.requirePayload<{
+            edits: unknown
+            transfers?: unknown
+        }>(tx.content, "atomicWork")
+        if (!Array.isArray(payload.edits) || payload.edits.length === 0) {
+            throw new TypeError("[GCRGeneration] atomicWork.edits must be a non-empty array")
+        }
+        const transfers = payload.transfers ?? []
+        if (!Array.isArray(transfers)) {
+            throw new TypeError("[GCRGeneration] atomicWork.transfers must be an array")
+        }
+
+        const transferEdits: GCREdit[] = []
+        for (const t of transfers as { to?: unknown; amount?: unknown }[]) {
+            // The recipient becomes the key of a balance credit, so anything
+            // that is not an account address would park the funds where no
+            // wallet can reach them. Same rule as a transaction's own `to`.
+            if (typeof t?.to !== "string" || !validateEd25519Address(t.to)) {
+                throw new Error(
+                    "[GCRGeneration] atomicWork transfer recipient must be a 0x-prefixed 32-byte hex address",
+                )
+            }
+            if (typeof t.amount !== "string" || !/^[1-9]\d*$/.test(t.amount)) {
+                throw new Error(
+                    "[GCRGeneration] atomicWork transfer amount must be a positive integer string",
+                )
+            }
+            const base = { type: "balance", isRollback, txhash: tx.hash, amount: t.amount }
+            transferEdits.push(
+                { ...base, operation: "remove", account: tx.content.from_ed25519_address } as GCREdit,
+                { ...base, operation: "add", account: t.to } as GCREdit,
+            )
+        }
+
+        // The attempt leads: the single-winner ledger is keyed on it, and the
+        // transfers are placed right after it.
+        if ((payload.edits[0] as { type?: unknown })?.type !== "work-attempt") {
+            throw new Error("[GCRGeneration] atomicWork.edits must start with its work-attempt")
+        }
+
+        const out: GCREdit[] = []
+        payload.edits.forEach((raw, i) => {
+            const edit = raw as { type?: unknown }
+            if (typeof edit?.type !== "string" || !this.ATOMIC_WORK_EDIT_TYPES.has(edit.type)) {
+                throw new Error(
+                    `[GCRGeneration] atomicWork.edits[${i}] is not a Work edit`,
+                )
+            }
+            out.push({ ...(raw as object), isRollback, txhash: tx.hash } as GCREdit)
+            if (i === 0) out.push(...transferEdits)
+        })
+        return out
     }
 
     public static async createGasEdit(
@@ -290,14 +627,13 @@ export class HandleIdentityOperations {
         const identityPayloadData: ["identity", IdentityPayload] = tx.content
             .data as ["identity", IdentityPayload]
         const identityPayload: IdentityPayload = identityPayloadData[1]
+        const operation = this.getIdentityOperation(identityPayload.method)
 
         // INFO: Create the GCR edit skeleton
         const edit: GCREditIdentity = {
             account: tx.content.from_ed25519_address,
             type: "identity",
-            operation: identityPayload.method.endsWith("assign")
-                ? "add"
-                : "remove",
+            operation,
             txhash: tx.hash,
             isRollback: false,
             context: identityPayload.context,
@@ -355,7 +691,7 @@ export class HandleIdentityOperations {
                         username: payload.username,
                         userId: payload.userId,
                         proof: payload.proof,
-                        proofHash: Hashing.sha256(proofString),
+                        proofHash: Hashing.sha256(proofString, "raw"),
                         timestamp: tx.content.timestamp,
                     },
                 } as Web2GCRData
@@ -409,7 +745,7 @@ export class HandleIdentityOperations {
                         username: payload.username,
                         userId: payload.userId,
                         proof: proofString,
-                        proofHash: Hashing.sha256(proofString),
+                        proofHash: Hashing.sha256(proofString, "raw"),
                         recvHash: payload.recvHash,
                         proofRanges: payload.proofRanges,
                         revealedRecv: payload.revealedRecv,
@@ -418,6 +754,25 @@ export class HandleIdentityOperations {
                 }
                 edit.data = tlsnData
                 edit.referralCode = payload.referralCode
+                break
+            }
+
+            case "zk_commitmentadd": {
+                edit.data = (
+                    identityPayload.payload as IdentityCommitmentPayload[]
+                ).map(payload => ({
+                    ...payload,
+                    timestamp: payload.timestamp ?? tx.content.timestamp,
+                }))
+                break
+            }
+
+            case "zk_attestationadd": {
+                edit.data = (
+                    identityPayload.payload as IdentityAttestationPayload[]
+                ).map(payload => ({
+                    ...payload,
+                }))
                 break
             }
 
@@ -446,6 +801,40 @@ export class HandleIdentityOperations {
         edits.push(edit)
 
         return edits
+    }
+
+    private static getIdentityOperation(
+        method: IdentityPayload["method"],
+    ): GCREditIdentity["operation"] {
+        switch (method) {
+            case "zk_commitmentadd":
+            case "zk_attestationadd":
+                return method
+            case "xm_identity_assign":
+            case "web2_identity_assign":
+            case "pqc_identity_assign":
+            case "ud_identity_assign":
+            case "nomis_identity_assign":
+            case "humanpassport_identity_assign":
+            case "ethos_identity_assign":
+            case "tlsn_identity_assign":
+                return "add"
+            case "xm_identity_remove":
+            case "web2_identity_remove":
+            case "pqc_identity_remove":
+            case "ud_identity_remove":
+            case "nomis_identity_remove":
+            case "humanpassport_identity_remove":
+            case "ethos_identity_remove":
+            case "tlsn_identity_remove":
+                return "remove"
+            default: {
+                const _exhaustiveCheck: never = method
+                throw new Error(
+                    `Unknown identity operation: ${_exhaustiveCheck as string}`,
+                )
+            }
+        }
     }
 }
 
@@ -511,14 +900,30 @@ export class HandleD402Operations {
  * - WRITE_STORAGE: Updates storage + burns additional fee based on size delta
  * - UPDATE_ACCESS_CONTROL: Updates ACL (no fee)
  * - DELETE_STORAGE_PROGRAM: Soft deletes (no fee)
+ * - SET_FIELD / SET_ITEM / APPEND_ITEM: Updates one field + burns a fee priced
+ *   from the written field and value
+ * - DELETE_FIELD / DELETE_ITEM: Removes one field or array item (no fee)
  */
 export class HandleStorageProgramOperations {
     /**
-     * Calculate the storage fee based on data size
-     * Pricing: 1 DEM per 10KB (rounded up)
+     * Calculate the storage fee based on data size.
+     *
+     * Pricing: 1 DEM per 10KB chunk (rounded up, minimum 1 DEM).
+     *
+     * P4: arithmetic in `bigint` OS (the smallest unit). Returned as a
+     * pair `{ feeOs, feeDem }` so callers can write the legacy DEM-number
+     * shape onto the wire while retaining bigint OS internally for
+     * future post-fork serializer use. The DEM number is exact whenever
+     * the OS amount is a whole multiple of `OS_PER_DEM`, which it
+     * always is for this fee schedule.
      */
-    private static calculateStorageFee(data: Record<string, any> | string | undefined, encoding: "json" | "binary" = "json"): number {
-        if (!data) return 1 // Minimum 1 DEM
+    private static calculateStorageFee(
+        data: Record<string, any> | string | undefined,
+        encoding: "json" | "binary" = "json",
+    ): { feeOs: bigint; feeDem: number } {
+        if (!data) {
+            return { feeOs: OS_PER_DEM, feeDem: 1 }
+        }
 
         let sizeBytes: number
         if (encoding === "binary") {
@@ -531,10 +936,51 @@ export class HandleStorageProgramOperations {
             sizeBytes = new TextEncoder().encode(jsonString).length
         }
 
-        const chunks = Math.ceil(sizeBytes / STORAGE_PROGRAM_CONSTANTS.PRICING_CHUNK_BYTES)
-        // FEE_PER_CHUNK is bigint in constants, convert to number for GCREdit compatibility
-        const feePerChunk = Number(STORAGE_PROGRAM_CONSTANTS.FEE_PER_CHUNK)
-        return Math.max(1, chunks) * feePerChunk
+        const chunks = Math.max(
+            1,
+            Math.ceil(sizeBytes / STORAGE_PROGRAM_CONSTANTS.PRICING_CHUNK_BYTES),
+        )
+        const feeOs =
+            BigInt(chunks) * STORAGE_PROGRAM_CONSTANTS.FEE_PER_CHUNK
+        // OS_PER_DEM divides feeOs cleanly because FEE_PER_CHUNK ===
+        // OS_PER_DEM (P4) and `chunks` is a finite positive integer.
+        const feeDem = Number(feeOs / OS_PER_DEM)
+        return { feeOs, feeDem }
+    }
+
+    /**
+     * The object whose JSON size prices a granular write: the field with the
+     * written value, as an array element for the array operations.
+     * The node prices the same write with the same object.
+     */
+    static granularWriteFootprint(
+        payload: StorageProgramPayload,
+    ): Record<string, unknown> {
+        const field = String(payload.field ?? "")
+        const value =
+            payload.operation === "SET_FIELD" ? payload.value : [payload.value]
+        return { [field]: value }
+    }
+
+    private static granularEdit(
+        tx: Transaction,
+        payload: StorageProgramPayload,
+        isRollback: boolean,
+    ): GCREditStorageProgram {
+        return {
+            type: "storageProgram",
+            target: payload.storageAddress,
+            isRollback: isRollback,
+            txhash: tx.hash,
+            context: {
+                operation: payload.operation,
+                sender: tx.content.from_ed25519_address,
+                data: {
+                    variables: payload,
+                    metadata: null,
+                },
+            },
+        }
     }
 
     static async handle(
@@ -552,8 +998,11 @@ export class HandleStorageProgramOperations {
 
         switch (operation) {
             case "CREATE_STORAGE_PROGRAM": {
-                // Calculate and burn the storage fee
-                const fee = this.calculateStorageFee(data, encoding)
+                // Calculate and burn the storage fee. Emit DEM-number on
+                // the wire (legacy shape); P4 commit 2's serializerGate
+                // will re-encode to OS-string when the connected node is
+                // post-fork.
+                const { feeDem } = this.calculateStorageFee(data, encoding)
 
                 const burnFeeEdit: GCREdit = {
                     type: "balance",
@@ -561,7 +1010,7 @@ export class HandleStorageProgramOperations {
                     isRollback: isRollback,
                     account: tx.content.from_ed25519_address,
                     txhash: tx.hash,
-                    amount: fee,
+                    amount: feeDem,
                 }
                 edits.push(burnFeeEdit)
 
@@ -585,8 +1034,9 @@ export class HandleStorageProgramOperations {
             }
 
             case "WRITE_STORAGE": {
-                // Calculate and burn the storage fee for the new data
-                const fee = this.calculateStorageFee(data, encoding)
+                // Calculate and burn the storage fee for the new data.
+                // Same legacy-DEM-number wire shape as CREATE_STORAGE_PROGRAM.
+                const { feeDem } = this.calculateStorageFee(data, encoding)
 
                 const burnFeeEdit: GCREdit = {
                     type: "balance",
@@ -594,7 +1044,7 @@ export class HandleStorageProgramOperations {
                     isRollback: isRollback,
                     account: tx.content.from_ed25519_address,
                     txhash: tx.hash,
-                    amount: fee,
+                    amount: feeDem,
                 }
                 edits.push(burnFeeEdit)
 
@@ -654,6 +1104,39 @@ export class HandleStorageProgramOperations {
                     },
                 }
                 edits.push(deleteEdit)
+                break
+            }
+
+            case "SET_FIELD":
+            case "SET_ITEM":
+            case "APPEND_ITEM": {
+                // Priced from the signed payload, not the stored data: the
+                // node regenerates these edits from the transaction alone, so
+                // the fee cannot depend on state. The sized object is an upper
+                // bound of the growth the write can cause, so a granular write
+                // never costs less than the bytes it adds.
+                const { feeDem } = this.calculateStorageFee(
+                    this.granularWriteFootprint(payload),
+                    "json",
+                )
+
+                const burnFeeEdit: GCREdit = {
+                    type: "balance",
+                    operation: "remove",
+                    isRollback: isRollback,
+                    account: tx.content.from_ed25519_address,
+                    txhash: tx.hash,
+                    amount: feeDem,
+                }
+                edits.push(burnFeeEdit)
+                edits.push(this.granularEdit(tx, payload, isRollback))
+                break
+            }
+
+            case "DELETE_FIELD":
+            case "DELETE_ITEM": {
+                // No fee: removals only shrink the stored data
+                edits.push(this.granularEdit(tx, payload, isRollback))
                 break
             }
 
