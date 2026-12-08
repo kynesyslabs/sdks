@@ -3,6 +3,31 @@
 ## Unreleased
 
 ### Breaking
+- L2PS inner transactions are signed under the subnet's own domain by
+  default. `buildSettledL2PSTransfer` signs over
+  `demos-l2ps:v1:<chainId>:<l2psUid>:<hash>` when the node is past
+  `signatureDomain`, so the inner transaction is never also a valid L1
+  transaction and names its subnet. Pass `innerSignatureDomain: "l1"` for the
+  old form. The chain id, and the pin set with `connect({ expectedChainId })`,
+  are checked before an L2PS nonce is reserved.
+- L2PS messaging proofs follow the node's `l2ps-im:v2` protocol.
+  `L2PSMessagingPeer` (and `@demosnetwork/demos-native`) waits for the node's
+  `hello` frame and signs
+  `l2ps-im:v2:register:<nodeKey>:<session>:<l2psUid>:<publicKey>:<timestamp>`
+  and `l2ps-im:v2:history:<nodeKey>:<session>:<l2psUid>:<peerKey>:<timestamp>`,
+  so a proof is valid only on that node, server session and subnet. Nodes
+  that send no `hello` are not supported.
+- `parseOsString` and `demToOs` refuse text longer than `AMOUNT_TEXT_MAX`
+  (130) characters, and every chain's `verifyMessage` returns false for a
+  message, signature or key past `VERIFY_INPUT_MAX` before decoding it.
+
+### Added
+- `L2PS.decryptTx(tx, { chainId, requireL2psDomain: true })` accepts only an
+  inner transaction signed for this subnet.
+- `L2PSMessagingConfig.nodeKey`: registration is refused on a node whose
+  `hello` names another identity key. `registerProofMessage`,
+  `historyProofMessage` and `PROOF_DOMAIN` are exported from
+  `instant_messaging`.
 - Signed reference block. `sign()` reads the chain height from the connected
   node and writes it to `content.reference_block` before hashing, so it is
   covered by the transaction hash and signature. A node that enforces it
@@ -84,14 +109,51 @@
 - L2PS settlement v1: `buildSettledL2PSTransfer` builds the inner native
   send of an L2PS transfer with `data[1].settlement = { fee, salt,
   commitment, signature }` (Poseidon commitment, ed25519 signature over
-  `l2ps-settlement:v1:<chainId>:<l2psUid>:<commitment>`), plus the pure
+  `l2ps-settlement:v2:<chainId>:<l2psUid>:<commitment>`), plus the pure
   encoding helpers, pinned to the node's shared vectors. `settle: false`
   keeps the pre-settlement transfer for networks without the fork.
+- L2PS: the inner transaction of an L2PS transfer can be signed under its own
+  domain. `buildSettledL2PSTransfer` takes `innerSignatureDomain: "l1" |
+  "l2ps"` (default `"l1"`, unchanged output). With `"l2ps"` the inner
+  signature covers `demos-l2ps:v1:<chainId>:<l2psUid>:<hash>` and is valid
+  for this subnet only; the builder refuses it for a node
+  not past `signatureDomain`, and nodes without L2PS signature domain support
+  refuse such a transfer. `Demos.sign(tx, { l2ps: { uid, chainId } })` signs
+  under that domain; it and `l2psTxSignaturePreimage` refuse a uid that is
+  empty, over 128 characters or contains `:` ("invalid L2PS uid").
+  `l2psTxSignaturePreimage` and `L2PS_TX_SIGNATURE_DOMAIN`
+  are exported from `l2ps`. `L2PS.decryptTx` given a `chainId` opens inner
+  transactions signed under either domain.
 - `Demos.bodyBoundNodeCall(message, data)`: a nodeCall signed over its exact
   body with the account's ed25519 key and naming the connected node as
   audience, as nodes require for `requestTLSNproxy`. `bodyBoundAuthHeaders`,
   `httpAuthMessage` and `audienceKey` (exported from `websdk`) build the
   same headers as the node's `peerHttpAuth.ts`.
+- `@demosnetwork/demos-native`: finality and storage proof reads (nodes from
+  v1.0.0-rc.14): `getChainIdentity`, `getFinalizedHead`, `getBlockSegment`,
+  `getValidatorSet`, `getTransactionStatus`, `getTransactionProof`,
+  `getStorageProof` and `getStorageProgramLimits`, with their answer types.
+  They return what the connected RPC claims; they are not verified yet. A
+  node refusal (e.g. `404 no_result_commitment`) throws the new exported
+  `NodeCallError` with the result code, `extra.reason` and body; `nodeCall`
+  and `call` are unchanged.
+- Finality and storage proof reads on the websdk `Demos` (nodes from
+  v1.0.0-rc.14): `getChainIdentity`, `getFinalizedHead`, `getBlockSegment`,
+  `getValidatorSet`, `getTransactionStatus`, `getTransactionProof`,
+  `getStorageProof` and `getStorageProgramLimits`, with their answer types.
+  They return what the connected RPC claims; the SDK does not verify them yet.
+  A node refusal (e.g. `404 no_result_commitment`) throws the new
+  `NodeCallError` with the result code, `extra.reason` and body; `nodeCall`
+  and `call` return what they did before. `call` and `rpcCall` take an
+  optional trailing `{ signal }` (an `AbortSignal`) that cancels their
+  request: the attempt in flight stops, a pending wait before a retry ends at
+  once, and no retry is sent.
+- `broadcastAndWait({ waitForResultCommitment: true })` also waits for
+  `status.resultCommittedInBlock`. Off by default. The wait stops at
+  `timeoutMs` and throws `BroadcastTimeoutError` (last seen state `included`
+  or `failed`) if no commitment arrived by then; a status read still running
+  at that moment is cancelled. The `status` type gains optional `code`, `message`, `checkedThroughBlock` and
+  `resultCommittedInBlock`; existing fields are unchanged.
 
 ### Deprecated
 - Mnemonic wallets have one documented path: `Demos.connectWallet(mnemonic)`.
@@ -116,6 +178,10 @@
   the optional `encoding` parameter; wrap it as `.map(s => Hashing.sha256(s))`.
 - Web2 identity proof URLs must be ASCII; percent-encode non-ASCII path and
   query characters and use the punycode (`xn--`) form for hostnames.
+- `signMessage` without `personal` or `raw: true` refuses a message of the
+  form `demos-l2ps:v1:<chainId>:<uid>:<64 hex>`, as it does the L1
+  transaction preimages: a signature over it is an L2PS inner transaction
+  signature.
 
 ### Changed
 - **Behaviour change:** `demos.run.*` / `runProgrammaticTx` now refuse,

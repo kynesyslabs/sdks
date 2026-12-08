@@ -3,6 +3,7 @@ import { TronWeb } from "tronweb"
 import BigNumber from "bignumber.js"
 import { DefaultChain, IDefaultChainLocal } from "./types/defaultChain"
 import { XmTransactionResponse, XmTransactionResult } from "./types/interfaces"
+import { verifyInputWithinBounds } from "./chainGuards"
 
 // TronWeb instance type
 type TronWebInstance = InstanceType<typeof TronWeb>
@@ -100,17 +101,21 @@ export class TRON extends DefaultChain implements IDefaultChainLocal {
     }
 
     /**
-     * Creates a new TRON wallet
-     * @param _password Password parameter (reserved for future encryption support)
-     * @returns Object containing the wallet address and private key
-     * @note Currently returns unencrypted private key. Password parameter is accepted
-     *       for interface compatibility but not yet used for encryption.
+     * Creates a new TRON wallet.
+     * Encryption is not implemented. A non-empty password is rejected so a
+     * raw private key is never returned as if it were encrypted.
+     * @param password Must be empty until encryption exists.
+     * @returns Address and unencrypted private key when no password is set.
      */
-    async createWallet(_password: string): Promise<{ address: string; privateKey: string }> {
+    async createWallet(password: string): Promise<{ address: string; privateKey: string }> {
+        if (password) {
+            throw new Error(
+                "Password encryption is not implemented. Refusing to return an unencrypted TRON private key.",
+            )
+        }
+
         const account = await TronWeb.createAccount()
 
-        // TODO: Implement password-based encryption of privateKey
-        // For now, return unencrypted to match other chain implementations
         return {
             address: account.address.base58,
             privateKey: account.privateKey,
@@ -138,6 +143,7 @@ export class TRON extends DefaultChain implements IDefaultChainLocal {
         signature: string,
         publicKey: string
     ): Promise<boolean> {
+        if (!verifyInputWithinBounds(message, signature, publicKey)) return false
         try {
             const hexMessage = TronWeb.toHex(message)
             const tronWeb = this.provider || new TronWeb({

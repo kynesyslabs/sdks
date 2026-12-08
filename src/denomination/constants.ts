@@ -29,3 +29,11 @@ export const MIN_AMOUNT_OS = 1n
 
 /** Zero amount constant in OS. */
 export const ZERO_OS = 0n
+
+/**
+ * Longest amount text `parseOsString` and `demToOs` read. Converting a
+ * decimal is quadratic in its length, and a node converts amounts before it
+ * checks a signature, so longer text is refused unread. A transaction row
+ * holds 38 digits, so no real amount comes near it.
+ */
+export const AMOUNT_TEXT_MAX = 130

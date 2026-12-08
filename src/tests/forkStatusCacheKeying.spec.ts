@@ -210,9 +210,35 @@ describe("a cached answer that says 'not yet' expires", () => {
         warn.mockRestore()
     })
 
-    test("keeps an answer where every fork is already active", async () => {
+    test("re-fetches when a known fork is missing from the payload", async () => {
+        // osDenomination is active, but signatureDomain is omitted. That
+        // used to freeze the cache: the node could activate the fork and
+        // this instance would keep signing the legacy preimage until restart.
         const map = new Map<string, NetworkInfo | null>([
             ["http://node-a", mkInfo(true)],
+        ])
+        const { demos, calls } = buildDemosWithRpcMap(map)
+        ;(demos as any).rpc_url = "http://node-a"
+
+        await demos.getNetworkInfo()
+        expect(calls.length).toBe(1)
+
+        // Still inside the pending TTL: one answer is enough.
+        await demos.getNetworkInfo()
+        expect(calls.length).toBe(1)
+
+        const activated = allKnownForksActive()
+        map.set("http://node-a", activated)
+        ;(demos as any)._cachedNetworkInfoAt = Date.now() - 60_000
+
+        const refreshed = await demos.getNetworkInfo()
+        expect(refreshed?.forks.signatureDomain?.activated).toBe(true)
+        expect(calls.length).toBe(2)
+    })
+
+    test("keeps an answer where every known fork is already active", async () => {
+        const map = new Map<string, NetworkInfo | null>([
+            ["http://node-a", allKnownForksActive()],
         ])
         const { demos, calls } = buildDemosWithRpcMap(map)
         ;(demos as any).rpc_url = "http://node-a"
@@ -224,5 +250,43 @@ describe("a cached answer that says 'not yet' expires", () => {
         await demos.getNetworkInfo()
 
         expect(calls.length).toBe(1)
+    })
+})
+
+/**
+ * Must match `Demos._KNOWN_FORKS`. An answer is frozen only when every name
+ * here is present and activated; dropping one from the payload is pending.
+ */
+const KNOWN_FORKS = [
+    "osDenomination",
+    "signatureDomain",
+    "tlsnProofEnforcement",
+    "tlsnVerified",
+    "keylessWeb2Identity",
+    "nftValidatorGating",
+] as const
+
+function allKnownForksActive(): NetworkInfo {
+    const fork = {
+        activationHeight: 1,
+        activated: true,
+        currentHeight: 100,
+    }
+    return {
+        chainId: 1,
+        forks: {
+            osDenomination: fork,
+            signatureDomain: fork,
+            tlsnProofEnforcement: fork,
+            tlsnVerified: fork,
+            keylessWeb2Identity: fork,
+            nftValidatorGating: fork,
+        },
+    }
+}
+
+describe("known forks the cache refuses to treat as activated when omitted", () => {
+    test("the list is the one the cache consults", () => {
+        expect((Demos as any)._KNOWN_FORKS).toEqual([...KNOWN_FORKS])
     })
 })
