@@ -5,6 +5,7 @@ import {
     tokenAddresses,
     chainIds,
     SupportedChain,
+    spendableTokenAddress,
 } from "./providers/CoinAddresses"
 
 /**
@@ -29,8 +30,8 @@ export class CoinFinder {
     ): Promise<string | false> {
         this.validateChain(sourceChain)
         this.validateChain(targetChain)
-        return (
-            tokenAddresses[sourceChain]?.wrapped?.[targetChain]?.mainnet || false
+        return spendableTokenAddress(
+            tokenAddresses[sourceChain]?.wrapped?.[targetChain]?.mainnet,
         )
     }
 

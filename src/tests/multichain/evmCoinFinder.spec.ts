@@ -122,6 +122,44 @@ describe("EVM COIN FINDER TESTS", () => {
         ).rejects.toBe(readError)
     })
 
+    test("findTokenPairs treats an empty or zero stablecoin mapping as missing", async () => {
+        const zero = "0x0000000000000000000000000000000000000000"
+        const usdcOptimism = tokenAddresses.usdc.optimism
+        const usdtOptimism = tokenAddresses.usdt.optimism
+        const usdcOriginal = usdcOptimism.mainnet
+        const usdtOriginal = usdtOptimism.mainnet
+        const usdtEth = tokenAddresses.usdt.ethereum.mainnet
+
+        try {
+            usdcOptimism.mainnet = ""
+            const emptyUsdc = await EvmCoinFinder.findTokenPairs(
+                USDC_ETH,
+                ETHEREUM_CHAIN_ID,
+                [OPTIMISM_CHAIN_ID],
+            )
+            expect(emptyUsdc[OPTIMISM_CHAIN_ID].wrapped).toBe(false)
+
+            usdcOptimism.mainnet = zero.toUpperCase()
+            const zeroUsdc = await EvmCoinFinder.findTokenPairs(
+                USDC_ETH,
+                ETHEREUM_CHAIN_ID,
+                [OPTIMISM_CHAIN_ID],
+            )
+            expect(zeroUsdc[OPTIMISM_CHAIN_ID].wrapped).toBe(false)
+
+            usdtOptimism.mainnet = zero
+            const zeroUsdt = await EvmCoinFinder.findTokenPairs(
+                usdtEth,
+                ETHEREUM_CHAIN_ID,
+                [OPTIMISM_CHAIN_ID],
+            )
+            expect(zeroUsdt[OPTIMISM_CHAIN_ID].wrapped).toBe(false)
+        } finally {
+            usdcOptimism.mainnet = usdcOriginal
+            usdtOptimism.mainnet = usdtOriginal
+        }
+    })
+
     test("getNativeForSupportedChain returns native addresses for all supported chains", () => {
         expect(
             EvmCoinFinder.getNativeForSupportedChain(

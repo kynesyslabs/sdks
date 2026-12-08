@@ -1,5 +1,10 @@
 import Providers from "./providers"
-import { tokenAddresses, chainIds, BaseChain } from "./providers/CoinAddresses"
+import {
+    tokenAddresses,
+    chainIds,
+    BaseChain,
+    spendableTokenAddress,
+} from "./providers/CoinAddresses"
 import * as ethers from "ethers"
 
 type SupportedChainId =
@@ -253,7 +258,9 @@ export class EvmCoinFinder {
             if (lookupAddress === tokenAddresses.usdc[sourceChain]?.mainnet?.toLowerCase()) {
                 result[targetChainId] = {
                     native: tokenAddress,
-                    wrapped: tokenAddresses.usdc[targetChain]?.mainnet || false,
+                    wrapped: spendableTokenAddress(
+                        tokenAddresses.usdc[targetChain]?.mainnet,
+                    ),
                 }
                 continue
             }
@@ -262,7 +269,9 @@ export class EvmCoinFinder {
             if (lookupAddress === tokenAddresses.usdt[sourceChain]?.mainnet?.toLowerCase()) {
                 result[targetChainId] = {
                     native: tokenAddress,
-                    wrapped: tokenAddresses.usdt[targetChain]?.mainnet || false,
+                    wrapped: spendableTokenAddress(
+                        tokenAddresses.usdt[targetChain]?.mainnet,
+                    ),
                 }
                 continue
             }

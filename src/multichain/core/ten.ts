@@ -46,9 +46,7 @@ export class TEN extends DefaultChain {
     }
 
     override async signMessage(message: string, options?: { privateKey?: string }): Promise<string> {
-        required(this.signer || options?.privateKey, "Wallet not connected")
-        // TODO Implement the signMessage method
-        return "Not implemented"
+        throw new Error("Method not implemented.")
     }
 
     override async verifyMessage(message: string, signature: string, publicKey: string): Promise<boolean> {
