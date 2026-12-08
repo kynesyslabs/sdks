@@ -75,3 +75,48 @@ describe("EVM fee caps", () => {
         expect(Transaction.from(await high.preparePay(TO, "0.01")).maxFeePerGas).toBe(50_000n * GWEI)
     })
 })
+
+describe("EVM transactions the caller builds", () => {
+    const pinned = async () => {
+        const evm = evmOn(1n, NORMAL, 1)
+        await evm.connect()
+        return evm
+    }
+    const raw = (over: Record<string, unknown>) => ({ to: TO, value: 1n, gasLimit: 21_000n, maxFeePerGas: 30n * GWEI, maxPriorityFeePerGas: GWEI, type: 2, ...over })
+
+    it("are refused when they name another chain than the pin", async () => {
+        const evm = await pinned()
+        await expect(evm.signTransactions([raw({ chainId: 137 })])).rejects.toBeInstanceOf(ChainIdMismatchError)
+    })
+
+    it("get the pinned chain when they name none", async () => {
+        const evm = await pinned()
+        const [signed] = await evm.signTransactions([raw({})])
+        expect(Transaction.from(signed).chainId).toBe(1n)
+    })
+
+    it("are refused over the fee caps", async () => {
+        const evm = await pinned()
+        await expect(evm.signTransactions([raw({ chainId: 1, maxFeePerGas: EVM_DEFAULT_MAX_FEE_PER_GAS + 1n })])).rejects.toBeInstanceOf(FeeCapError)
+    })
+})
+
+// The adapter loads the whole core barrel; TON is not under test here.
+jest.mock("@/multichain/core/ton", () => ({ TON: class {} }))
+
+describe("the local EVM adapter's sendTransaction", () => {
+    it("checks the filled-in transaction before signing it", async () => {
+        const { EVM: LocalEVM } = await import("@/multichain/localsdk/evm")
+        const evm = new LocalEVM("", 1)
+        const broadcast = jest.fn()
+        ;(evm as any).provider = { getNetwork: async () => ({ chainId: 1n }), broadcastTransaction: broadcast }
+        await evm.connect()
+        evm.wallet = {
+            populateTransaction: async (tx: object) => ({ ...tx, chainId: 1n, gasLimit: 21_000n, maxFeePerGas: EVM_DEFAULT_MAX_FEE_PER_GAS * 2n }),
+            signTransaction: jest.fn(),
+        } as any
+        await expect(evm.sendTransaction({ to: TO, value: 1n })).rejects.toBeInstanceOf(FeeCapError)
+        expect((evm.wallet as any).signTransaction).not.toHaveBeenCalled()
+        expect(broadcast).not.toHaveBeenCalled()
+    })
+})

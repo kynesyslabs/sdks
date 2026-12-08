@@ -320,8 +320,7 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
         const this_address = this.getAddress()
         let currentNonce = await this.provider.getTransactionCount(this_address)
 
-        this.assertChainAgreed()
-        for (const tx of transactions) this.assertFeeWithinCaps(tx)
+        for (const tx of transactions) this.assertSignable(tx)
 
         // INFO: Return a list of signed transactions
         return Promise.all(
@@ -400,6 +399,23 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
             ...baseTx,
             gasPrice: feeData.gasPrice,
         }
+    }
+
+    /**
+     * Throws unless `tx` may be signed: the RPC agreed with the named chain,
+     * the transaction is for that chain (one with no chain id gets it), and
+     * its fee is within the caps. Every path that signs goes through here.
+     */
+    protected assertSignable(tx: { chainId?: unknown; gasLimit?: unknown; gasPrice?: unknown; maxFeePerGas?: unknown }) {
+        this.assertChainAgreed()
+        if (this.expectedChainId !== undefined) {
+            if (tx.chainId === null || tx.chainId === undefined) {
+                tx.chainId = this.expectedChainId
+            } else if (toNumber(tx.chainId as bigint) !== this.expectedChainId) {
+                throw new ChainIdMismatchError(this.name, this.expectedChainId, toNumber(tx.chainId as bigint))
+            }
+        }
+        this.assertFeeWithinCaps(tx)
     }
 
     /** Throws when the RPC reported another chain than the caller named. */
@@ -579,7 +595,7 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
             // Override gasLimit if provided in options
             ...(options?.gasLimit && { gasLimit: options.gasLimit }),
         }
-        this.assertFeeWithinCaps(finalTx)
+        this.assertSignable(finalTx)
 
         // Sign the transaction for node execution
         return await this.wallet.signTransaction(finalTx)

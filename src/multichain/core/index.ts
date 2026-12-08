@@ -20,14 +20,17 @@ export {
 export { required } from './utils'
 export {
     ChainDisconnectedError,
+    ChainIdMismatchError,
     ChainRpcError,
+    FeeCapError,
     InvalidAmountError,
     InvalidChainAddressError,
     InvalidChainKeyError,
 } from './chainErrors'
 
 // SECTION: Chain SDKs
-export { EVM } from './evm'
+export { EVM, EVM_DEFAULT_MAX_FEE_PER_GAS, EVM_DEFAULT_MAX_TOTAL_FEE } from './evm'
+export type { EvmFeeCaps } from './evm'
 export { IBC } from './ibc'
 export { MULTIVERSX } from './multiversx'
 export { SOLANA } from './solana'
