@@ -74,6 +74,11 @@ export interface NetworkInfo {
          * pay no gas, and `validatorChallenge` evicts a seat whose NFT moved.
          */
         nftValidatorGating?: ForkStatus
+        /**
+         * Every transaction ships the fee the network charges, and nodes
+         * refuse any other fee.
+         */
+        gasFeeSeparation?: ForkStatus
     }
     /**
      * Network identity from the node's genesis. Bound into the signature
@@ -136,6 +141,28 @@ export class NetworkInfoUnavailableError extends Error {
         this.name = "NetworkInfoUnavailableError"
         this.rpcUrl = rpcUrl
     }
+}
+
+/**
+ * Thrown by `sign()` when the network charges the fee the transaction ships
+ * (`gasFeeSeparation`) and the node's fee parameters could not be read. The
+ * node refuses any fee other than its own, so no fee is guessed.
+ */
+export class NetworkFeeUnavailableError extends Error {
+    readonly rpcUrl: string | null
+
+    constructor(rpcUrl: string | null) {
+        super(
+            `Could not read the network fee (getNetworkParameters) from ${rpcUrl ?? "the connected node"}. The network binds every transaction to its own fee, so a guessed one would be refused. Nothing was signed; retry, or connect to another node.`,
+        )
+        this.name = "NetworkFeeUnavailableError"
+        this.rpcUrl = rpcUrl
+    }
+}
+
+/** Whether every transaction ships the fee the network charges (`gasFeeSeparation`). */
+export function isGasFeeSeparationActive(info: NetworkInfo | null | undefined): boolean {
+    return info?.forks?.gasFeeSeparation?.activated === true
 }
 
 /** Whether the network backs validator seats with NFTs (`nftValidatorGating`). */

@@ -264,6 +264,7 @@ const KNOWN_FORKS = [
     "tlsnVerified",
     "keylessWeb2Identity",
     "nftValidatorGating",
+    "gasFeeSeparation",
 ] as const
 
 function allKnownForksActive(): NetworkInfo {
@@ -281,6 +282,7 @@ function allKnownForksActive(): NetworkInfo {
             tlsnVerified: fork,
             keylessWeb2Identity: fork,
             nftValidatorGating: fork,
+            gasFeeSeparation: fork,
         },
     }
 }

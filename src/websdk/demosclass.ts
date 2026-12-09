@@ -87,8 +87,10 @@ import { OS_PER_DEM, demToOs, parseOsString } from "@/denomination"
 import { assertValidNonce, resolveNonce } from "@/utils"
 import { serializeTransactionContent } from "@/denomination/serializerGate"
 import {
+    NetworkFeeUnavailableError,
     NetworkInfoUnavailableError,
     SubDemPrecisionError,
+    isGasFeeSeparationActive,
     isNftValidatorGatingActive,
     type ForkStatus,
     type NetworkInfo,
@@ -332,6 +334,7 @@ export class Demos {
         "tlsnVerified",
         "keylessWeb2Identity",
         "nftValidatorGating",
+        "gasFeeSeparation",
     ] as const satisfies readonly (keyof NetworkInfo["forks"])[]
 
     /**
@@ -1187,6 +1190,11 @@ export class Demos {
             }
         } catch {
             /* fall through */
+        }
+        // Under gasFeeSeparation the node refuses every fee but its own, and
+        // the edits-derived one (the 1 DEM gas) is not it.
+        if (!appliedFromNode && (await this._isGasFeeSeparationActiveCached())) {
+            throw new NetworkFeeUnavailableError(this.rpc_url ?? null)
         }
         if (!appliedFromNode) {
             try {
@@ -2711,6 +2719,7 @@ export class Demos {
             // them, and a nonce reserved before that refusal would be skipped
             // by the retry.
             await this._isPostForkCached()
+            await this._assertNetworkFeeReadable()
             return this._nonceManager.reserve(
                 address,
                 async () => (await this.getAddressNonce(address)) + 1,
@@ -2733,6 +2742,7 @@ export class Demos {
         }
         return async () => {
             await this._isPostForkCached()
+            await this._assertNetworkFeeReadable()
             return this._nonceManager.reserve(
                 l2psNonceKey(address, l2psUid),
                 async () => (await this.getL2PSNonce(address, l2psUid)) + 1,
@@ -3100,6 +3110,37 @@ export class Demos {
             )
         }
         return active
+    }
+
+    /**
+     * @internal
+     * Refuses as sign() would when the node binds the fee and it cannot be
+     * read, so a nonce is never reserved for a transaction sign() will not
+     * produce: a retry would skip it.
+     */
+    private async _assertNetworkFeeReadable(): Promise<void> {
+        let params: NetworkParameters | null = null
+        try {
+            params = await this._getNetworkParametersCached()
+        } catch {
+            /* judged below */
+        }
+        if (params) return
+        if (await this._isGasFeeSeparationActiveCached()) {
+            throw new NetworkFeeUnavailableError(this.rpc_url ?? null)
+        }
+    }
+
+    /**
+     * @internal
+     * Whether the network binds every transaction to the fee it charges.
+     * A node that cannot be read fails as `NetworkInfoUnavailableError`, as
+     * the fork check after it would.
+     */
+    private async _isGasFeeSeparationActiveCached(): Promise<boolean> {
+        const info = await this.getNetworkInfo()
+        if (!info) throw new NetworkInfoUnavailableError(this.rpc_url ?? null)
+        return isGasFeeSeparationActive(info)
     }
 
     /**
