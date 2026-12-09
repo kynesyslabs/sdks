@@ -109,6 +109,12 @@ import {
 } from "@/storage"
 import { StorageProgramResponse } from "@/storage/StorageProgram"
 
+/** Options of {@link Demos.connect}. */
+export interface ConnectOptions {
+    /** Signing refuses unless the node reports this chain id. */
+    expectedChainId?: number
+}
+
 async function sleep(ms: number, signal?: AbortSignal) {
     return new Promise<void>(resolve => {
         const done = () => {
@@ -451,7 +457,7 @@ export class Demos {
      */
     async connect(
         rpc_url: string,
-        options?: { expectedChainId?: number },
+        options?: ConnectOptions,
     ): Promise<boolean> {
         const pinned = options?.expectedChainId
         if (
@@ -514,18 +520,22 @@ export class Demos {
      *                 restoration and produce a different address.
      *                 Omit to connect without a wallet.
      * @param walletOptions - Forwarded to {@link connectWallet}.
+     * @param connectOptions - Forwarded to {@link connect}. Pass
+     *   `expectedChainId` for any wallet that holds funds: without it the
+     *   node decides which chain a signature is valid on.
      * @returns This connected Demos instance.
      */
-    async start(rpc_url: string, wallet?: string, walletOptions?: WalletConnectionOptions): Promise<this>
+    async start(rpc_url: string, wallet?: string, walletOptions?: WalletConnectionOptions, connectOptions?: ConnectOptions): Promise<this>
     /** @deprecated Seed bytes derive a different address; pass the mnemonic string for new wallets. */
-    async start(rpc_url: string, wallet: Uint8Array, walletOptions?: WalletConnectionOptions): Promise<this>
-    async start(rpc_url: string, wallet?: string | Uint8Array, walletOptions?: WalletConnectionOptions): Promise<this>
+    async start(rpc_url: string, wallet: Uint8Array, walletOptions?: WalletConnectionOptions, connectOptions?: ConnectOptions): Promise<this>
+    async start(rpc_url: string, wallet?: string | Uint8Array, walletOptions?: WalletConnectionOptions, connectOptions?: ConnectOptions): Promise<this>
     async start(
         rpc_url: string,
         wallet?: string | Uint8Array,
         walletOptions?: WalletConnectionOptions,
+        connectOptions?: ConnectOptions,
     ): Promise<this> {
-        await this.connect(rpc_url)
+        await this.connect(rpc_url, connectOptions)
         if (wallet !== undefined) {
             await this.connectWallet(wallet, walletOptions)
         }
@@ -546,18 +556,20 @@ export class Demos {
      * @param wallet - Mnemonic string. Raw seed bytes are deprecated for mnemonic
      *                 restoration and produce a different address.
      * @param walletOptions - Forwarded to {@link connectWallet}.
+     * @param connectOptions - Forwarded to {@link connect}; see the instance `start`.
      * @returns The started shared Demos instance.
      */
-    static async start(rpc_url: string, wallet?: string, walletOptions?: WalletConnectionOptions): Promise<Demos>
+    static async start(rpc_url: string, wallet?: string, walletOptions?: WalletConnectionOptions, connectOptions?: ConnectOptions): Promise<Demos>
     /** @deprecated Seed bytes derive a different address; pass the mnemonic string for new wallets. */
-    static async start(rpc_url: string, wallet: Uint8Array, walletOptions?: WalletConnectionOptions): Promise<Demos>
-    static async start(rpc_url: string, wallet?: string | Uint8Array, walletOptions?: WalletConnectionOptions): Promise<Demos>
+    static async start(rpc_url: string, wallet: Uint8Array, walletOptions?: WalletConnectionOptions, connectOptions?: ConnectOptions): Promise<Demos>
+    static async start(rpc_url: string, wallet?: string | Uint8Array, walletOptions?: WalletConnectionOptions, connectOptions?: ConnectOptions): Promise<Demos>
     static async start(
         rpc_url: string,
         wallet?: string | Uint8Array,
         walletOptions?: WalletConnectionOptions,
+        connectOptions?: ConnectOptions,
     ): Promise<Demos> {
-        return Demos.instance.start(rpc_url, wallet, walletOptions)
+        return Demos.instance.start(rpc_url, wallet, walletOptions, connectOptions)
     }
 
     /**
@@ -3076,7 +3088,16 @@ export class Demos {
     private async _isSignatureDomainActiveCached(): Promise<boolean> {
         const info = await this.getNetworkInfo()
         if (!info) throw new NetworkInfoUnavailableError(this.rpc_url ?? null)
-        return Boolean(info.forks?.signatureDomain?.activated)
+        const active = Boolean(info.forks?.signatureDomain?.activated)
+        // A pinned chain id only binds a signature that carries it: a node
+        // saying the fork is off would otherwise get the bare hash signed,
+        // which is valid on every chain that has not activated it.
+        if (!active && this._expectedChainId !== undefined) {
+            throw new Error(
+                `sign: the node reports signatureDomain inactive, so a signature would not carry the expectedChainId ${this._expectedChainId} pinned at connect. Nothing was signed.`,
+            )
+        }
+        return active
     }
 
     /**
