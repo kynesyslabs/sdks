@@ -35,7 +35,9 @@ export { serializeTransactionContent } from "./serializerGate"
 // `forkHandlers.ts` response shape.
 export type { ForkStatus, NetworkInfo } from "./networkInfo"
 export {
+    NetworkFeeUnavailableError,
     NetworkInfoUnavailableError,
     SubDemPrecisionError,
+    isGasFeeSeparationActive,
     isNftValidatorGatingActive,
 } from "./networkInfo"

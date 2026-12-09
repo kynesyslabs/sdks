@@ -87,8 +87,10 @@ import { OS_PER_DEM, demToOs, parseOsString } from "@/denomination"
 import { assertValidNonce, resolveNonce } from "@/utils"
 import { serializeTransactionContent } from "@/denomination/serializerGate"
 import {
+    NetworkFeeUnavailableError,
     NetworkInfoUnavailableError,
     SubDemPrecisionError,
+    isGasFeeSeparationActive,
     isNftValidatorGatingActive,
     type ForkStatus,
     type NetworkInfo,
@@ -1187,6 +1189,11 @@ export class Demos {
             }
         } catch {
             /* fall through */
+        }
+        // Under gasFeeSeparation the node refuses every fee but its own, and
+        // the edits-derived one (the 1 DEM gas) is not it.
+        if (!appliedFromNode && (await this._isGasFeeSeparationActiveCached())) {
+            throw new NetworkFeeUnavailableError(this.rpc_url ?? null)
         }
         if (!appliedFromNode) {
             try {
@@ -3100,6 +3107,18 @@ export class Demos {
             )
         }
         return active
+    }
+
+    /**
+     * @internal
+     * Whether the network binds every transaction to the fee it charges.
+     * A node that cannot be read fails as `NetworkInfoUnavailableError`, as
+     * the fork check after it would.
+     */
+    private async _isGasFeeSeparationActiveCached(): Promise<boolean> {
+        const info = await this.getNetworkInfo()
+        if (!info) throw new NetworkInfoUnavailableError(this.rpc_url ?? null)
+        return isGasFeeSeparationActive(info)
     }
 
     /**
