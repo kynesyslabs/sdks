@@ -285,30 +285,60 @@ describe("NonceManager edge cases", () => {
         expect(second).toBe(first)
     })
 
-    it("overwrites a seed() that arrives during the first fetch, with or without a reset", async () => {
-        const overwritten = new NonceManager()
+    it("keeps a seed() that arrives during the first fetch, with or without a reset", async () => {
+        const seeded = new NonceManager()
         const held = gate<number>()
-        const inflight = overwritten.reserve(ADDR, () => held.promise)
+        let fetches = 0
+        const inflight = seeded.reserve(ADDR, () => {
+            fetches++
+            return held.promise
+        })
         await tick()
-        overwritten.seed(ADDR, 50)
+        seeded.seed(ADDR, 50)
         held.resolve(3)
 
-        expect(await inflight).toBe(3)
-        expect(overwritten.peek(ADDR)).toBe(4)
+        expect(await inflight).toBe(50)
+        expect(seeded.peek(ADDR)).toBe(51)
+        expect(fetches).toBe(1)
 
-        const kept = new NonceManager()
+        const resetThenSeeded = new NonceManager()
         const paused = gate<number>()
-        const fetching = kept.reserve(ADDR, () => paused.promise)
+        const fetching = resetThenSeeded.reserve(ADDR, () => paused.promise)
         await tick()
-        kept.reset(ADDR)
-        kept.seed(ADDR, 50)
+        resetThenSeeded.reset(ADDR)
+        resetThenSeeded.seed(ADDR, 50)
         paused.resolve(3)
 
-        // The reset makes the reservation fetch again (#294); the value it
-        // fetches is cached over the seed() that landed in between.
-        expect(await fetching).toBe(3)
-        expect(kept.peek(ADDR)).toBe(4)
-        expect(await kept.reserve(ADDR, async () => 1)).toBe(4)
+        expect(await fetching).toBe(50)
+        expect(await resetThenSeeded.reserve(ADDR, async () => 1)).toBe(51)
+    })
+
+    it("fetches again when a seed() is followed by a reset() during the first fetch", async () => {
+        const manager = new NonceManager()
+        const first = gate<number>()
+        const answers = [first.promise, Promise.resolve(9)]
+        const fetching = manager.reserve(ADDR, () => answers.shift()!)
+        await tick()
+        manager.seed(ADDR, 50)
+        manager.reset(ADDR)
+        first.resolve(3)
+
+        expect(await fetching).toBe(9)
+        expect(manager.peek(ADDR)).toBe(10)
+    })
+
+    it("gives up when every first fetch is outlived by a reset()", async () => {
+        const manager = new NonceManager()
+        let fetches = 0
+        const failed = manager.reserve(ADDR, async () => {
+            fetches++
+            manager.reset(ADDR)
+            return 3
+        })
+
+        await expect(failed).rejects.toThrow(/reset during each of 8 fetches/)
+        expect(fetches).toBe(8)
+        expect(await manager.reserve(ADDR, async () => 4)).toBe(4)
     })
 
     it("sequences mixed addresses in submission order", async () => {

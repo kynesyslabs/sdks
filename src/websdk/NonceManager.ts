@@ -1,6 +1,12 @@
 import { assertValidNonce } from "@/utils"
 
 /**
+ * Seed fetches one reservation makes while resets keep landing during them,
+ * before it gives up instead of looping for as long as they come.
+ */
+const MAX_SEED_ATTEMPTS = 8
+
+/**
  * Per-address nonce sequencer for a single Demos client.
  *
  * The node reports an address's nonce lagging inclusion: `getAddressNonce()`
@@ -93,14 +99,26 @@ export class NonceManager {
                 // reservations increment locally so rapid sends don't re-read
                 // the lagging confirmed nonce.
                 //
-                // A reset() that lands during the fetch bumps the epoch.
-                // Fetch again inside this same reservation and cache the
-                // value that survives. Returning the stale seed uncached
-                // would let the next caller reserve it too.
-                for (;;) {
+                // A reset() or seed() that lands during the fetch bumps the
+                // epoch, and the fetched value is stale. A seed() left the
+                // value to use in `next`; after a reset() nothing is there,
+                // so fetch again inside this same reservation. Returning the
+                // stale value uncached would let the next caller reserve it
+                // too.
+                for (let attempt = 1; ; attempt++) {
                     const startEpoch = this.epoch.get(address) ?? 0
-                    n = assertValidNonce(await fetchNext())
-                    if ((this.epoch.get(address) ?? 0) === startEpoch) break
+                    const fetched = assertValidNonce(await fetchNext())
+                    if ((this.epoch.get(address) ?? 0) === startEpoch) {
+                        n = fetched
+                        break
+                    }
+                    n = this.next.get(address)
+                    if (n !== undefined) break
+                    if (attempt >= MAX_SEED_ATTEMPTS) {
+                        throw new Error(
+                            `Nonce for ${address} was reset during each of ${MAX_SEED_ATTEMPTS} fetches`,
+                        )
+                    }
                 }
             }
             this.next.set(address, n + 1)
@@ -183,13 +201,16 @@ export class NonceManager {
 
     /**
      * Force the next nonce for `address` (advanced use / recovery). The next
-     * {@link reserve} returns exactly `nextNonce`.
+     * {@link reserve} returns exactly `nextNonce`, including one already
+     * waiting on its first fetch from the node.
      */
     seed(address: string, nextNonce: number): void {
+        const valid = assertValidNonce(nextNonce)
         this.issued.delete(address)
         this.unknown.delete(address)
         this.reusable.delete(address)
-        this.next.set(address, assertValidNonce(nextNonce))
+        this.next.set(address, valid)
+        this.epoch.set(address, (this.epoch.get(address) ?? 0) + 1)
     }
 
     /**

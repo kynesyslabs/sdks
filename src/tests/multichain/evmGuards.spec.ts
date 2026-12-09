@@ -99,6 +99,35 @@ describe("EVM transactions the caller builds", () => {
         const evm = await pinned()
         await expect(evm.signTransactions([raw({ chainId: 1, maxFeePerGas: EVM_DEFAULT_MAX_FEE_PER_GAS + 1n })])).rejects.toBeInstanceOf(FeeCapError)
     })
+
+    it("count the blob fee of a blob transaction against the caps", async () => {
+        const evm = await pinned()
+        const blob = (maxFeePerBlobGas: bigint, blobs = 1) =>
+            raw({ chainId: 1, type: 3, maxFeePerBlobGas, blobVersionedHashes: Array(blobs).fill("0x01" + "00".repeat(31)) })
+
+        // Over the cap per gas, on blob gas alone.
+        expect(() => (evm as any).assertSignable(blob(EVM_DEFAULT_MAX_FEE_PER_GAS + 1n))).toThrow(FeeCapError)
+        // Under it per gas, but 4 blobs at 1000 gwei pay about 0.52 in all.
+        expect(() => (evm as any).assertSignable(blob(1_000n * GWEI, 4))).toThrow(/over the cap of 500000000000000000 wei/)
+        // An ordinary blob fee passes.
+        expect(() => (evm as any).assertSignable(blob(10n * GWEI, 6))).not.toThrow()
+    })
+})
+
+describe("an EVM instance with no chain named", () => {
+    it("warns once that it signs for whatever chain the RPC reports", async () => {
+        const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+        try {
+            const evm = evmOn(5n, NORMAL)
+            await evm.connect()
+            await evm.preparePay(TO, "0.01")
+            await evm.preparePay(TO, "0.01")
+            const unpinned = warn.mock.calls.filter(call => String(call[0]).includes("no chain id was named"))
+            expect(unpinned).toHaveLength(1)
+        } finally {
+            warn.mockRestore()
+        }
+    })
 })
 
 // The adapter loads the whole core barrel; TON is not under test here.
