@@ -166,23 +166,72 @@ export default class L2PS {
      * Factory method to create a new L2PS instance.
      * Generates cryptographically secure random keys if not provided.
      * 
-     * @param privateKey - Optional AES private key as string. If not provided, generates 32 random bytes
-     * @param iv - Optional initialization vector as string. If not provided, generates 12 random bytes
+     * @param privateKey - Optional AES private key. Accepts either a 64-char hex
+     *   string (32 bytes) or a 32-length forge byte string. If omitted, 32 random
+     *   bytes are generated.
+     * @param iv - Optional initialization vector. Accepts either a 24-char hex
+     *   string (12 bytes) or a 12-length forge byte string. If omitted, 12 random
+     *   bytes are generated.
      * @returns Promise resolving to a new L2PS instance
-     * 
+     * @throws {Error} If a provided key/iv is neither valid hex nor a forge byte
+     *   string of the required length
+     *
      * @example
      * ```typescript
      * // Create with random keys
      * const l2ps1 = await L2PS.create();
-     * 
-     * // Create with specific keys
-     * const l2ps2 = await L2PS.create(myPrivateKey, myIV);
+     *
+     * // Create with specific keys (hex strings)
+     * const l2ps2 = await L2PS.create(myPrivateKeyHex, myIVHex);
      * ```
      */
     static async create(privateKey?: string, iv?: string): Promise<L2PS> {
-        const key = privateKey || forge.random.getBytesSync(32);
-        const initVector = iv || forge.random.getBytesSync(12);
+        const key =
+            privateKey === undefined
+                ? forge.random.getBytesSync(32)
+                : L2PS.normalizeKeyMaterial(privateKey, 32, "privateKey");
+        const initVector =
+            iv === undefined
+                ? forge.random.getBytesSync(12)
+                : L2PS.normalizeKeyMaterial(iv, 12, "iv");
         return new L2PS(key, initVector);
+    }
+
+    /**
+     * Normalizes a key/iv input into a forge byte string of the expected length.
+     *
+     * The AES-GCM primitives operate on forge binary byte strings (one char per
+     * byte). Callers commonly hold hex-encoded material, and passing a hex string
+     * verbatim produces a string of the wrong byte length that later makes
+     * `encryptTx` throw "tmp.length is not a function". This decodes hex when the
+     * input looks like hex, otherwise it requires an exact-length forge byte
+     * string and fails fast with a clear message.
+     *
+     * @param value - The provided key or iv material
+     * @param byteLength - The required length in bytes (32 for the key, 12 for the iv)
+     * @param label - Name used in error messages ("privateKey" or "iv")
+     * @returns A forge byte string of exactly `byteLength` bytes
+     * @throws {Error} If the input is neither valid hex nor the correct byte length
+     * @private
+     */
+    private static normalizeKeyMaterial(
+        value: string,
+        byteLength: number,
+        label: string,
+    ): forge.Bytes {
+        const hexLength = byteLength * 2;
+        // Hex form: the exact hex length for this field and only hex digits.
+        if (value.length === hexLength && /^[0-9a-f]+$/i.test(value)) {
+            return forge.util.hexToBytes(value);
+        }
+        // Otherwise it must already be a forge byte string of the right length.
+        if (value.length === byteLength) {
+            return value;
+        }
+        throw new Error(
+            `L2PS.create: ${label} must be a ${hexLength}-char hex string or a ` +
+                `${byteLength}-byte forge byte string, got length ${value.length}`,
+        );
     }
 
     /**

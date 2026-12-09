@@ -99,7 +99,9 @@ export { PROOF_DOMAIN, registerProofMessage, historyProofMessage } from "./proof
  * const peer = new MessagingPeer({
  *   serverUrl: 'ws://your-signaling-server:3000',
  *   clientId: 'your-unique-id',
- *   publicKey: yourPublicKey // Your ml-kem public key
+ *   publicKey: yourPublicKey, // Your ml-kem public key
+ *   // Optional: reuse a connected Demos instance's identity for sign/encrypt/decrypt.
+ *   crypto: demos.crypto
  * });
  *
  * // Connect to the server
@@ -148,7 +150,11 @@ export { PROOF_DOMAIN, registerProofMessage, historyProofMessage } from "./proof
  * ```
  */
 
-import { unifiedCrypto, encryptedObject } from "@/encryption/unifiedCrypto"
+import {
+    unifiedCrypto,
+    encryptedObject,
+    UnifiedCrypto,
+} from "@/encryption/unifiedCrypto"
 import {
     serializeUint8Array,
     deserializeUint8Array,
@@ -158,10 +164,27 @@ import {
     SerializedSignedObject,
 } from "@/encryption/unifiedCrypto"
 
+/**
+ * The subset of the unified crypto surface the messaging peer relies on:
+ * `sign` for the registration proof, `encrypt`/`decrypt` for message payloads.
+ * A connected Demos instance's `crypto` satisfies this, as does the global
+ * `unifiedCrypto`.
+ */
+export type MessagingCrypto = Pick<
+    UnifiedCrypto,
+    "sign" | "encrypt" | "decrypt"
+>
+
 export interface MessagingPeerConfig {
     serverUrl: string
     clientId: string
     publicKey: Uint8Array
+    /**
+     * Optional crypto provider. Pass a connected Demos instance's `crypto`
+     * (`demos.crypto`) so signing and encryption use that instance's identity.
+     * Falls back to the global `unifiedCrypto` when omitted.
+     */
+    crypto?: MessagingCrypto
 }
 
 export interface Message {
@@ -189,6 +212,8 @@ type ConnectionStateHandler = (
 export class MessagingPeer {
     public ws: WebSocket | null = null
     private config: MessagingPeerConfig
+    /** Crypto provider for sign/encrypt/decrypt; defaults to global unifiedCrypto. */
+    private crypto: MessagingCrypto
     private messageHandlers: Set<MessageHandler> = new Set()
     private errorHandlers: Set<ErrorHandler> = new Set()
     private peerDisconnectedHandlers: Set<PeerDisconnectedHandler> = new Set()
@@ -204,6 +229,9 @@ export class MessagingPeer {
 
     constructor(config: MessagingPeerConfig) {
         this.config = config
+        // Use the caller-supplied crypto (e.g. a connected Demos instance's
+        // crypto) when provided, otherwise fall back to the global singleton.
+        this.crypto = config.crypto ?? unifiedCrypto
     }
 
     /**
@@ -293,6 +321,10 @@ export class MessagingPeer {
 
         socket.onopen = () => {
             if (this.ws !== socket) return
+            // A non-zero attempt count means this open is a reconnect, not the
+            // first connection. The first connection's registration is driven by
+            // connect(); a reconnect must re-register itself.
+            const wasReconnect = this.reconnectAttempts > 0
             console.log(
                 "[IM @ " + this.config.clientId + "] Connected to the server",
             )
@@ -301,6 +333,19 @@ export class MessagingPeer {
             this.reconnectAttempts = 0
             this.processMessageQueue()
             this.notifyConnectionState("connected")
+            if (wasReconnect) {
+                // Re-register the peer (with its ml-dsa proof) on the fresh
+                // socket so the node restores our session after a drop.
+                this.registerAndWait().catch(error => {
+                    this.handleError({
+                        type: "REGISTRATION_ERROR",
+                        details:
+                            error instanceof Error
+                                ? error.message
+                                : "Failed to re-register after reconnect",
+                    })
+                })
+            }
         }
 
         socket.onclose = () => {
@@ -313,6 +358,11 @@ export class MessagingPeer {
             this.isConnected = false
             this.connectedPeers.clear()
             this.notifyConnectionState("disconnected")
+            // attemptReconnect() bails unless isReconnecting is set. An
+            // intentional disconnect() nulls this.ws, so the guard above already
+            // skips this handler for that case; here the drop is unintended, so
+            // arm reconnection before scheduling it.
+            this.isReconnecting = true
             this.attemptReconnect()
         }
 
@@ -455,17 +505,16 @@ export class MessagingPeer {
     }
 
     /**
-     * Registers the peer with the signaling server
+     * Registers the peer with the signaling server.
+     *
+     * @deprecated A bare register frame is refused by the node, which requires
+     * an ml-dsa proof. This now delegates to {@link registerAndWait}; prefer
+     * calling {@link connect} (which registers for you) or
+     * {@link registerAndWait} directly.
+     * @returns Promise that resolves when registration is confirmed
      */
-    public register(): void {
-        this.sendToServer({
-            type: "register",
-            payload: {
-                clientId: this.config.clientId,
-                publicKey: Array.from(this.config.publicKey),
-            },
-        })
-        console.log("[IM @ " + this.config.clientId + "] Register payload sent")
+    public register(): Promise<void> {
+        return this.registerAndWait()
     }
 
     /**
@@ -474,7 +523,7 @@ export class MessagingPeer {
      */
     public async registerAndWait(): Promise<void> {
         // Creating a proof that shows our signing key
-        const proofSignature = await unifiedCrypto.sign(
+        const proofSignature = await this.crypto.sign(
             "ml-dsa",
             this.config.publicKey,
         )
@@ -533,7 +582,7 @@ export class MessagingPeer {
         // Encrypt the message using ml-kem-aes
         // NOTE This assumes that we have already exchanged public keys with the target peer
         const bytesMessage = new TextEncoder().encode(message)
-        const encryptedMessage: encryptedObject = await unifiedCrypto.encrypt(
+        const encryptedMessage: encryptedObject = await this.crypto.encrypt(
             "ml-kem-aes",
             bytesMessage,
             targetPublicKey,
@@ -836,7 +885,7 @@ export class MessagingPeer {
                     "[IM @ " + this.config.clientId + "] Decrypting message:",
                 )
 
-                unifiedCrypto
+                this.crypto
                     .decrypt(encryptedMessage)
                     .then(decryptedMessage => {
                         console.log(
@@ -906,13 +955,18 @@ export class MessagingPeer {
                     handler(message, "")
                 })
                 break
-            /*case "error":
-                console.error("[IM @ " + this.config.clientId + "] Received an error message: ", message)
+            case "error":
+                console.error(
+                    "[IM @ " +
+                        this.config.clientId +
+                        "] Received an error message: ",
+                    message,
+                )
                 this.handleError({
                     type: message.payload.errorType,
                     details: message.payload.details,
                 })
-                break*/
+                break
             default:
                 console.info(
                     "[IM @ " + this.config.clientId + "] Received a message: ",

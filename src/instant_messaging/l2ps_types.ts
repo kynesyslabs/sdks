@@ -257,5 +257,8 @@ export type ErrorCode =
     | "PEER_NOT_FOUND"
     | "L2PS_NOT_FOUND"
     | "L2PS_SUBMIT_FAILED"
+    | "L2PS_DISABLED"
+    | "L2PS_BACKLOG_FULL"
+    | "QUEUE_FULL"
     | "RATE_LIMITED"
     | "INTERNAL_ERROR"

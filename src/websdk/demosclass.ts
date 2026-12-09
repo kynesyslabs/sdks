@@ -2244,9 +2244,19 @@ export class Demos {
 
     /**
      * Get the identity of the connected RPC.
+     *
+     * @deprecated The node does not currently serve `getPeerIdentity`, so this
+     * call returns an error envelope rather than an identity string. Fully
+     * resolving it needs node-side support; until then this throws on the error
+     * reply instead of handing it back cast as a string.
+     *
+     * @throws When the node answers with a non-200 error envelope (e.g. because
+     * it does not serve `getPeerIdentity`) instead of an identity string.
      */
     async getPeerIdentity(): Promise<string> {
-        return await this.nodeCall("getPeerIdentity")
+        const value = await this.nodeCall("getPeerIdentity")
+        rejectNodeCallErrorEnvelope("getPeerIdentity", value)
+        return value as string
     }
 
     /**
