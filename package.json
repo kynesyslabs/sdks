@@ -277,7 +277,7 @@
         "@ton/core": "^0.63.0",
         "@ton/crypto": "^3.3.0",
         "@ton/ton": "^16.2.4",
-        "@xrplf/isomorphic": "1.0.1",
+        "@xrplf/isomorphic": "1.0.2",
         "axios": "^1.20.0",
         "big-integer": "^1.6.52",
         "bignumber.js": "^9.3.1",
