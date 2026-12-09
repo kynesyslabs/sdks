@@ -1,7 +1,6 @@
 import { ConditionalOperation, DemosWorkOperation, WorkStep } from "@/demoswork"
 import { Conditional } from "./steps"
 import { DataTypes, operators } from "./datatypes"
-import { DemosWorkOutputKey } from "."
 
 export type OperationType =
     | "conditional"
@@ -25,7 +24,8 @@ export interface OperationScript {
  */
 export type UnaryConditionParams = {
     action?: WorkStep | DemosWorkOperation | null
-    value_a: DemosWorkOutputKey | any
+    /** A {@link DemosWorkOutputKey}, or a static operand. */
+    value_a: unknown
     operator: "not"
 }
 
@@ -35,8 +35,10 @@ export type UnaryConditionParams = {
  */
 export type BinaryConditionParams = {
     action?: WorkStep | DemosWorkOperation | null
-    value_a: DemosWorkOutputKey | any
-    value_b: DemosWorkOutputKey | any
+    /** A {@link DemosWorkOutputKey}, or a static operand. */
+    value_a: unknown
+    /** A {@link DemosWorkOutputKey}, or a static operand. */
+    value_b: unknown
     operator: Exclude<operators, "not">
 }
 

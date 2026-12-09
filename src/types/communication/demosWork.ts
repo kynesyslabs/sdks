@@ -44,7 +44,7 @@ export interface demosStepResult {
     workUID: string,
     result: {
         timestamp: number,
-        result: any, // ! Obviously this is just a draft
+        result: unknown,
     }
     resultHash: string,
     signature: Ed25519Material,
@@ -54,7 +54,7 @@ export interface demosStepResult {
 export interface demosResult {
     workUID: string,
     workHash: string, // ? Do we need a hash of the work for verification?
-    results: any[], // ! Obviously this is just a draft
+    results: unknown[],
     resultsHash: string, // We do need a hash of the results for verification
     signature: Ed25519Material,
 }

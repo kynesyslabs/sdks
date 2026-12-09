@@ -41,7 +41,7 @@ export interface MediaItem {
     original_info?: {
         height: number;
         width: number;
-        focus_rects?: any[];
+        focus_rects?: unknown[];
     };
     video_info?: VideoInfo;
 }
@@ -52,10 +52,10 @@ export interface Media {
 }
 
 export interface TweetEntities {
-    hashtags: any[];
-    symbols: any[];
-    timestamps: any[];
-    urls: any[];
+    hashtags: unknown[];
+    symbols: unknown[];
+    timestamps: unknown[];
+    urls: unknown[];
     user_mentions: Array<{
         id_str: string;
         name: string;
@@ -73,12 +73,12 @@ export interface TweetEntities {
         ext_media_availability?: {
             status: string;
         };
-        features?: any;
+        features?: unknown;
         sizes?: MediaSizes;
         original_info?: {
             height: number;
             width: number;
-            focus_rects?: any[];
+            focus_rects?: unknown[];
         };
         allow_download_status?: {
             allow_download: boolean;
@@ -91,7 +91,7 @@ export interface TweetEntities {
         };
         additional_media_info?: {
             monetizable: boolean;
-            source_user?: any;
+            source_user?: unknown;
         };
         source_status_id_str?: string;
         source_user_id_str?: string;
@@ -141,7 +141,7 @@ export interface TwitterProfile {
     rest_id: string;
     blue_verified: boolean;
     affiliates: UserAffiliates;
-    business_account: any[];
+    business_account: unknown[];
     avatar: string;
     header_image: string;
     desc: string;

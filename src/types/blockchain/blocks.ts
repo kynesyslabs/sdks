@@ -53,7 +53,7 @@ export interface Block {
     status: "derived" | "confirmed"
     proposer: BlockProposer
     next_proposer?: BlockProposer
-    validation_data: any
+    validation_data: unknown
 }
 
 // REVIEW: Genesis block extends Block with typed extra field containing genesis data

@@ -346,7 +346,13 @@ export async function runProgrammaticTx(
     // `broadcast` returns transport failures and node refusals. Only a
     // confirmed 200 is a send. `broadcastAndWait` already throws unless it
     // observed a terminal on-chain state, so its resolution is the 200.
-    if (!opts.wait) assertBroadcastAccepted(broadcast, hash)
+    // Only reached when !opts.wait, where `broadcast` is the plain
+    // broadcast() response (not the broadcastAndWait outcome shape).
+    if (!opts.wait)
+        assertBroadcastAccepted(
+            broadcast as { result?: unknown; response?: unknown },
+            hash,
+        )
 
     return {
         broadcasted: true,

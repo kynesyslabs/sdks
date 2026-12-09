@@ -13,7 +13,7 @@ import { IWeb2Request } from "../web2"
  * This can be either a static value (number, string, object, etc.) or an internal value (a reference to a work output).
  */
 export type Operand =
-    | { type: DataTypes.static; value: any }
+    | { type: DataTypes.static; value: unknown }
     | { type: DataTypes.internal; workUID: string; key: string }
 
 interface BaseCondition {

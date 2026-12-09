@@ -329,7 +329,7 @@ describe("generateOperation", () => {
         expect(rpc.params).toHaveLength(2)
         expect(rpc.params[0]).toEqual(operation)
         expect(JSON.stringify(rpc.params[0])).toBe(JSON.stringify(operation))
-        expect(typeof rpc.params[0].amount).toBe("string")
+        expect(typeof (rpc.params[0] as any).amount).toBe("string")
 
         // The RPC carries the signature as lossless hex (#298), not a UTF-8
         // decode of the raw bytes.
@@ -419,7 +419,7 @@ describe("generateOperation", () => {
             "5",
             "USDC",
         )
-        const operation = rpc.params[0]
+        const operation = rpc.params[0] as Record<string, any>
         const canonical = Hashing.sha256(JSON.stringify(operation))
         const reordered = Hashing.sha256(
             JSON.stringify({
@@ -877,14 +877,14 @@ describe("gasless bridge encoding", () => {
                 "42",
             )
 
-            expect(testnet.depositOperation.params[0].chainKey).toBe("eth.sepolia")
-            expect(mainnet.depositOperation.params[0].chainKey).toBe("eth.mainnet")
-            expect(unset.depositOperation.params[0].chainKey).toBe(".sepolia")
+            expect((testnet.depositOperation.params[0] as any).chainKey).toBe("eth.sepolia")
+            expect((mainnet.depositOperation.params[0] as any).chainKey).toBe("eth.mainnet")
+            expect((unset.depositOperation.params[0] as any).chainKey).toBe(".sepolia")
             // The returned signature authorizes the bridge, which does not
             // include the env-derived chain key. The deposit signature does.
             expect(testnet.signature).toBe(mainnet.signature)
-            expect(testnet.depositOperation.params[0].signature).not.toBe(
-                mainnet.depositOperation.params[0].signature,
+            expect((testnet.depositOperation.params[0] as any).signature).not.toBe(
+                (mainnet.depositOperation.params[0] as any).signature,
             )
 
             expect(testnet.bridgeOperation).toEqual({
@@ -903,13 +903,13 @@ describe("gasless bridge encoding", () => {
                     },
                 ],
             })
-            expect(testnet.depositOperation.params[0]).toMatchObject({
+            expect((testnet.depositOperation.params[0] as any)).toMatchObject({
                 nonce: 4,
                 usdcAddress: usdcContracts.ETHEREUM,
                 amount: "42",
                 chainKey: "eth.sepolia",
             })
-            expect(testnet.depositOperation.params[0].signature).not.toBe(
+            expect((testnet.depositOperation.params[0] as any).signature).not.toBe(
                 testnet.signature,
             )
             expectHexSignature(
@@ -928,7 +928,7 @@ describe("gasless bridge encoding", () => {
                 signer.publicKeyBytes,
             )
             expectHexSignature(
-                String(testnet.depositOperation.params[0].signature),
+                String((testnet.depositOperation.params[0] as any).signature),
                 {
                     action: "LIQUIDITY_TANK_DEPOSIT",
                     user: signer.publicKey,
@@ -939,7 +939,7 @@ describe("gasless bridge encoding", () => {
                 },
                 signer.publicKeyBytes,
             )
-            expect(unset.bridgeOperation.params[0].bridgeFeeBps).toBe(0)
+            expect((unset.bridgeOperation.params[0] as any).bridgeFeeBps).toBe(0)
         } finally {
             if (previous === undefined) {
                 delete process.env.NODE_ENV
@@ -1087,8 +1087,8 @@ describe("atomic deposit and bridge encoding", () => {
             OTHER_CONTRACT,
             "base.mainnet",
         )
-        const { signature: firstSig, ...firstRest } = first.operation.params[0]
-        const { signature: secondSig, ...secondRest } = second.operation.params[0]
+        const { signature: firstSig, ...firstRest } = (first.operation.params[0] as Record<string, any>)
+        const { signature: secondSig, ...secondRest } = (second.operation.params[0] as Record<string, any>)
 
         expect(first.signature).toBe(firstSig)
         expect(firstRest).toEqual(secondRest)

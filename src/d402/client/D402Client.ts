@@ -18,6 +18,18 @@ import {
     validateEd25519Address,
 } from '@/utils'
 
+function broadcastReason(
+    broadcast: { response?: unknown; extra?: unknown } | null | undefined,
+): unknown {
+    const response = broadcast?.response
+    if (response && typeof response === "object" && "message" in response) {
+        const message = (response as { message?: unknown }).message
+        if (message != null) return message
+    }
+    if (response != null) return response
+    return broadcast?.extra
+}
+
 export class D402Client {
     private demos: Demos
 
@@ -116,7 +128,7 @@ export class D402Client {
             const broadcast = await this.demos.broadcast(validity)
             const status = Number(broadcast?.result)
             if (status >= 400 && status < 500) {
-                const reason = broadcast?.response?.message ?? broadcast?.response ?? broadcast?.extra
+                const reason = broadcastReason(broadcast)
                 return {
                     success: false,
                     hash,

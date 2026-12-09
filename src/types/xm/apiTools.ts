@@ -7,7 +7,7 @@ export interface SolNativeTransfer {
 
 export interface SolTokenBalanceChange {
     // Add specific token balance change properties as needed
-    [key: string]: any;
+    [key: string]: unknown;
 }
 
 export interface SolAccountData {
@@ -20,7 +20,7 @@ export interface SolInstruction {
     accounts: string[];
     data: string;
     programId: string;
-    innerInstructions: any[]; // Can be more specific based on actual inner instruction structure
+    innerInstructions: unknown[]; // Can be more specific based on actual inner instruction structure
 }
 
 export interface SolTransaction {
@@ -32,12 +32,12 @@ export interface SolTransaction {
     signature: string;
     slot: number;
     timestamp: number;
-    tokenTransfers: any[]; // Can be more specific based on actual token transfer structure
+    tokenTransfers: unknown[]; // Can be more specific based on actual token transfer structure
     nativeTransfers: SolNativeTransfer[];
     accountData: SolAccountData[];
-    transactionError: any | null;
+    transactionError: unknown;
     instructions: SolInstruction[];
-    events: Record<string, any>;
+    events: Record<string, unknown>;
 }
 
 export type SolanaTransactionResponse = SolTransaction[];

@@ -267,7 +267,7 @@ describe("broadcast nonce accounting", () => {
             "c".repeat(64),
             Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
         )
-        jest.spyOn(demos, "call").mockImplementation(async (method: string) => {
+        ;(jest.spyOn(demos, "call") as any).mockImplementation(async (method: string) => {
             if (method === "execute") return failureEnvelope(lost)
             return { state: "pending" }
         })
@@ -330,7 +330,7 @@ describe("broadcast nonce accounting", () => {
             "c".repeat(64),
             Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }),
         )
-        jest.spyOn(demos, "call").mockImplementation(async (method: string) => {
+        ;(jest.spyOn(demos, "call") as any).mockImplementation(async (method: string) => {
             if (method === "execute") return failureEnvelope(lost)
             return { state: "included", blockNumber: 8 }
         })

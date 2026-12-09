@@ -60,7 +60,7 @@ export interface GCREditAssignIdentity {
     type: "identity"
     isRollback: boolean
     account: string
-    identity: any // TODO Define the type of the identity change object based on StoredIdentities
+    identity: unknown // TODO Define the type of the identity change object based on StoredIdentities
     txhash: string
 }
 
@@ -163,14 +163,14 @@ export interface GCREditSmartContract {
 
     // Call-specific fields
     method?: string
-    args?: any[]
+    args?: unknown[]
 
     // State-specific fields
     key?: string
-    value?: any
+    value?: unknown
 
     // Results
-    result?: any
+    result?: unknown
     gasUsed?: number
 }
 
@@ -183,8 +183,8 @@ export interface GCREditStorageProgram {
         operation: string       // CREATE, WRITE, DELETE, UPDATE_ACCESS_CONTROL
         sender: string          // Transaction sender
         data?: {                // Optional for DELETE operations
-            variables: any      // Key-value storage data
-            metadata: any       // Program metadata (deployer, accessControl, etc.)
+            variables: unknown  // Key-value storage data
+            metadata: Record<string, unknown> | null // Program metadata (deployer, accessControl, etc.)
         }
     }
 }
