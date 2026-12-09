@@ -40,7 +40,6 @@ import {
 } from "@/encryption"
 import type { RPCResponse } from "@/types"
 import type { BridgeTradePayload } from "@/types/bridge/bridgeTradePayload"
-import type { RubicTradeWirePayload } from "@/types/bridge/rubicTradeWirePayload"
 import type { Transaction } from "@/types/blockchain/Transaction"
 import type { Demos } from "@/websdk"
 
@@ -65,6 +64,10 @@ function throwawayIdentity(seedByte: number) {
 
 const signer = throwawayIdentity(7)
 const otherSigner = throwawayIdentity(9)
+
+const SEPOLIA = 11155111
+const CONTRACT = "0x" + "c0".repeat(20)
+const OTHER_CONTRACT = "0x" + "d1".repeat(20)
 
 function expectHexSignature(
     hexSignature: string,
@@ -328,18 +331,11 @@ describe("generateOperation", () => {
         expect(JSON.stringify(rpc.params[0])).toBe(JSON.stringify(operation))
         expect(typeof rpc.params[0].amount).toBe("string")
 
-        const hash = Hashing.sha256(JSON.stringify(operation))
-        const raw = Cryptography.sign(hash, signer.privateKeyBytes)
-        expect(Cryptography.verify(hash, raw, signer.publicKeyBytes)).toBe(true)
-        // The RPC carries a UTF-8 decode of the raw signature, not hex.
-        expect(rpc.params[1]).toBe(new TextDecoder().decode(raw))
-        expect(rpc.params[1]).not.toBe(uint8ArrayToHex(raw))
-        expect(String(rpc.params[1]).includes("\uFFFD")).toBe(true)
-        expect(
-            Buffer.from(new TextEncoder().encode(String(rpc.params[1]))).equals(
-                Buffer.from(raw),
-            ),
-        ).toBe(false)
+        // The RPC carries the signature as lossless hex (#298), not a UTF-8
+        // decode of the raw bytes.
+        const raw = Cryptography.sign(Hashing.sha256(JSON.stringify(operation)), signer.privateKeyBytes)
+        expect(rpc.params[1]).toBe(uint8ArrayToHex(raw))
+        expectHexSignature(String(rpc.params[1]), operation, signer.publicKeyBytes)
     })
 
     test("same inputs and key reproduce the payload; a second key changes only the signature", () => {
@@ -980,7 +976,7 @@ describe("atomic deposit and bridge encoding", () => {
         tokenName?: string
         destChain?: string
     }) {
-        const chainId = overrides?.chainId ?? 11155111
+        const chainId = overrides?.chainId ?? SEPOLIA
         return {
             action: "LIQUIDITY_TANK_DEPOSIT_AND_BRIDGE",
             user: signer.publicKey,
@@ -992,11 +988,22 @@ describe("atomic deposit and bridge encoding", () => {
             recipient: DESTINATION,
             bridgeFeeBps: overrides?.bridgeFeeBps ?? 0,
             chainId,
-            contractAddress: overrides?.contractAddress ?? "0x...",
+            contractAddress: overrides?.contractAddress ?? CONTRACT,
         }
     }
 
-    test("defaults chain id, contract, chain key, and fee, and signs chainId as originChain", () => {
+    test("needs an explicit chain id and a real contract address (#298)", () => {
+        const call = (chainId?: number, contract?: string) => () =>
+            NativeBridgeMethods.generateAtomicDepositAndBridge(
+                signer.privateKey, signer.publicKey, 0, "usdc", "999", "polygon", DESTINATION, 0, chainId, contract,
+            )
+        expect(call()).toThrow("chainId is required")
+        expect(call(SEPOLIA)).toThrow("contractAddress is required")
+        expect(call(SEPOLIA, "0x...")).toThrow("placeholder")
+        expect(call(SEPOLIA, "0xabc")).toThrow("valid address")
+    })
+
+    test("defaults chain key and fee, and signs chainId as originChain", () => {
         const result = NativeBridgeMethods.generateAtomicDepositAndBridge(
             signer.privateKey,
             signer.publicKey,
@@ -1005,6 +1012,9 @@ describe("atomic deposit and bridge encoding", () => {
             "999",
             "polygon",
             DESTINATION,
+            undefined,
+            SEPOLIA,
+            CONTRACT,
         )
         expect(result.operation).toEqual({
             method: "executeAtomicDepositAndBridge",
@@ -1036,8 +1046,8 @@ describe("atomic deposit and bridge encoding", () => {
                 "polygon",
                 DESTINATION,
                 0,
-                11155111,
-                "0x...",
+                SEPOLIA,
+                CONTRACT,
             )
         const splitOperation =
             NativeBridgeMethods.generateAtomicDepositAndBridgeOperation(
@@ -1069,12 +1079,12 @@ describe("atomic deposit and bridge encoding", () => {
         ] as const
         const first = NativeBridgeMethods.generateAtomicDepositAndBridge(
             ...shared,
-            "0xabc",
+            CONTRACT,
             "base.mainnet",
         )
         const second = NativeBridgeMethods.generateAtomicDepositAndBridge(
             ...shared,
-            "0xdef",
+            OTHER_CONTRACT,
             "base.mainnet",
         )
         const { signature: firstSig, ...firstRest } = first.operation.params[0]
@@ -1094,7 +1104,7 @@ describe("atomic deposit and bridge encoding", () => {
         const signedMessage = atomicMessage({
             nonce: 6,
             chainId: 8453,
-            contractAddress: "0xabc",
+            contractAddress: CONTRACT,
             bridgeFeeBps: 25,
             depositAmount: HUGE_UINT,
             tokenName: "eth",
@@ -1151,6 +1161,9 @@ describe("atomic deposit and bridge encoding", () => {
                 "1",
                 "base",
                 DESTINATION,
+                0,
+                SEPOLIA,
+                CONTRACT,
             ),
         ).toThrow(TypeError)
     })
@@ -1164,16 +1177,9 @@ describe("RubicBridge RPC envelopes", () => {
         fromChainId: 137,
         toChainId: 1,
     }
-    const mockTrade: RubicTradeWirePayload = {
-        trade: null,
-        tradeType: "lifi",
-        error: { code: "NO_ROUTE" },
-    }
-
     test.each([
         ["getTrade", "get_trade", trade],
         ["executeTrade", "execute_trade", trade],
-        ["executeMockTrade", "execute_mock_trade", mockTrade],
     ] as const)(
         "%s posts %s with the payload object and confirm=true",
         async (method, rpcMethod, payload) => {
@@ -1182,7 +1188,7 @@ describe("RubicBridge RPC envelopes", () => {
             const call = bridge[method] as (
                 demos: Demos,
                 chain: string,
-                payload: BridgeTradePayload | RubicTradeWirePayload,
+                payload: BridgeTradePayload,
             ) => Promise<RPCResponse>
             const result = await call(demos, "not-a-chain", payload)
 
@@ -1223,17 +1229,17 @@ describe("RubicBridge RPC envelopes", () => {
         })
     })
 
-    test.each(["getTrade", "executeTrade", "executeMockTrade"] as const)(
+    test.each(["getTrade", "executeTrade"] as const)(
         "%s propagates an RPC rejection",
         async method => {
             const bridge = new RubicBridge()
             const { demos, rpcCall } = stubRpc()
             rpcCall.mockRejectedValueOnce(new Error("socket hang up"))
-            const payload = method === "executeMockTrade" ? mockTrade : trade
+            const payload = trade
             const call = bridge[method] as (
                 demos: Demos,
                 chain: string,
-                payload: BridgeTradePayload | RubicTradeWirePayload,
+                payload: BridgeTradePayload,
             ) => Promise<RPCResponse>
             await expect(call(demos, "polygon", payload)).rejects.toThrow(
                 "socket hang up",

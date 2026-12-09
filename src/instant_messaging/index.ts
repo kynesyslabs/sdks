@@ -99,7 +99,9 @@ export { PROOF_DOMAIN, registerProofMessage, historyProofMessage } from "./proof
  * const peer = new MessagingPeer({
  *   serverUrl: 'ws://your-signaling-server:3000',
  *   clientId: 'your-unique-id',
- *   publicKey: yourPublicKey // Your ml-kem public key
+ *   publicKey: yourPublicKey, // Your ml-kem public key
+ *   // Optional: reuse a connected Demos instance's identity for sign/encrypt/decrypt.
+ *   crypto: demos.crypto
  * });
  *
  * // Connect to the server
@@ -148,7 +150,11 @@ export { PROOF_DOMAIN, registerProofMessage, historyProofMessage } from "./proof
  * ```
  */
 
-import { unifiedCrypto, encryptedObject } from "@/encryption/unifiedCrypto"
+import {
+    unifiedCrypto,
+    encryptedObject,
+    UnifiedCrypto,
+} from "@/encryption/unifiedCrypto"
 import {
     serializeUint8Array,
     deserializeUint8Array,
@@ -158,10 +164,27 @@ import {
     SerializedSignedObject,
 } from "@/encryption/unifiedCrypto"
 
+/**
+ * The subset of the unified crypto surface the messaging peer relies on:
+ * `sign` for the registration proof, `encrypt`/`decrypt` for message payloads.
+ * A connected Demos instance's `crypto` satisfies this, as does the global
+ * `unifiedCrypto`.
+ */
+export type MessagingCrypto = Pick<
+    UnifiedCrypto,
+    "sign" | "encrypt" | "decrypt"
+>
+
 export interface MessagingPeerConfig {
     serverUrl: string
     clientId: string
     publicKey: Uint8Array
+    /**
+     * Optional crypto provider. Pass a connected Demos instance's `crypto`
+     * (`demos.crypto`) so signing and encryption use that instance's identity.
+     * Falls back to the global `unifiedCrypto` when omitted.
+     */
+    crypto?: MessagingCrypto
 }
 
 export interface Message {
@@ -177,6 +200,12 @@ export interface Message {
         | "debug_question"
         | "error"
     payload: any
+    /**
+     * Set on every frame the peer sends. A node that supports it echoes it on
+     * the error frame it answers that frame with, so the error reaches only
+     * the request it refuses.
+     */
+    requestId?: string
 }
 
 type MessageHandler = (message: any, fromId: string) => void
@@ -189,7 +218,16 @@ type ConnectionStateHandler = (
 export class MessagingPeer {
     public ws: WebSocket | null = null
     private config: MessagingPeerConfig
+    /** Crypto provider for sign/encrypt/decrypt; defaults to global unifiedCrypto. */
+    private crypto: MessagingCrypto
     private messageHandlers: Set<MessageHandler> = new Set()
+    /** Waiters of awaitResponse(); unlike user handlers they also see error frames. */
+    private responseWaiters: Set<MessageHandler> = new Set()
+    /** The socket the peer last registered on, and the registration in flight. */
+    private registeredSocket: WebSocket | null = null
+    private registration: { socket: WebSocket | null; done: Promise<void> } | null =
+        null
+    private requestSeq = 0
     private errorHandlers: Set<ErrorHandler> = new Set()
     private peerDisconnectedHandlers: Set<PeerDisconnectedHandler> = new Set()
     private connectionStateHandlers: Set<ConnectionStateHandler> = new Set()
@@ -204,6 +242,9 @@ export class MessagingPeer {
 
     constructor(config: MessagingPeerConfig) {
         this.config = config
+        // Use the caller-supplied crypto (e.g. a connected Demos instance's
+        // crypto) when provided, otherwise fall back to the global singleton.
+        this.crypto = config.crypto ?? unifiedCrypto
     }
 
     /**
@@ -293,14 +334,30 @@ export class MessagingPeer {
 
         socket.onopen = () => {
             if (this.ws !== socket) return
+            // A non-zero attempt count means this open is a reconnect, not the
+            // first connection. The first connection's registration is driven by
+            // connect(); a reconnect must re-register itself.
+            const wasReconnect = this.reconnectAttempts > 0
             console.log(
                 "[IM @ " + this.config.clientId + "] Connected to the server",
             )
             this.isConnected = true
             this.isReconnecting = false
             this.reconnectAttempts = 0
-            this.processMessageQueue()
             this.notifyConnectionState("connected")
+            if (wasReconnect) {
+                // Re-register the peer (with its ml-dsa proof) on the fresh
+                // socket so the node restores our session after a drop.
+                this.registerAndWait().catch(error => {
+                    this.handleError({
+                        type: "REGISTRATION_ERROR",
+                        details:
+                            error instanceof Error
+                                ? error.message
+                                : "Failed to re-register after reconnect",
+                    })
+                })
+            }
         }
 
         socket.onclose = () => {
@@ -313,6 +370,11 @@ export class MessagingPeer {
             this.isConnected = false
             this.connectedPeers.clear()
             this.notifyConnectionState("disconnected")
+            // attemptReconnect() bails unless isReconnecting is set. An
+            // intentional disconnect() nulls this.ws, so the guard above already
+            // skips this handler for that case; here the drop is unintended, so
+            // arm reconnection before scheduling it.
+            this.isReconnecting = true
             this.attemptReconnect()
         }
 
@@ -392,12 +454,15 @@ export class MessagingPeer {
      * @param messageType - The type of message to wait for
      * @param filterFn - Optional function to filter messages by additional criteria
      * @param timeout - Optional timeout in milliseconds (default: 10000)
+     * @param requestId - The id the request was sent with; an error frame that
+     *   names another request does not end this wait
      * @returns Promise that resolves with the message payload or rejects with an error
      */
     public async awaitResponse<T = any>(
         messageType: Message["type"],
         filterFn?: (message: Message) => boolean,
         timeout: number = 10000,
+        requestId?: string,
     ): Promise<T> {
         return new Promise((resolve, reject) => {
             let settled = false
@@ -406,7 +471,7 @@ export class MessagingPeer {
                 if (settled) return false
                 settled = true
                 clearTimeout(timeoutId)
-                this.removeMessageHandler(handler)
+                this.responseWaiters.delete(handler)
                 return true
             }
 
@@ -429,7 +494,7 @@ export class MessagingPeer {
 
                 const matches =
                     msg.type === messageType && (!filterFn || filterFn(msg))
-                if (!matches && msg.type !== "error") return
+                if (!matches && !this.ownsError(msg, requestId)) return
                 if (!finish()) return
 
                 if (matches) {
@@ -450,31 +515,60 @@ export class MessagingPeer {
                 reject(new Error(details || "Unknown error"))
             }
 
-            this.messageHandlers.add(handler)
+            this.responseWaiters.add(handler)
         })
     }
 
     /**
-     * Registers the peer with the signaling server
+     * Registers the peer with the signaling server.
+     *
+     * @deprecated A bare register frame is refused by the node, which requires
+     * an ml-dsa proof. This now delegates to {@link registerAndWait}; prefer
+     * calling {@link connect} (which registers for you) or
+     * {@link registerAndWait} directly. Failures are reported to
+     * {@link onError}.
      */
     public register(): void {
-        this.sendToServer({
-            type: "register",
-            payload: {
-                clientId: this.config.clientId,
-                publicKey: Array.from(this.config.publicKey),
-            },
+        this.registerAndWait().catch(error => {
+            this.handleError({
+                type: "REGISTRATION_ERROR",
+                details:
+                    error instanceof Error
+                        ? error.message
+                        : "Registration failed",
+            })
         })
-        console.log("[IM @ " + this.config.clientId + "] Register payload sent")
     }
 
     /**
      * Registers the peer with the signaling server and waits for confirmation
      * @returns Promise that resolves when registration is confirmed
      */
-    public async registerAndWait(): Promise<void> {
+    public registerAndWait(): Promise<void> {
+        const socket = this.ws
+        if (socket && socket === this.registeredSocket) return Promise.resolve()
+        if (this.registration?.socket === socket) return this.registration.done
+        const done = this.sendRegistration().then(() => {
+            this.registeredSocket = socket
+            // Frames queued while the socket was down need the registration
+            // the node checks for, so they go out only now, and only if
+            // this socket is still the live one.
+            if (this.ws === socket && this.isConnected) {
+                this.processMessageQueue()
+            }
+        })
+        const registration = { socket, done }
+        this.registration = registration
+        const clear = () => {
+            if (this.registration === registration) this.registration = null
+        }
+        done.then(clear, clear)
+        return done
+    }
+
+    private async sendRegistration(): Promise<void> {
         // Creating a proof that shows our signing key
-        const proofSignature = await unifiedCrypto.sign(
+        const proofSignature = await this.crypto.sign(
             "ml-dsa",
             this.config.publicKey,
         )
@@ -533,7 +627,7 @@ export class MessagingPeer {
         // Encrypt the message using ml-kem-aes
         // NOTE This assumes that we have already exchanged public keys with the target peer
         const bytesMessage = new TextEncoder().encode(message)
-        const encryptedMessage: encryptedObject = await unifiedCrypto.encrypt(
+        const encryptedMessage: encryptedObject = await this.crypto.encrypt(
             "ml-kem-aes",
             bytesMessage,
             targetPublicKey,
@@ -704,13 +798,16 @@ export class MessagingPeer {
      * @param message - The message to send
      */
     private sendToServer(message: Message): void {
+        const frame = message.requestId
+            ? message
+            : { ...message, requestId: this.nextRequestId() }
         if (!this.ws || !this.isConnected) {
-            this.messageQueue.push(message)
+            this.messageQueue.push(frame)
             return
         }
 
         try {
-            this.ws.send(JSON.stringify(message))
+            this.ws.send(JSON.stringify(frame))
         } catch (error) {
             this.handleError({
                 type: "SEND_ERROR",
@@ -747,14 +844,13 @@ export class MessagingPeer {
         } = options
 
         try {
-            // Send the message
-            this.sendToServer(message)
-
-            // Wait for the response
+            const requestId = this.nextRequestId()
+            this.sendToServer({ ...message, requestId })
             return await this.awaitResponse<T>(
                 expectedResponseType,
                 filterFn,
                 timeout,
+                requestId,
             )
         } catch (error) {
             // Custom error handling
@@ -836,7 +932,7 @@ export class MessagingPeer {
                     "[IM @ " + this.config.clientId + "] Decrypting message:",
                 )
 
-                unifiedCrypto
+                this.crypto
                     .decrypt(encryptedMessage)
                     .then(decryptedMessage => {
                         console.log(
@@ -847,9 +943,7 @@ export class MessagingPeer {
                         )
                         // NOTE If something is added here, it will be executed for every message
                         // Below are the user-defined message handlers (through peer.onMessage)
-                        this.messageHandlers.forEach(handler => {
-                            handler(decryptedMessage, message.payload.fromId)
-                        })
+                        this.dispatch(decryptedMessage, message.payload.fromId)
                     })
                     .catch(error => {
                         this.handleError({
@@ -872,9 +966,7 @@ export class MessagingPeer {
                     message.payload,
                 )
                 // Pass the message to any temporary handlers waiting for this response
-                this.messageHandlers.forEach(handler => {
-                    handler(message, "")
-                })
+                this.dispatch(message, "")
                 break
             case "peer_disconnected":
                 this.connectedPeers.delete(message.payload.peerId)
@@ -890,9 +982,7 @@ export class MessagingPeer {
                     message.payload,
                 )
                 // Pass the message to any temporary handlers waiting for this response
-                this.messageHandlers.forEach(handler => {
-                    handler(message, "")
-                })
+                this.dispatch(message, "")
                 break
             case "peer_response":
                 console.log(
@@ -902,28 +992,57 @@ export class MessagingPeer {
                     message.payload,
                 )
                 // Pass the message to any temporary handlers waiting for this response
-                this.messageHandlers.forEach(handler => {
-                    handler(message, "")
+                this.dispatch(message, "")
+                break
+            case "error":
+                console.error(
+                    "[IM @ " +
+                        this.config.clientId +
+                        "] Received an error message: ",
+                    message,
+                )
+                // A request waiting for its answer fails with the node's reason
+                // instead of timing out; user onMessage handlers never see it.
+                this.responseWaiters.forEach(waiter => waiter(message, ""))
+                this.handleError({
+                    type: message.payload?.errorType,
+                    details: message.payload?.details,
                 })
                 break
-            /*case "error":
-                console.error("[IM @ " + this.config.clientId + "] Received an error message: ", message)
-                this.handleError({
-                    type: message.payload.errorType,
-                    details: message.payload.details,
-                })
-                break*/
             default:
                 console.info(
                     "[IM @ " + this.config.clientId + "] Received a message: ",
                 )
                 console.log(message.type)
                 // Pass the message to any temporary handlers waiting for this response
-                this.messageHandlers.forEach(handler => {
-                    handler(message, "")
-                })
+                this.dispatch(message, "")
                 break
         }
+    }
+
+    /**
+     * Whether an error frame answers the request sent with `requestId`. A
+     * node that echoes request ids names the request; an older one names
+     * none, and its error is taken only when a single request is waiting,
+     * since it cannot be told apart otherwise.
+     */
+    private ownsError(message: Message, requestId?: string): boolean {
+        if (message.type !== "error") return false
+        if (typeof message.requestId === "string") {
+            return message.requestId === requestId
+        }
+        return this.responseWaiters.size === 1
+    }
+
+    private nextRequestId(): string {
+        this.requestSeq += 1
+        return `r${this.requestSeq}`
+    }
+
+    /** Passes a frame to the user's handlers and to the response waiters. */
+    private dispatch(message: any, fromId: string): void {
+        this.messageHandlers.forEach(handler => handler(message, fromId))
+        this.responseWaiters.forEach(waiter => waiter(message, fromId))
     }
 
     /**
@@ -952,11 +1071,11 @@ export class MessagingPeer {
      * Process queued messages
      */
     private processMessageQueue(): void {
-        while (this.messageQueue.length > 0) {
-            const message = this.messageQueue.shift()
-            if (message) {
-                this.sendToServer(message)
-            }
+        // sendToServer queues a frame again when it cannot go out, so only
+        // the frames queued before this call are taken.
+        const pending = this.messageQueue.splice(0)
+        for (const message of pending) {
+            this.sendToServer(message)
         }
     }
 }

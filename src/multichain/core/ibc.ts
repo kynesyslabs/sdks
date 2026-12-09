@@ -240,7 +240,7 @@ export class IBC extends DefaultChain implements IBCDefaultChain {
 
     override async verifyMessage(message: string, signature: string, publicKey: string): Promise<boolean> {
         if (!verifyInputWithinBounds(message, signature, publicKey)) return false
-        const signatureBytes = fromBase64(signature);
+        const signatureBytes = fromBase64(signature.split("|")[0]);
         const rAndSBytes = signatureBytes.slice(0, 64);
         const publicKeyBytes = fromBase64(publicKey);
         const signatureObj = Secp256k1Signature.fromFixedLength(rAndSBytes);

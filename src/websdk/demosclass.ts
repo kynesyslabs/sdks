@@ -109,6 +109,12 @@ import {
 } from "@/storage"
 import { StorageProgramResponse } from "@/storage/StorageProgram"
 
+/** Options of {@link Demos.connect}. */
+export interface ConnectOptions {
+    /** Signing refuses unless the node reports this chain id. */
+    expectedChainId?: number
+}
+
 async function sleep(ms: number, signal?: AbortSignal) {
     return new Promise<void>(resolve => {
         const done = () => {
@@ -451,7 +457,7 @@ export class Demos {
      */
     async connect(
         rpc_url: string,
-        options?: { expectedChainId?: number },
+        options?: ConnectOptions,
     ): Promise<boolean> {
         const pinned = options?.expectedChainId
         if (
@@ -514,18 +520,22 @@ export class Demos {
      *                 restoration and produce a different address.
      *                 Omit to connect without a wallet.
      * @param walletOptions - Forwarded to {@link connectWallet}.
+     * @param connectOptions - Forwarded to {@link connect}. Pass
+     *   `expectedChainId` for any wallet that holds funds: without it the
+     *   node decides which chain a signature is valid on.
      * @returns This connected Demos instance.
      */
-    async start(rpc_url: string, wallet?: string, walletOptions?: WalletConnectionOptions): Promise<this>
+    async start(rpc_url: string, wallet?: string, walletOptions?: WalletConnectionOptions, connectOptions?: ConnectOptions): Promise<this>
     /** @deprecated Seed bytes derive a different address; pass the mnemonic string for new wallets. */
-    async start(rpc_url: string, wallet: Uint8Array, walletOptions?: WalletConnectionOptions): Promise<this>
-    async start(rpc_url: string, wallet?: string | Uint8Array, walletOptions?: WalletConnectionOptions): Promise<this>
+    async start(rpc_url: string, wallet: Uint8Array, walletOptions?: WalletConnectionOptions, connectOptions?: ConnectOptions): Promise<this>
+    async start(rpc_url: string, wallet?: string | Uint8Array, walletOptions?: WalletConnectionOptions, connectOptions?: ConnectOptions): Promise<this>
     async start(
         rpc_url: string,
         wallet?: string | Uint8Array,
         walletOptions?: WalletConnectionOptions,
+        connectOptions?: ConnectOptions,
     ): Promise<this> {
-        await this.connect(rpc_url)
+        await this.connect(rpc_url, connectOptions)
         if (wallet !== undefined) {
             await this.connectWallet(wallet, walletOptions)
         }
@@ -546,18 +556,20 @@ export class Demos {
      * @param wallet - Mnemonic string. Raw seed bytes are deprecated for mnemonic
      *                 restoration and produce a different address.
      * @param walletOptions - Forwarded to {@link connectWallet}.
+     * @param connectOptions - Forwarded to {@link connect}; see the instance `start`.
      * @returns The started shared Demos instance.
      */
-    static async start(rpc_url: string, wallet?: string, walletOptions?: WalletConnectionOptions): Promise<Demos>
+    static async start(rpc_url: string, wallet?: string, walletOptions?: WalletConnectionOptions, connectOptions?: ConnectOptions): Promise<Demos>
     /** @deprecated Seed bytes derive a different address; pass the mnemonic string for new wallets. */
-    static async start(rpc_url: string, wallet: Uint8Array, walletOptions?: WalletConnectionOptions): Promise<Demos>
-    static async start(rpc_url: string, wallet?: string | Uint8Array, walletOptions?: WalletConnectionOptions): Promise<Demos>
+    static async start(rpc_url: string, wallet: Uint8Array, walletOptions?: WalletConnectionOptions, connectOptions?: ConnectOptions): Promise<Demos>
+    static async start(rpc_url: string, wallet?: string | Uint8Array, walletOptions?: WalletConnectionOptions, connectOptions?: ConnectOptions): Promise<Demos>
     static async start(
         rpc_url: string,
         wallet?: string | Uint8Array,
         walletOptions?: WalletConnectionOptions,
+        connectOptions?: ConnectOptions,
     ): Promise<Demos> {
-        return Demos.instance.start(rpc_url, wallet, walletOptions)
+        return Demos.instance.start(rpc_url, wallet, walletOptions, connectOptions)
     }
 
     /**
@@ -734,7 +746,8 @@ export class Demos {
      *    1 DEM = 10^9 OS). Use `denomination.demToOs(...)` to convert
      *    a human-readable DEM input.
      *  - `number` (deprecated, v2 callers): amount in DEM. Auto-converted
-     *    to OS internally via `OS_PER_DEM`. Will be removed in v4.
+     *    to OS internally via `OS_PER_DEM`. Still accepted; prefer the
+     *    `bigint` (OS) form in new code.
      *
      * Sub-DEM precision is rejected with `SubDemPrecisionError` when
      * the connected node is pre-fork — its legacy DEM-`number` wire
@@ -2244,9 +2257,19 @@ export class Demos {
 
     /**
      * Get the identity of the connected RPC.
+     *
+     * @deprecated The node does not currently serve `getPeerIdentity`, so this
+     * call returns an error envelope rather than an identity string. Fully
+     * resolving it needs node-side support; until then this throws on the error
+     * reply instead of handing it back cast as a string.
+     *
+     * @throws When the node answers with a non-200 error envelope (e.g. because
+     * it does not serve `getPeerIdentity`) instead of an identity string.
      */
     async getPeerIdentity(): Promise<string> {
-        return await this.nodeCall("getPeerIdentity")
+        const value = await this.nodeCall("getPeerIdentity")
+        rejectNodeCallErrorEnvelope("getPeerIdentity", value)
+        return value as string
     }
 
     /**
@@ -2289,10 +2312,11 @@ export class Demos {
      * The **confirmed** nonce of an address: the highest nonce the chain has
      * included for it, not the value to sign the next transaction with.
      *
-     * A node running the `nonceEnforcement` network upgrade requires the exact
-     * next nonce — `confirmed + 1 + pending`, where `pending` is how many of
-     * this address's own transactions are already waiting in its mempool — and
-     * rejects any other value. Nodes without it accept any nonce above the
+     * A node running the `nonceIntegrity` network upgrade accepts a nonce from
+     * the next expected one (`confirmed + 1 + pending`, where `pending` is how
+     * many of this address's own transactions are already waiting in its
+     * mempool) up to 16 ahead of it; anything below the next expected value or
+     * further ahead is rejected. Nodes without it accept any nonce above the
      * confirmed one. Either way a caller passing an explicit nonce wants
      * {@link getNextNonce}, or no `nonce` option at all — the builders resolve
      * it themselves. This holds for every
@@ -2495,10 +2519,10 @@ export class Demos {
 
     /**
      * The nonce to sign the next transaction from `address` with: the confirmed
-     * nonce plus one. A node running the `nonceEnforcement` network upgrade
-     * requires the exact `confirmed + 1 + pending`, so there this is the
-     * accepted value only when the client has no transactions of its own still
-     * waiting in the node's mempool.
+     * nonce plus one. A node running the `nonceIntegrity` network upgrade
+     * accepts nonces from `confirmed + 1 + pending` up to 16 ahead, so this is
+     * the next expected value when the client has no transactions of its own
+     * still waiting in the node's mempool.
      *
      * Use it whenever a nonce is derived by hand — deriving a storage address,
      * anchoring after a web2/DAHR request, or any flow that pre-computes what
@@ -3066,7 +3090,16 @@ export class Demos {
     private async _isSignatureDomainActiveCached(): Promise<boolean> {
         const info = await this.getNetworkInfo()
         if (!info) throw new NetworkInfoUnavailableError(this.rpc_url ?? null)
-        return Boolean(info.forks?.signatureDomain?.activated)
+        const active = Boolean(info.forks?.signatureDomain?.activated)
+        // A pinned chain id only binds a signature that carries it: a node
+        // saying the fork is off would otherwise get the bare hash signed,
+        // which is valid on every chain that has not activated it.
+        if (!active && this._expectedChainId !== undefined) {
+            throw new Error(
+                `sign: the node reports signatureDomain inactive, so a signature would not carry the expectedChainId ${this._expectedChainId} pinned at connect. Nothing was signed.`,
+            )
+        }
+        return active
     }
 
     /**

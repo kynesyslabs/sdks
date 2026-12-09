@@ -42,6 +42,11 @@ export class RubicBridge {
         return await demos.rpcCall(request, true)
     }
 
+    /**
+     * @deprecated No node implements `execute_mock_trade`; every call is
+     * refused with a 400 response. Kept so existing callers still compile;
+     * removed in 4.1.
+     */
     async executeMockTrade(
         demos: Demos,
         chain: string,

@@ -754,8 +754,10 @@ describe("TRON", () => {
 
     test("creates a local account and rejects a wallet that has no host", async () => {
         const tron = new TRON("")
-        const first = await tron.createWallet("unused")
-        const second = await tron.createWallet("unused")
+        // A password is refused until encryption exists (#284).
+        await expect(tron.createWallet("secret")).rejects.toThrow("Password encryption is not implemented")
+        const first = await tron.createWallet("")
+        const second = await tron.createWallet("")
 
         expect(first.address.startsWith("T")).toBe(true)
         expect(first.privateKey).toMatch(/^[0-9a-fA-F]{64}$/)
@@ -779,7 +781,7 @@ describe("TRON", () => {
     })
 
     test("formats, trims, and signs once a host is set, without asking the node", async () => {
-        const created = await new TRON("").createWallet("unused")
+        const created = await new TRON("").createWallet("")
         const tron = new TRON("")
         tron.setRpc(UNROUTED_RPC)
         await tron.connectWallet("0x" + created.privateKey)

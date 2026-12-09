@@ -1,5 +1,23 @@
 import { MessagingPeer, L2PSMessagingPeer, type Message } from "@/instant_messaging"
-import { UnifiedCrypto } from "@/encryption/unifiedCrypto"
+import { UnifiedCrypto, unifiedCrypto } from "@/encryption/unifiedCrypto"
+
+/** A minimal crypto provider matching the subset MessagingPeer uses. */
+function fakeCrypto() {
+    return {
+        sign: jest.fn(async () => ({
+            algorithm: "ml-dsa" as const,
+            signature: new Uint8Array([1]),
+            message: new Uint8Array([2]),
+            publicKey: new Uint8Array([3]),
+        })),
+        encrypt: jest.fn(async () => ({
+            algorithm: "ml-kem-aes" as const,
+            cipherText: new Uint8Array([4]),
+            encryptedData: new Uint8Array([5]),
+        })),
+        decrypt: jest.fn(async () => new Uint8Array([9])),
+    }
+}
 
 class FakeSocket {
     static sockets: FakeSocket[] = []
@@ -185,6 +203,294 @@ describe("MessagingPeer reliability", () => {
         ])
         expect(errors[2].details).toBe("bad key")
         expect(client.isConnected).toBe(true)
+    })
+
+    test("error frames are routed to onError, not onMessage (#326)", () => {
+        const client = peer()
+        const messages: { message: unknown; fromId: string }[] = []
+        const errors: { type: string; details: string }[] = []
+        client.onMessage((message, fromId) => messages.push({ message, fromId }))
+        client.onError(error => errors.push(error))
+        ;(client as unknown as { connectWebSocket: () => void }).connectWebSocket()
+        const socket = FakeSocket.sockets[0]
+        socket.open()
+
+        socket.receive({
+            type: "error",
+            payload: { errorType: "L2PS_DISABLED", details: "subnet disabled" },
+        })
+
+        // The bug: error frames fell through to default and reached user
+        // onMessage handlers with an empty fromId. They must now surface only
+        // on the error channel.
+        expect(messages).toEqual([])
+        expect(errors).toEqual([
+            { type: "L2PS_DISABLED", details: "subnet disabled" },
+        ])
+    })
+
+    test("an unexpected close arms reconnection and re-registers on reopen (#327)", async () => {
+        jest.useFakeTimers()
+        const crypto = fakeCrypto()
+        const client = new MessagingPeer({
+            serverUrl: "ws://127.0.0.1:9",
+            clientId: "alice",
+            publicKey: new Uint8Array([1, 2, 3]),
+            crypto,
+        })
+        ;(client as unknown as { connectWebSocket: () => void }).connectWebSocket()
+        const first = FakeSocket.sockets[0]
+        first.open()
+        // The first open is the initial connection; connect() drives that
+        // registration, so onopen must not re-register here.
+        expect(crypto.sign).not.toHaveBeenCalled()
+
+        // An unintended drop (this.ws still points at the socket).
+        first.onclose?.call(first, {})
+        expect(
+            (client as unknown as { isReconnecting: boolean }).isReconnecting,
+        ).toBe(true)
+
+        // attemptReconnect schedules a new socket after the backoff delay.
+        jest.advanceTimersByTime(1_000)
+        expect(FakeSocket.sockets).toHaveLength(2)
+
+        const second = FakeSocket.sockets[1]
+        second.open()
+        await Promise.resolve()
+        // A reopen after a drop re-registers (with the ml-dsa proof).
+        expect(crypto.sign).toHaveBeenCalledWith("ml-dsa", expect.anything())
+    })
+
+    function peerWith(crypto: ReturnType<typeof fakeCrypto>) {
+        return new MessagingPeer({
+            serverUrl: "ws://127.0.0.1:9",
+            clientId: "alice",
+            publicKey: new Uint8Array([1, 2, 3]),
+            crypto,
+        })
+    }
+
+    const frames = (socket: FakeSocket, type: string) =>
+        socket.sent.map(raw => JSON.parse(raw)).filter(frame => frame.type === type)
+    const settle = () => new Promise(resolve => setImmediate(resolve))
+
+    test("a refused request fails with the node's reason instead of timing out", async () => {
+        const client = peerWith(fakeCrypto())
+        const messages: unknown[] = []
+        const errors: { type: string; details: string }[] = []
+        client.onMessage(message => messages.push(message))
+        client.onError(error => errors.push(error))
+        ;(client as unknown as { connectWebSocket: () => void }).connectWebSocket()
+        const socket = FakeSocket.sockets[0]
+        socket.open()
+
+        const asking = client.requestPublicKey("bob")
+        socket.receive({
+            type: "error",
+            payload: { errorType: "PEER_NOT_FOUND", details: "bob is not connected" },
+        })
+
+        await expect(asking).rejects.toThrow("bob is not connected")
+        expect(messages).toEqual([])
+        expect(errors).toEqual([
+            { type: "PEER_NOT_FOUND", details: "bob is not connected" },
+        ])
+    })
+
+    test("register() reports a refusal on onError and returns nothing to reject", async () => {
+        const client = peerWith(fakeCrypto())
+        const errors: { type: string; details: string }[] = []
+        client.onError(error => errors.push(error))
+        ;(client as unknown as { connectWebSocket: () => void }).connectWebSocket()
+        const socket = FakeSocket.sockets[0]
+        socket.open()
+
+        expect(client.register()).toBeUndefined()
+        await settle()
+        socket.receive({
+            type: "error",
+            payload: { errorType: "CLIENT_ID_TAKEN", details: "alice is taken" },
+        })
+        await settle()
+
+        expect(errors).toContainEqual({
+            type: "REGISTRATION_ERROR",
+            details: "alice is taken",
+        })
+    })
+
+    test("registers once per socket, however often it is asked", async () => {
+        const client = peerWith(fakeCrypto())
+        ;(client as unknown as { connectWebSocket: () => void }).connectWebSocket()
+        const socket = FakeSocket.sockets[0]
+        socket.open()
+
+        const first = client.registerAndWait()
+        const second = client.registerAndWait()
+        await settle()
+        expect(frames(socket, "register")).toHaveLength(1)
+        socket.receive({ type: "register", payload: { ok: true } })
+        await Promise.all([first, second])
+
+        await client.registerAndWait()
+        client.register()
+        await settle()
+        expect(frames(socket, "register")).toHaveLength(1)
+    })
+
+    test("connect() registers once when its first socket closes before opening", async () => {
+        jest.useFakeTimers()
+        const client = peerWith(fakeCrypto())
+        const connecting = client.connect()
+        FakeSocket.sockets[0].close()
+        await jest.advanceTimersByTimeAsync(1_000)
+        const second = FakeSocket.sockets[1]
+        second.open()
+        // onopen (a reconnect) and connect()'s poll both ask to register.
+        await jest.advanceTimersByTimeAsync(200)
+        expect(frames(second, "register")).toHaveLength(1)
+
+        second.receive({ type: "register", payload: { ok: true } })
+        await expect(connecting).resolves.toBeUndefined()
+    })
+
+    test("frames queued during a drop go out only after the peer registers again", async () => {
+        jest.useFakeTimers()
+        const client = peerWith(fakeCrypto())
+        ;(client as unknown as { connectWebSocket: () => void }).connectWebSocket()
+        const first = FakeSocket.sockets[0]
+        first.open()
+        first.onclose?.call(first, {})
+
+        client.respondToServer("q1", "yes")
+        await jest.advanceTimersByTimeAsync(1_000)
+        const second = FakeSocket.sockets[1]
+        second.open()
+        await jest.advanceTimersByTimeAsync(0)
+        expect(second.sent.map(raw => JSON.parse(raw).type)).toEqual(["register"])
+
+        second.receive({ type: "register", payload: { ok: true } })
+        await jest.advanceTimersByTimeAsync(0)
+        expect(second.sent.map(raw => JSON.parse(raw).type)).toEqual([
+            "register",
+            "peer_response",
+        ])
+    })
+
+    test("an error naming one request leaves the other requests waiting", async () => {
+        const client = peerWith(fakeCrypto())
+        ;(client as unknown as { connectWebSocket: () => void }).connectWebSocket()
+        const socket = FakeSocket.sockets[0]
+        socket.open()
+
+        const bob = client.requestPublicKey("bob")
+        const carol = client.requestPublicKey("carol")
+        const [bobFrame, carolFrame] = frames(socket, "request_public_key")
+        expect(bobFrame.requestId).not.toBe(carolFrame.requestId)
+
+        socket.receive({
+            type: "error",
+            requestId: bobFrame.requestId,
+            payload: { errorType: "PEER_NOT_FOUND", details: "bob is not connected" },
+        })
+        await expect(bob).rejects.toThrow("bob is not connected")
+
+        socket.receive({
+            type: "public_key_response",
+            payload: { peerId: "carol", publicKey: [5, 6] },
+        })
+        await expect(carol).resolves.toEqual(new Uint8Array([5, 6]))
+    })
+
+    test("an error with no request id ends a wait only when one request is waiting", async () => {
+        const client = peerWith(fakeCrypto())
+        ;(client as unknown as { connectWebSocket: () => void }).connectWebSocket()
+        const socket = FakeSocket.sockets[0]
+        socket.open()
+        const legacyError = {
+            type: "error",
+            payload: { errorType: "PEER_NOT_FOUND", details: "not connected" },
+        }
+
+        // Two waiting: an older node's error cannot be placed, so neither ends.
+        const bob = client.requestPublicKey("bob")
+        const carol = client.requestPublicKey("carol")
+        socket.receive(legacyError)
+        socket.receive({ type: "public_key_response", payload: { peerId: "bob", publicKey: [1] } })
+        socket.receive({ type: "public_key_response", payload: { peerId: "carol", publicKey: [2] } })
+        await expect(bob).resolves.toEqual(new Uint8Array([1]))
+        await expect(carol).resolves.toEqual(new Uint8Array([2]))
+
+        // One waiting: the error is its answer.
+        const dave = client.requestPublicKey("dave")
+        socket.receive(legacyError)
+        await expect(dave).rejects.toThrow("not connected")
+    })
+
+    test("disconnecting from the registration reply handler does not hang the queue", async () => {
+        // FakeSocket closes synchronously, so disconnect() arms a reconnect
+        // timer a real socket would not; fake timers keep it from running.
+        jest.useFakeTimers()
+        const settle = () => jest.advanceTimersByTimeAsync(0)
+        const client = peerWith(fakeCrypto())
+        client.respondToServer("q1", "queued before connecting")
+        ;(client as unknown as { connectWebSocket: () => void }).connectWebSocket()
+        const socket = FakeSocket.sockets[0]
+        socket.open()
+        client.onMessage(message => {
+            if (message?.type === "register") client.disconnect()
+        })
+
+        const registering = client.registerAndWait()
+        await settle()
+        socket.receive({ type: "register", payload: { ok: true } })
+        await registering
+        await settle()
+
+        expect(frames(socket, "peer_response")).toHaveLength(0)
+        expect(
+            (client as unknown as { messageQueue: unknown[] }).messageQueue,
+        ).toHaveLength(1)
+    })
+
+    test("defaults to the global unifiedCrypto when no crypto is supplied (#336)", () => {
+        const client = peer()
+        expect((client as unknown as { crypto: unknown }).crypto).toBe(
+            unifiedCrypto,
+        )
+    })
+
+    test("uses a supplied crypto provider for the registration proof (#336)", async () => {
+        const crypto = fakeCrypto()
+        const client = new MessagingPeer({
+            serverUrl: "ws://127.0.0.1:9",
+            clientId: "alice",
+            publicKey: new Uint8Array([7, 7, 7]),
+            crypto,
+        })
+        expect((client as unknown as { crypto: unknown }).crypto).toBe(crypto)
+
+        const signSpy = jest.spyOn(UnifiedCrypto.prototype, "sign")
+        ;(client as unknown as { connectWebSocket: () => void }).connectWebSocket()
+        const socket = FakeSocket.sockets[0]
+        socket.open()
+
+        // registerAndWait signs with the configured crypto, then waits for the
+        // server's register confirmation.
+        const registering = client.registerAndWait()
+        // Flush the microtasks up to the sign + send, then confirm registration
+        // so no response-timeout timer is left dangling.
+        await new Promise(resolve => setImmediate(resolve))
+        socket.receive({ type: "register", payload: { ok: true } })
+        await registering
+
+        expect(crypto.sign).toHaveBeenCalledWith(
+            "ml-dsa",
+            new Uint8Array([7, 7, 7]),
+        )
+        // The global singleton must not be used when a provider is supplied.
+        expect(signSpy).not.toHaveBeenCalled()
     })
 })
 

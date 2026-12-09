@@ -30,7 +30,11 @@ export class EVM extends EVMCore implements IDefaultChainLocal {
 
     async sendTransaction(tx: TransactionRequest) :Promise<TransactionResponse> {
         required(this.wallet, 'Wallet not connected')
-        const txResponse = await this.wallet.sendTransaction(tx) // NOTE It will be signed automatically
+        // Filled in first, so the chain and fee checks see what gets signed.
+        const populated = await this.wallet.populateTransaction(tx)
+        this.assertSignable(populated)
+        const signed = await this.wallet.signTransaction(populated)
+        const txResponse = await this.provider.broadcastTransaction(signed)
         return {
             result: XmTransactionResult.success,
             hash: txResponse.hash,

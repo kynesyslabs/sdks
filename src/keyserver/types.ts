@@ -29,18 +29,27 @@ export interface WalletBinding {
 }
 
 /**
- * Options for initiating an OAuth flow
+ * Options for initiating an OAuth flow.
+ *
+ * Only `scopes` is sent to the Key Server. Wallet association is carried by a
+ * signed `walletBinding` (see {@link OAuthVerifyOptions.walletBinding}), which
+ * proves ownership — a bare wallet address never reached the server, so the
+ * former `walletAddress`/`timeout` options were removed from
+ * {@link KeyServerClient.initiateOAuth}.
  */
 export interface OAuthInitOptions {
     /** Custom scopes to request (defaults to identity scopes) */
     scopes?: string[];
-    /** Flow timeout in milliseconds (default: 600000 = 10min) */
+    /**
+     * @deprecated Ignored by {@link KeyServerClient.initiateOAuth}; pass it
+     * to {@link KeyServerClient.verifyOAuth}, whose polling it bounds. Kept
+     * so existing callers still compile; removed in 4.1.
+     */
     timeout?: number;
     /**
-     * Wallet address to associate with this OAuth verification.
-     * This address will be included in the DAHR attestation metadata.
-     * Overrides defaultWalletAddress from KeyServerClientConfig if both are set.
-     * @deprecated Use walletBinding for signed wallet proof instead
+     * @deprecated A bare wallet address was never sent to the Key Server and
+     * carried no proof of ownership. Use {@link OAuthVerifyOptions.walletBinding}
+     * (a signed binding) instead; this field is ignored.
      */
     walletAddress?: string;
 }
@@ -139,7 +148,10 @@ export interface OAuthPollResult {
 /**
  * Options for the convenience verifyOAuth method
  */
-export interface OAuthVerifyOptions extends OAuthInitOptions {
+export interface OAuthVerifyOptions extends Omit<OAuthInitOptions, "timeout"> {
+    /** Flow timeout in milliseconds (default: 600000 = 10min) */
+    timeout?: number;
+
     /**
      * Called when auth URL is ready - dApp should display this to user.
      * The state is needed for wallet binding signature.
@@ -197,8 +209,9 @@ export interface KeyServerClientConfig {
     /** Node's public key (hex-encoded Ed25519) */
     nodePubKey: string;
     /**
-     * Default wallet address to associate with OAuth verifications.
-     * Can be overridden per-request via OAuthInitOptions.walletAddress.
+     * @deprecated Never read: a bare address proves nothing. Use a signed
+     * walletBinding in {@link OAuthVerifyOptions}. Kept so existing callers
+     * still compile; removed in 4.1.
      */
     defaultWalletAddress?: string;
 }
