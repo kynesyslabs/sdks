@@ -378,6 +378,82 @@ describe("MessagingPeer reliability", () => {
         ])
     })
 
+    test("an error naming one request leaves the other requests waiting", async () => {
+        const client = peerWith(fakeCrypto())
+        ;(client as unknown as { connectWebSocket: () => void }).connectWebSocket()
+        const socket = FakeSocket.sockets[0]
+        socket.open()
+
+        const bob = client.requestPublicKey("bob")
+        const carol = client.requestPublicKey("carol")
+        const [bobFrame, carolFrame] = frames(socket, "request_public_key")
+        expect(bobFrame.requestId).not.toBe(carolFrame.requestId)
+
+        socket.receive({
+            type: "error",
+            requestId: bobFrame.requestId,
+            payload: { errorType: "PEER_NOT_FOUND", details: "bob is not connected" },
+        })
+        await expect(bob).rejects.toThrow("bob is not connected")
+
+        socket.receive({
+            type: "public_key_response",
+            payload: { peerId: "carol", publicKey: [5, 6] },
+        })
+        await expect(carol).resolves.toEqual(new Uint8Array([5, 6]))
+    })
+
+    test("an error with no request id ends a wait only when one request is waiting", async () => {
+        const client = peerWith(fakeCrypto())
+        ;(client as unknown as { connectWebSocket: () => void }).connectWebSocket()
+        const socket = FakeSocket.sockets[0]
+        socket.open()
+        const legacyError = {
+            type: "error",
+            payload: { errorType: "PEER_NOT_FOUND", details: "not connected" },
+        }
+
+        // Two waiting: an older node's error cannot be placed, so neither ends.
+        const bob = client.requestPublicKey("bob")
+        const carol = client.requestPublicKey("carol")
+        socket.receive(legacyError)
+        socket.receive({ type: "public_key_response", payload: { peerId: "bob", publicKey: [1] } })
+        socket.receive({ type: "public_key_response", payload: { peerId: "carol", publicKey: [2] } })
+        await expect(bob).resolves.toEqual(new Uint8Array([1]))
+        await expect(carol).resolves.toEqual(new Uint8Array([2]))
+
+        // One waiting: the error is its answer.
+        const dave = client.requestPublicKey("dave")
+        socket.receive(legacyError)
+        await expect(dave).rejects.toThrow("not connected")
+    })
+
+    test("disconnecting from the registration reply handler does not hang the queue", async () => {
+        // FakeSocket closes synchronously, so disconnect() arms a reconnect
+        // timer a real socket would not; fake timers keep it from running.
+        jest.useFakeTimers()
+        const settle = () => jest.advanceTimersByTimeAsync(0)
+        const client = peerWith(fakeCrypto())
+        client.respondToServer("q1", "queued before connecting")
+        ;(client as unknown as { connectWebSocket: () => void }).connectWebSocket()
+        const socket = FakeSocket.sockets[0]
+        socket.open()
+        client.onMessage(message => {
+            if (message?.type === "register") client.disconnect()
+        })
+
+        const registering = client.registerAndWait()
+        await settle()
+        socket.receive({ type: "register", payload: { ok: true } })
+        await registering
+        await settle()
+
+        expect(frames(socket, "peer_response")).toHaveLength(0)
+        expect(
+            (client as unknown as { messageQueue: unknown[] }).messageQueue,
+        ).toHaveLength(1)
+    })
+
     test("defaults to the global unifiedCrypto when no crypto is supplied (#336)", () => {
         const client = peer()
         expect((client as unknown as { crypto: unknown }).crypto).toBe(
