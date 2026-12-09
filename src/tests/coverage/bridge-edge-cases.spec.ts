@@ -40,7 +40,6 @@ import {
 } from "@/encryption"
 import type { RPCResponse } from "@/types"
 import type { BridgeTradePayload } from "@/types/bridge/bridgeTradePayload"
-import type { RubicTradeWirePayload } from "@/types/bridge/rubicTradeWirePayload"
 import type { Transaction } from "@/types/blockchain/Transaction"
 import type { Demos } from "@/websdk"
 
@@ -1178,16 +1177,9 @@ describe("RubicBridge RPC envelopes", () => {
         fromChainId: 137,
         toChainId: 1,
     }
-    const mockTrade: RubicTradeWirePayload = {
-        trade: null,
-        tradeType: "lifi",
-        error: { code: "NO_ROUTE" },
-    }
-
     test.each([
         ["getTrade", "get_trade", trade],
         ["executeTrade", "execute_trade", trade],
-        ["executeMockTrade", "execute_mock_trade", mockTrade],
     ] as const)(
         "%s posts %s with the payload object and confirm=true",
         async (method, rpcMethod, payload) => {
@@ -1196,7 +1188,7 @@ describe("RubicBridge RPC envelopes", () => {
             const call = bridge[method] as (
                 demos: Demos,
                 chain: string,
-                payload: BridgeTradePayload | RubicTradeWirePayload,
+                payload: BridgeTradePayload,
             ) => Promise<RPCResponse>
             const result = await call(demos, "not-a-chain", payload)
 
@@ -1237,17 +1229,17 @@ describe("RubicBridge RPC envelopes", () => {
         })
     })
 
-    test.each(["getTrade", "executeTrade", "executeMockTrade"] as const)(
+    test.each(["getTrade", "executeTrade"] as const)(
         "%s propagates an RPC rejection",
         async method => {
             const bridge = new RubicBridge()
             const { demos, rpcCall } = stubRpc()
             rpcCall.mockRejectedValueOnce(new Error("socket hang up"))
-            const payload = method === "executeMockTrade" ? mockTrade : trade
+            const payload = trade
             const call = bridge[method] as (
                 demos: Demos,
                 chain: string,
-                payload: BridgeTradePayload | RubicTradeWirePayload,
+                payload: BridgeTradePayload,
             ) => Promise<RPCResponse>
             await expect(call(demos, "polygon", payload)).rejects.toThrow(
                 "socket hang up",
