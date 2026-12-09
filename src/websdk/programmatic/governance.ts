@@ -34,8 +34,8 @@ export function createGovernanceNamespace(ctx: ProgrammaticContext) {
          * ```ts
          * await demos.run.governance.propose({
          *     proposalId: crypto.randomUUID(),
-         *     proposedParameters: { blockTimeMs: 5000 },
-         *     rationale: "Reduce block time for lower latency.",
+         *     proposedParameters: { networkFee: 100 },
+         *     rationale: "Adjust the base network fee (basis points).",
          *     effectiveAtBlock: 1_000_000,
          * })
          * ```

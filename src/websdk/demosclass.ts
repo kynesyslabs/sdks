@@ -746,7 +746,8 @@ export class Demos {
      *    1 DEM = 10^9 OS). Use `denomination.demToOs(...)` to convert
      *    a human-readable DEM input.
      *  - `number` (deprecated, v2 callers): amount in DEM. Auto-converted
-     *    to OS internally via `OS_PER_DEM`. Will be removed in v4.
+     *    to OS internally via `OS_PER_DEM`. Still accepted; prefer the
+     *    `bigint` (OS) form in new code.
      *
      * Sub-DEM precision is rejected with `SubDemPrecisionError` when
      * the connected node is pre-fork — its legacy DEM-`number` wire
@@ -2301,10 +2302,11 @@ export class Demos {
      * The **confirmed** nonce of an address: the highest nonce the chain has
      * included for it, not the value to sign the next transaction with.
      *
-     * A node running the `nonceEnforcement` network upgrade requires the exact
-     * next nonce — `confirmed + 1 + pending`, where `pending` is how many of
-     * this address's own transactions are already waiting in its mempool — and
-     * rejects any other value. Nodes without it accept any nonce above the
+     * A node running the `nonceIntegrity` network upgrade accepts a nonce from
+     * the next expected one (`confirmed + 1 + pending`, where `pending` is how
+     * many of this address's own transactions are already waiting in its
+     * mempool) up to 16 ahead of it; anything below the next expected value or
+     * further ahead is rejected. Nodes without it accept any nonce above the
      * confirmed one. Either way a caller passing an explicit nonce wants
      * {@link getNextNonce}, or no `nonce` option at all — the builders resolve
      * it themselves. This holds for every
@@ -2507,10 +2509,10 @@ export class Demos {
 
     /**
      * The nonce to sign the next transaction from `address` with: the confirmed
-     * nonce plus one. A node running the `nonceEnforcement` network upgrade
-     * requires the exact `confirmed + 1 + pending`, so there this is the
-     * accepted value only when the client has no transactions of its own still
-     * waiting in the node's mempool.
+     * nonce plus one. A node running the `nonceIntegrity` network upgrade
+     * accepts nonces from `confirmed + 1 + pending` up to 16 ahead, so this is
+     * the next expected value when the client has no transactions of its own
+     * still waiting in the node's mempool.
      *
      * Use it whenever a nonce is derived by hand — deriving a storage address,
      * anchoring after a web2/DAHR request, or any flow that pre-computes what

@@ -5,11 +5,11 @@
  * and storing proofs on the Demos Network blockchain.
  *
  * The attestation flow:
- * 1. Submit a `tlsn_request` (burns 1 DEM) and wait until it is in a block;
+ * 1. Submit a `tlsn_request` (charges a 1 DEM network fee) and wait until it is in a block;
  *    its hash is the token id, then a proxy is requested for it
  * 2. Attest through the proxy; the request carries `X-Demos-Bind`, which
  *    names the sender and the request hash, and is always revealed
- * 3. Store the proof on chain (burns 1 + ceil(size/1024) DEM)
+ * 3. Store the proof on chain (charges a 1 + ceil(size/1024) DEM network fee)
  *
  * Step 3 has a deadline. Nodes refuse a presentation attested more than
  * `TLSN_ATTESTATION_MAX_AGE_SECONDS` (3600 s on mainnet) before the time of
@@ -112,7 +112,7 @@ export interface AttestationTokenResponse {
 export interface StoreProofResponse {
     /** Transaction hash of the storage transaction */
     txHash: string
-    /** Total fee burned for storage as a `bigint` in OS. */
+    /** Total fee charged for storage as a `bigint` in OS (a network fee under the fee forks; split across burn/treasury/rpc). */
     storageFee: bigint
     /** HTTP status code from broadcast (200 = success) */
     broadcastStatus: number
@@ -184,7 +184,7 @@ export interface StoreProofOptions {
 /**
  * Transaction details for user confirmation.
  *
- * P4: `amount` is the **OS** (smallest-unit) burn amount as a `bigint`.
+ * P4: `amount` is the **OS** (smallest-unit) fee amount as a `bigint`.
  * Convert to DEM via `denomination.osToDem(amount)` for display.
  */
 export interface TransactionDetails {
@@ -192,7 +192,7 @@ export interface TransactionDetails {
     transaction: any
     /** Transaction hash */
     txHash: string
-    /** OS amount being burned/spent (`bigint`). */
+    /** OS amount charged as a network fee (`bigint`). */
     amount: bigint
     /** Description of what this transaction does */
     description: string
@@ -240,7 +240,7 @@ export class TLSNotaryService {
     /**
      * Request an attestation token for a target URL
      *
-     * This submits a TLSN_REQUEST native transaction that burns 1 DEM,
+     * This submits a TLSN_REQUEST native transaction that is charged a 1 DEM network fee,
      * waits until it is in a block, and returns a token ID with a proxy URL
      * for performing the attestation. On a network with `tlsnVerified`
      * active the token ID is the request's transaction hash.
@@ -265,7 +265,7 @@ export class TLSNotaryService {
     ): Promise<AttestationTokenResponse> {
         assertHttps(options.targetUrl)
 
-        // Burns 1 DEM
+        // Charged a 1 DEM network fee (split across burn/treasury/rpc under the fee forks)
         const tx = await this.createTlsnRequestTransaction(
             options.targetUrl,
             options.nonce,
@@ -294,7 +294,7 @@ export class TLSNotaryService {
      *       // Show confirmation dialog to user
      *       return await showConfirmDialog({
      *         title: 'Confirm Attestation Request',
-     *         message: `This will burn ${details.amount} DEM to request attestation for ${details.targetUrl}`,
+     *         message: `This will spend a ${details.amount} DEM network fee to request attestation for ${details.targetUrl}`,
      *         txHash: details.txHash,
      *       });
      *     }
@@ -321,7 +321,7 @@ export class TLSNotaryService {
             transaction: tx,
             txHash: tx.hash,
             amount: OS_PER_DEM, // 1 DEM expressed in OS
-            description: "TLSNotary attestation request (burns 1 DEM)",
+            description: "TLSNotary attestation request (1 DEM network fee)",
             targetUrl,
         }
 
@@ -583,7 +583,7 @@ export class TLSNotaryService {
      *       // Show confirmation dialog to user in your UI
      *       return await showConfirmDialog({
      *         title: 'Confirm Attestation',
-     *         message: `Burn ${details.amount} DEM for attestation?`,
+     *         message: `Spend a ${details.amount} DEM network fee for attestation?`,
      *         txHash: details.txHash,
      *       });
      *     }
@@ -689,7 +689,7 @@ export class TLSNotaryService {
     /**
      * Store a TLSNotary proof on chain
      *
-     * This submits a TLSN_STORE native transaction that burns:
+     * This submits a TLSN_STORE native transaction that is charged a network fee of:
      * - 1 DEM base fee
      * - 1 DEM per KB of proof data
      *
@@ -786,7 +786,7 @@ export class TLSNotaryService {
      *       // Show confirmation dialog to user
      *       return await showConfirmDialog({
      *         title: 'Confirm Proof Storage',
-     *         message: `This will burn ${details.amount} DEM to store the proof on-chain`,
+     *         message: `This will spend a ${details.amount} DEM network fee to store the proof on-chain`,
      *         txHash: details.txHash,
      *       });
      *     }
@@ -822,7 +822,7 @@ export class TLSNotaryService {
             transaction: tx,
             txHash: tx.hash,
             amount: storageFee,
-            description: `Store TLSNotary proof on-chain (burns ${osToDem(storageFee)} DEM)`,
+            description: `Store TLSNotary proof on-chain (${osToDem(storageFee)} DEM network fee)`,
             tokenId,
         }
 
@@ -940,7 +940,7 @@ export class TLSNotaryService {
             this.demos._nonceReserver(publicKeyHex),
         )
 
-        // Self-directed transaction (burns tokens). Pre-fork wire format:
+        // Self-directed transaction (tokens charged as a network fee). Pre-fork wire format:
         // 1 DEM as JS number. The serializerGate (P4 commit 2) will
         // re-encode to OS string when talking to a post-fork node.
         tx.content.to = publicKeyHex
@@ -990,7 +990,7 @@ export class TLSNotaryService {
         // calculateStorageFee). Post-fork serializer will re-encode.
         const feeDem = Number(fee / OS_PER_DEM)
 
-        // Self-directed transaction (burns tokens)
+        // Self-directed transaction (tokens charged as a network fee)
         tx.content.to = publicKeyHex
         tx.content.nonce = nonce
         tx.content.amount = feeDem // Storage fee in DEM (legacy wire shape)

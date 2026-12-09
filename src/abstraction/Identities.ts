@@ -1589,10 +1589,10 @@ export class Identities {
      * 3. Submit domain + signature for verification
      *
      * @param demos A Demos instance to communicate with the RPC
-     * @param domain The UD domain (e.g., "brad.crypto")
-     * @param signingAddress The address used to sign (from domain's authorized addresses)
+     * @param signingAddress The address used to sign (from the domain's authorized addresses)
      * @param signature Signature from the signing address
-     * @param signedData The challenge message that was signed
+     * @param challenge The challenge message that was signed
+     * @param resolutionData The resolved UD domain data (owner and authorized addresses)
      * @param referralCode Optional referral code
      * @returns The response from the RPC call
      *
@@ -1612,12 +1612,15 @@ export class Identities {
      *     params: [challenge, signingAddress]
      * })
      *
+     * // Resolve the domain's owner and authorized addresses
+     * const resolutionData = await identities.resolveUDDomain(demos, "brad.crypto")
+     *
      * await identities.addUnstoppableDomainIdentity(
      *     demos,
-     *     "brad.crypto",
      *     signingAddress,
      *     signature,
-     *     challenge
+     *     challenge,
+     *     resolutionData
      * )
      * ```
      */
