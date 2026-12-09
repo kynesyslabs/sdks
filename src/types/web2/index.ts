@@ -88,6 +88,13 @@ export interface IStartProxyParams {
     url: string
     method: Web2Method
     options?: IWeb2RequestOptions
+    /**
+     * Opt in to receiving proxied responses whose HTTP status is not 2xx.
+     * When set, it is forwarded to the node via the request parameters so the
+     * node returns the non-success response instead of collapsing it to a
+     * failed envelope. Defaults to false.
+     */
+    allowNonSuccessStatus?: boolean
 }
 
 export interface IDAHRStartProxyParams {
