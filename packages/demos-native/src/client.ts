@@ -138,6 +138,21 @@ function failureEnvelope(error: unknown): RpcResponse {
   return { result: 500, response: error, require_reply: false, extra: null };
 }
 
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+/**
+ * A delay `setTimeout` waits out as given: Node turns NaN, values under 1 and
+ * values past 2^31-1 into about 1 ms.
+ */
+function timerDelay(ms: number, label: string): number {
+  if (!Number.isFinite(ms) || ms < 1 || ms > MAX_TIMER_DELAY_MS) {
+    throw new RangeError(
+      `${label} must be a finite number of milliseconds from 1 to ${MAX_TIMER_DELAY_MS}, got ${ms}`,
+    );
+  }
+  return ms;
+}
+
 /** Resolve after `ms`, or reject with the caller abort as soon as it fires. */
 function wait(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(abortError(signal));
@@ -959,6 +974,7 @@ export class Demos {
     allowedErrorCodes: number[] = [],
     signal?: AbortSignal,
   ): Promise<RpcResponse> {
+    if (retries > 0) timerDelay(sleepTime, "sleepTime");
     try {
       const response = await this.post(request, authenticated, signal);
       if (
@@ -1180,15 +1196,25 @@ export class Demos {
     target: number,
     options?: { timeoutMs?: number; pollIntervalMs?: number },
   ): Promise<number> {
-    const deadline = Date.now() + (options?.timeoutMs ?? 60_000);
-    while (Date.now() < deadline) {
-      const observed = await this.getAddressNonce(address);
-      if (observed >= target) return observed;
-      await new Promise((resolve) =>
-        setTimeout(resolve, options?.pollIntervalMs ?? 500)
-      );
-    }
-    throw new Error(`Timed out waiting for nonce ${target}`);
+    const timeoutMs = timerDelay(options?.timeoutMs ?? 60_000, "timeoutMs");
+    const pollIntervalMs = timerDelay(options?.pollIntervalMs ?? 500, "pollIntervalMs");
+    const deadline = Date.now() + timeoutMs;
+    let observed: number | undefined;
+    let lastError: unknown;
+    do {
+      try {
+        observed = await this.getAddressNonce(address);
+        lastError = undefined;
+        if (observed >= target) return observed;
+      } catch (error) {
+        lastError = error;
+      }
+      await wait(Math.max(1, Math.min(pollIntervalMs, deadline - Date.now())));
+    } while (Date.now() < deadline);
+    const last = lastError !== undefined
+      ? `last error: ${lastError instanceof Error ? lastError.message : String(lastError)}`
+      : observed !== undefined ? `last observed ${observed}` : "no nonce read";
+    throw new Error(`Timed out waiting for nonce ${target} (${last})`);
   }
 
   /**

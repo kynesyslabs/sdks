@@ -77,13 +77,11 @@ function isOAuthPollResult(value: unknown): value is OAuthPollResult {
 export class KeyServerClient {
     private readonly endpoint: string;
     private readonly nodePubKey: string;
-    private readonly defaultWalletAddress?: string;
 
     constructor(config: KeyServerClientConfig) {
         // Normalize endpoint (remove trailing slash)
         this.endpoint = config.endpoint.replace(/\/$/, "");
         this.nodePubKey = config.nodePubKey;
-        this.defaultWalletAddress = config.defaultWalletAddress;
     }
 
     /**
@@ -112,7 +110,10 @@ export class KeyServerClient {
      * Initiate an OAuth verification flow
      *
      * @param service - OAuth provider ("github" or "discord")
-     * @param options - Optional configuration
+     * @param options - Optional configuration. Only `scopes` is sent to the
+     *   Key Server; wallet proof is carried later via `walletBinding` on
+     *   {@link KeyServerClient.verifyOAuth}, and `timeout` is a client-side
+     *   concern of `verifyOAuth` only.
      * @returns OAuth flow initiation result with authUrl and state
      * @throws OAuthError if initiation fails
      */
@@ -208,10 +209,10 @@ export class KeyServerClient {
             options?.pollInterval ?? DEFAULT_POLL_INTERVAL,
         );
 
-        // Step 1: Initiate OAuth flow
+        // Step 1: Initiate OAuth flow. `timeout` governs this client's polling
+        // loop below; it is not part of the /oauth/init request.
         const initResult = await this.initiateOAuth(service, {
             scopes: options?.scopes,
-            timeout,
         });
 
         // Step 2: Notify dApp of auth URL

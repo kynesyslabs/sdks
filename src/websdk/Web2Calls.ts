@@ -24,6 +24,35 @@ class Web2InvalidUrlError extends Error {
     }
 }
 
+/** Thrown when a caller tries to smuggle credentials through raw headers. */
+class Web2InvalidHeaderError extends Error {
+    code: string
+    constructor(message: string) {
+        super(message)
+        this.name = "Web2InvalidHeaderError"
+        this.code = "FORBIDDEN_HEADER"
+    }
+}
+
+/**
+ * Credential-bearing headers a caller must never set directly. A signed
+ * web2Request is stored as signed, so the node refuses one that carries any
+ * of these (the same list as the node's); refusing here keeps the secret off
+ * the wire and the proxy call unspent.
+ */
+const FORBIDDEN_CALLER_HEADERS = new Set([
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "api-key",
+    "x-auth-token",
+    "x-access-token",
+    "x-authorization",
+    "x-session-token",
+    "cookie",
+    "set-cookie",
+])
+
 function getCanonicalHttpUrlOrThrow(input: unknown): string {
     if (typeof input !== "string") {
         throw new Web2InvalidUrlError(
@@ -96,6 +125,7 @@ export class Web2Proxy {
     async startProxy({
         url,
         method,
+        allowNonSuccessStatus = false,
         options = {
             headers: {},
             payload: undefined,
@@ -110,12 +140,35 @@ export class Web2Proxy {
         // Shallow-merge headers without mutating caller's object
         const callerHeaders = options?.headers ? { ...options.headers } : {}
 
+        // #325: never forward caller-supplied credential headers. They must be
+        // passed via options.authorization so the node applies its auth policy;
+        // smuggling them through raw headers would bypass that path entirely.
+        for (const name of Object.keys(callerHeaders)) {
+            if (FORBIDDEN_CALLER_HEADERS.has(name.toLowerCase())) {
+                throw new Web2InvalidHeaderError(
+                    `Header "${name}" cannot be set via startProxy options.headers. ` +
+                        `Pass credentials through options.authorization instead.`,
+                )
+            }
+        }
+
+        // #335: forward the opt-in so the node returns non-2xx responses
+        // instead of collapsing them to a failed envelope. A fresh array keeps
+        // the shared skeleton's parameters untouched.
+        const parameters = allowNonSuccessStatus
+            ? [
+                  ...freshWeb2Request.raw.parameters,
+                  { name: "allowNonSuccessStatus", value: true },
+              ]
+            : freshWeb2Request.raw.parameters
+
         freshWeb2Request.raw = {
             ...freshWeb2Request.raw,
             action: EnumWeb2Actions.START_PROXY,
             method,
             url: canonicalUrl,
             headers: callerHeaders,
+            parameters,
         }
 
         // Validate and canonicalize
@@ -159,6 +212,27 @@ export class Web2Proxy {
             payload: canonicalPayload, // can be undefined ⇒ no body
             authorization: options?.authorization,
         })
+
+        // #335: the node answers a failed proxy with { result: 502,
+        // response: null }. Reading response.response.status below would throw
+        // a TypeError on null, masking the real failure. A present, non-200
+        // envelope result means the proxied call did not complete (a successful
+        // web2ProxyRequest envelope omits `result`), so surface the node's own
+        // message instead of dereferencing null.
+        if (response?.result != null && response.result !== 200) {
+            const detail = response.extra ?? response.message
+            const detailText =
+                detail instanceof Error
+                    ? detail.message
+                    : typeof detail === "string"
+                      ? detail
+                      : JSON.stringify(detail ?? null)
+            throw new Error(
+                `Web2 proxy request was not accepted (${String(
+                    response.result,
+                )}): ${detailText}`,
+            )
+        }
 
         const web2Payload: IWeb2Payload = {
             message: {
