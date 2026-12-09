@@ -13,15 +13,16 @@ KyneSys Labs: https://www.kynesys.xyz/
 export interface BundleContent {
     type: string
     message: string
-    sender: any // TODO improve interface
-    receiver: any // TODO improve interface
+    sender: unknown
+    receiver: unknown
     timestamp: number
-    data: any // NOTE Depends on the actual step
+    /** Step payload. The shape depends on `type`. */
+    data: unknown
     extra: string
 }
 
 export interface Bundle {
     content: BundleContent
     hash: string
-    signature: any // TODO improve interface
+    signature: unknown
 }

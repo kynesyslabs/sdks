@@ -212,6 +212,11 @@ export class Web2Proxy {
             payload: canonicalPayload, // can be undefined ⇒ no body
             authorization: options?.authorization,
         })
+        const reply = response.response as Partial<IWeb2Result> & {
+            sessionId?: string
+            targetUrl?: string
+            timestamp?: number
+        }
 
         // #335: the node answers a failed proxy with { result: 502,
         // response: null }. Reading response.response.status below would throw
@@ -220,7 +225,8 @@ export class Web2Proxy {
         // web2ProxyRequest envelope omits `result`), so surface the node's own
         // message instead of dereferencing null.
         if (response?.result != null && response.result !== 200) {
-            const detail = response.extra ?? response.message
+            const detail =
+                response.extra ?? (response as { message?: unknown }).message
             const detailText =
                 detail instanceof Error
                     ? detail.message
@@ -245,15 +251,14 @@ export class Web2Proxy {
                         sessionId: this._sessionId,
                         targetUrl: freshWeb2Request.raw.url,
                         timestamp: Date.now(),
-                        status: response.response.status,
-                        headers: response.response.headers,
-                        responseHash: response.response.responseHash,
-                        responseHeadersHash:
-                            response.response.responseHeadersHash,
-                        ...(response.response.requestHash
-                            ? { requestHash: response.response.requestHash }
+                        status: reply.status,
+                        headers: reply.headers,
+                        responseHash: reply.responseHash,
+                        responseHeadersHash: reply.responseHeadersHash,
+                        ...(reply.requestHash
+                            ? { requestHash: reply.requestHash }
                             : {}),
-                        statusText: response.response.statusText,
+                        statusText: reply.statusText,
                     },
                 },
             },
@@ -291,7 +296,7 @@ export class Web2Proxy {
         }
 
         const result: IWeb2Result = {
-            ...response.response,
+            ...(reply as IWeb2Result),
             txHash,
         }
         return result
@@ -325,7 +330,8 @@ export const web2Calls = {
             web2Request: freshWeb2Request,
         })
 
-        const sessionId = response.response?.dahr?.sessionId
+        const reply = response.response as { dahr?: { sessionId?: string } } | null
+        const sessionId = reply?.dahr?.sessionId
         if (!sessionId) {
             throw new Error("Failed to create proxy session")
         }

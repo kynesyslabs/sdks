@@ -62,8 +62,15 @@ export class ContractFactory {
             }]
         })
 
+        const body = result.response
+        const gasEstimate = body && typeof body === "object"
+            ? (body as { gasEstimate?: unknown }).gasEstimate
+            : undefined
         if (result.result === 200) {
-            return BigInt(result.response.gasEstimate || 0)
+            const estimate = typeof gasEstimate === "string" || typeof gasEstimate === "number"
+                ? gasEstimate
+                : 0
+            return BigInt(estimate || 0)
         }
 
         throw new Error('Failed to estimate gas')

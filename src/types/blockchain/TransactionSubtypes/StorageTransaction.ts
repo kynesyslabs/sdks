@@ -8,7 +8,7 @@ export interface StoragePayload {
     /** Base64-encoded binary data to be stored */
     bytes: string
     /** Optional metadata associated with the storage */
-    metadata?: Record<string, any>
+    metadata?: Record<string, unknown>
 }
 
 /**

@@ -2,6 +2,8 @@
  * Telegram identity verification types for dApp integration
  */
 
+import type { Transaction } from "../blockchain/Transaction"
+
 /**
  * Request payload for generating a Telegram verification challenge
  */
@@ -35,7 +37,7 @@ export interface TelegramVerificationResponse {
         timestamp: number
     }
     /** Unsigned identity transaction to be signed by user (only present on success) */
-    unsignedTransaction?: any // Will be Transaction type, but avoiding circular imports
+    unsignedTransaction?: Transaction
 }
 
 /**

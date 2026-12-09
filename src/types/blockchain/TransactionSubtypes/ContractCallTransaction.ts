@@ -6,7 +6,7 @@ import { Transaction, TransactionContent } from "../Transaction"
 export interface ContractCallPayload {
     contractAddress: string     // Target contract address
     method: string             // Method name to call
-    args: any[]               // Method arguments
+    args: unknown[]           // Method arguments
     value?: bigint            // Optional DEM to send with call
 }
 

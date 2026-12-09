@@ -18,13 +18,12 @@ export class NodeCallError extends Error {
     public readonly extra: unknown
 
     constructor(method: string, reply: RPCResponse) {
+        const extra = reply.extra as { reason?: unknown } | null | undefined
         const reason =
-            typeof reply.extra?.reason === "string"
-                ? reply.extra.reason
-                : undefined
+            typeof extra?.reason === "string" ? extra.reason : undefined
         const error =
             reply.response && typeof reply.response === "object"
-                ? reply.response.error
+                ? (reply.response as { error?: unknown }).error
                 : reply.response
         super(
             `${method} refused with ${reply.result}: ${reason ?? String(error ?? "no reason")}`,
