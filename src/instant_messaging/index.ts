@@ -215,6 +215,12 @@ export class MessagingPeer {
     /** Crypto provider for sign/encrypt/decrypt; defaults to global unifiedCrypto. */
     private crypto: MessagingCrypto
     private messageHandlers: Set<MessageHandler> = new Set()
+    /** Waiters of awaitResponse(); unlike user handlers they also see error frames. */
+    private responseWaiters: Set<MessageHandler> = new Set()
+    /** The socket the peer last registered on, and the registration in flight. */
+    private registeredSocket: WebSocket | null = null
+    private registration: { socket: WebSocket | null; done: Promise<void> } | null =
+        null
     private errorHandlers: Set<ErrorHandler> = new Set()
     private peerDisconnectedHandlers: Set<PeerDisconnectedHandler> = new Set()
     private connectionStateHandlers: Set<ConnectionStateHandler> = new Set()
@@ -331,7 +337,6 @@ export class MessagingPeer {
             this.isConnected = true
             this.isReconnecting = false
             this.reconnectAttempts = 0
-            this.processMessageQueue()
             this.notifyConnectionState("connected")
             if (wasReconnect) {
                 // Re-register the peer (with its ml-dsa proof) on the fresh
@@ -456,7 +461,7 @@ export class MessagingPeer {
                 if (settled) return false
                 settled = true
                 clearTimeout(timeoutId)
-                this.removeMessageHandler(handler)
+                this.responseWaiters.delete(handler)
                 return true
             }
 
@@ -500,7 +505,7 @@ export class MessagingPeer {
                 reject(new Error(details || "Unknown error"))
             }
 
-            this.messageHandlers.add(handler)
+            this.responseWaiters.add(handler)
         })
     }
 
@@ -510,18 +515,45 @@ export class MessagingPeer {
      * @deprecated A bare register frame is refused by the node, which requires
      * an ml-dsa proof. This now delegates to {@link registerAndWait}; prefer
      * calling {@link connect} (which registers for you) or
-     * {@link registerAndWait} directly.
-     * @returns Promise that resolves when registration is confirmed
+     * {@link registerAndWait} directly. Failures are reported to
+     * {@link onError}.
      */
-    public register(): Promise<void> {
-        return this.registerAndWait()
+    public register(): void {
+        this.registerAndWait().catch(error => {
+            this.handleError({
+                type: "REGISTRATION_ERROR",
+                details:
+                    error instanceof Error
+                        ? error.message
+                        : "Registration failed",
+            })
+        })
     }
 
     /**
      * Registers the peer with the signaling server and waits for confirmation
      * @returns Promise that resolves when registration is confirmed
      */
-    public async registerAndWait(): Promise<void> {
+    public registerAndWait(): Promise<void> {
+        const socket = this.ws
+        if (socket && socket === this.registeredSocket) return Promise.resolve()
+        if (this.registration?.socket === socket) return this.registration.done
+        const done = this.sendRegistration().then(() => {
+            this.registeredSocket = socket
+            // Frames queued while the socket was down need the registration
+            // the node checks for, so they go out only now.
+            this.processMessageQueue()
+        })
+        const registration = { socket, done }
+        this.registration = registration
+        const clear = () => {
+            if (this.registration === registration) this.registration = null
+        }
+        done.then(clear, clear)
+        return done
+    }
+
+    private async sendRegistration(): Promise<void> {
         // Creating a proof that shows our signing key
         const proofSignature = await this.crypto.sign(
             "ml-dsa",
@@ -896,9 +928,7 @@ export class MessagingPeer {
                         )
                         // NOTE If something is added here, it will be executed for every message
                         // Below are the user-defined message handlers (through peer.onMessage)
-                        this.messageHandlers.forEach(handler => {
-                            handler(decryptedMessage, message.payload.fromId)
-                        })
+                        this.dispatch(decryptedMessage, message.payload.fromId)
                     })
                     .catch(error => {
                         this.handleError({
@@ -921,9 +951,7 @@ export class MessagingPeer {
                     message.payload,
                 )
                 // Pass the message to any temporary handlers waiting for this response
-                this.messageHandlers.forEach(handler => {
-                    handler(message, "")
-                })
+                this.dispatch(message, "")
                 break
             case "peer_disconnected":
                 this.connectedPeers.delete(message.payload.peerId)
@@ -939,9 +967,7 @@ export class MessagingPeer {
                     message.payload,
                 )
                 // Pass the message to any temporary handlers waiting for this response
-                this.messageHandlers.forEach(handler => {
-                    handler(message, "")
-                })
+                this.dispatch(message, "")
                 break
             case "peer_response":
                 console.log(
@@ -951,9 +977,7 @@ export class MessagingPeer {
                     message.payload,
                 )
                 // Pass the message to any temporary handlers waiting for this response
-                this.messageHandlers.forEach(handler => {
-                    handler(message, "")
-                })
+                this.dispatch(message, "")
                 break
             case "error":
                 console.error(
@@ -962,9 +986,12 @@ export class MessagingPeer {
                         "] Received an error message: ",
                     message,
                 )
+                // A request waiting for its answer fails with the node's reason
+                // instead of timing out; user onMessage handlers never see it.
+                this.responseWaiters.forEach(waiter => waiter(message, ""))
                 this.handleError({
-                    type: message.payload.errorType,
-                    details: message.payload.details,
+                    type: message.payload?.errorType,
+                    details: message.payload?.details,
                 })
                 break
             default:
@@ -973,11 +1000,15 @@ export class MessagingPeer {
                 )
                 console.log(message.type)
                 // Pass the message to any temporary handlers waiting for this response
-                this.messageHandlers.forEach(handler => {
-                    handler(message, "")
-                })
+                this.dispatch(message, "")
                 break
         }
+    }
+
+    /** Passes a frame to the user's handlers and to the response waiters. */
+    private dispatch(message: any, fromId: string): void {
+        this.messageHandlers.forEach(handler => handler(message, fromId))
+        this.responseWaiters.forEach(waiter => waiter(message, fromId))
     }
 
     /**
