@@ -108,7 +108,7 @@ describe("Web2Proxy.startProxy #335 non-success envelope guard", () => {
 })
 
 describe("Web2Proxy.startProxy #325 credential header rejection", () => {
-    test.each(["Authorization", "authorization", "Cookie", "Proxy-Authorization"])(
+    test.each(["Authorization", "authorization", "Cookie", "Proxy-Authorization", "X-Api-Key", "api-key", "X-Auth-Token", "x-access-token", "X-Authorization", "x-session-token", "Set-Cookie"])(
         "rejects the %s header locally",
         async headerName => {
             const call = jest.fn(async () => ({ response: SUCCESS_RESPONSE }))
