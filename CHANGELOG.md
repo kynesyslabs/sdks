@@ -182,6 +182,8 @@
   form `demos-l2ps:v1:<chainId>:<uid>:<64 hex>`, as it does the L1
   transaction preimages: a signature over it is an L2PS inner transaction
   signature.
+- Removed the unfinished TEN chain integration (never exported), and the
+  `web3` dependency, which only that code used.
 
 ### Changed
 - **Behaviour change:** `demos.run.*` / `runProgrammaticTx` now refuse,
