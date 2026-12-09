@@ -508,14 +508,13 @@ describe("the root manifest on main", () => {
 		)
 	})
 
-	it("resolves every current export in a synthesized tarball and still lacks release flags", () => {
+	it("resolves every current export in a synthesized tarball and still lacks the provenance flag", () => {
 		const result = verifyPackaging({
 			manifest,
 			tarballFiles: synthesize(targets),
 		})
 		expect(result.ok).toBe(false)
 		expect(result.issues.map(issue => issue.code)).toEqual([
-			"missing-engines",
 			"missing-provenance",
 		])
 	})
@@ -527,7 +526,6 @@ describe("the root manifest on main", () => {
 		})
 		expect(result.issues.map(issue => issue.code)).toEqual([
 			"leaked-path",
-			"missing-engines",
 			"missing-provenance",
 		])
 		expect(result.issues[0]).toEqual({ code: "leaked-path", detail: "env-file .env" })

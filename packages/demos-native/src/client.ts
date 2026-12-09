@@ -1,4 +1,3 @@
-/// <reference types="node" preserve="true" />
 import {
   createHash,
   createPrivateKey,
@@ -77,9 +76,32 @@ function boundOption(
   return selected;
 }
 
-type NativeBuffer = Buffer;
+/** Encodings an identity key accepts. Matches Node's BufferEncoding. */
+export type IdentityByteEncoding =
+  | "ascii"
+  | "utf8"
+  | "utf-8"
+  | "utf16le"
+  | "utf-16le"
+  | "ucs2"
+  | "ucs-2"
+  | "base64"
+  | "base64url"
+  | "latin1"
+  | "binary"
+  | "hex";
+
+/**
+ * Identity key bytes. `toString` rejects an unknown encoding, so the value
+ * cannot collapse to `any`, and a consumer does not need `@types/node`.
+ */
+export interface IdentityKeyBytes {
+  readonly length: number;
+  toString(encoding?: IdentityByteEncoding): string;
+}
+
 // privateKey is the 64-byte seed || publicKey form.
-type KeyPair = { publicKey: NativeBuffer; privateKey: NativeBuffer };
+type KeyPair = { publicKey: Buffer; privateKey: Buffer };
 
 // DER prefix of a PKCS#8 Ed25519 private key; the 32-byte seed follows it.
 const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
@@ -442,7 +464,10 @@ class Ed25519Authority {
     return with0x(this.keyPair.publicKey as Uint8Array);
   }
 
-  async getIdentity(algorithm: string): Promise<KeyPair> {
+  async getIdentity(algorithm: string): Promise<{
+    publicKey: IdentityKeyBytes;
+    privateKey: IdentityKeyBytes;
+  }> {
     if (algorithm !== "ed25519") {
       throw new Error("@demosnetwork/demos-native supports only ed25519");
     }
@@ -457,7 +482,7 @@ class Ed25519Authority {
     algorithm: "ed25519";
     signature: Uint8Array;
     message: Uint8Array;
-    publicKey: NativeBuffer;
+    publicKey: IdentityKeyBytes;
   }> {
     if (algorithm !== "ed25519") {
       throw new Error("@demosnetwork/demos-native supports only ed25519");

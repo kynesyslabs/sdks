@@ -13,7 +13,11 @@ import {
     verifyMessage,
 } from "ethers"
 import * as bip39 from "bip39"
-import { DefaultChain, IEVMDefaultChain } from "./types/defaultChain"
+import {
+    DefaultChain,
+    EvmBaseTransaction,
+    IEVMDefaultChain,
+} from "./types/defaultChain"
 import { IPayParams } from "./types/interfaces"
 import { assertTimerDelay } from "@/utils"
 import { required } from "./utils"
@@ -393,7 +397,7 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
 
     // SECTION EVM Specific methods
     // INFO Generic transaction skeleton for both EIP-1559 and legacy chains
-    async prepareBaseTxWithType() {
+    async prepareBaseTxWithType(): Promise<EvmBaseTransaction> {
         this.assertChainAgreed()
         const feeData = await this.provider.getFeeData()
         // INFO: Check if the chain uses EIP-1559
@@ -530,23 +534,23 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
             JSON.stringify(ERC20_ABI),
         )
 
-        const fields = ["name", "symbol", "decimals"]
-        const promises = fields.map(field =>
-            this.readFromContract(contract, field, []),
-        )
-        promises.push(contract.balanceOf(address))
-
-        const [name, symbol, decimals, balance] = await Promise.all(promises)
+        const fields = ["name", "symbol", "decimals"] as const
+        const [name, symbol, decimals, balance] = await Promise.all([
+            this.readFromContract(contract, fields[0], []),
+            this.readFromContract(contract, fields[1], []),
+            this.readFromContract(contract, fields[2], []),
+            contract.balanceOf(address),
+        ])
         return {
-            name,
-            symbol,
-            decimals,
-            balance,
+            name: name as string,
+            symbol: symbol as string,
+            decimals: decimals as number,
+            balance: balance as string,
         }
     }
 
     // SECTION EVM Exclusive methods
-    async createRawTransaction(tx_data: any): Promise<any> {
+    async createRawTransaction(tx_data: unknown): Promise<unknown> {
         throw new Error("Not implemented")
     }
 
@@ -568,9 +572,12 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
     async readFromContract(
         contract_instance: Contract,
         function_name: string,
-        args: any,
-    ): Promise<any> {
-        return await contract_instance[function_name](...args)
+        args: readonly unknown[],
+    ): Promise<unknown> {
+        const method = contract_instance[function_name] as (
+            ...methodArgs: unknown[]
+        ) => Promise<unknown>
+        return await method(...args)
     }
 
     // REVIEW Writer for contracts
@@ -578,7 +585,7 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
     async writeToContract(
         contract_instance: Contract,
         function_name: string,
-        args: any[],
+        args: readonly unknown[],
         options?: { gasLimit?: number; value?: string },
     ): Promise<string> {
         required(this.wallet, "Wallet not connected")
@@ -587,7 +594,7 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
         const contractWithSigner = contract_instance.connect(this.wallet)
 
         // Prepare transaction options
-        const txOptions: any = {}
+        const txOptions: { gasLimit?: number; value?: bigint } = {}
         if (options?.gasLimit) {
             txOptions.gasLimit = options.gasLimit
         }
@@ -601,9 +608,11 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
         )
 
         // Get populated transaction without executing
-        const populatedTx = await contractWithSigner[
-            function_name
-        ].populateTransaction(...args, txOptions)
+        const populate = contractWithSigner[function_name]
+            .populateTransaction as (
+            ...methodArgs: unknown[]
+        ) => Promise<TransactionRequest>
+        const populatedTx = await populate(...args, txOptions)
 
         // Ensure transaction has required fields
         if (!populatedTx.chainId) {
@@ -648,20 +657,18 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
         abi: Interface | InterfaceAbi,
         event: string,
         timeout: number = 5000,
-    ): Promise<any> {
+    ): Promise<unknown> {
         const delay = assertTimerDelay(timeout, "timeout")
         if (!this.provider) {
             throw new Error("Provider not connected")
         }
 
-
-
         const contractInstance = new Contract(contract, abi, this.provider)
 
-        return new Promise<any>((resolve, reject) => {
+        return new Promise<unknown>((resolve, reject) => {
             let settled = false
 
-            const listener = (...args: any[]) => {
+            const listener = (...args: unknown[]) => {
                 if (settled) {
                     return
                 }
@@ -700,7 +707,7 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
     listenForAllEvents(
         contract: string,
         abi: Interface | InterfaceAbi,
-        callback: (...args: any[]) => void,
+        callback: (...args: unknown[]) => void,
     ): () => void {
         if (!this.provider) {
             throw new Error("Provider not connected")
@@ -708,7 +715,7 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
 
         const contractInstance = new Contract(contract, abi, this.provider)
 
-        const listener = (...args: any[]) => {
+        const listener = (...args: unknown[]) => {
             callback(...args)
         }
 

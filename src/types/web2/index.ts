@@ -1,6 +1,6 @@
-import forge from "node-forge"
 import { IncomingHttpHeaders, OutgoingHttpHeaders } from "http"
 import { SigningAlgorithm } from "../cryptography"
+import { Ed25519Material } from "../keyMaterial"
 
 export interface IParam {
     name: string
@@ -52,7 +52,7 @@ export interface IRawWeb2Request {
     headers?: OutgoingHttpHeaders
     stage: {
         origin: {
-            identity: forge.pki.ed25519.BinaryBuffer
+            identity: Ed25519Material
             connection_url: string
         }
     }

@@ -10,6 +10,12 @@ import { randomBytes } from "@noble/hashes/utils"
 import * as forge from "node-forge"
 import { Cryptography, deriveKeyPairFromSeed } from "./Cryptography"
 import { PQCAlgorithm, SigningAlgorithm } from '@/types/cryptography';
+import {
+    Ed25519Bytes,
+    RsaKeyPair,
+    RsaPrivateKey,
+    RsaPublicKey,
+} from "@/types/keyMaterial"
 
 /* The two interfaces below are used to route the encrypted and signed data through the unified crypto system */
 export interface encryptedObject {
@@ -34,7 +40,7 @@ export interface SerializedSignedObject {
 export interface Ed25519SignedObject {
     algorithm: "ed25519"
     signature: Uint8Array
-    publicKey: forge.pki.ed25519.NativeBuffer
+    publicKey: Ed25519Bytes
     message: Uint8Array
 }
 
@@ -131,10 +137,10 @@ export class UnifiedCrypto {
 
     enigma: Enigma
     ed25519KeyPair: {
-        publicKey: forge.pki.ed25519.NativeBuffer
-        privateKey: forge.pki.ed25519.NativeBuffer
+        publicKey: Ed25519Bytes
+        privateKey: Ed25519Bytes
     }
-    rsaKeyPair: forge.pki.rsa.KeyPair
+    rsaKeyPair: RsaKeyPair
     // This is the master seed for the unified crypto system
     masterSeed: Uint8Array
     // Instance identifier
@@ -304,14 +310,8 @@ export class UnifiedCrypto {
     async getIdentity(
         algorithm: "ed25519" | "falcon" | "ml-dsa" | "ml-kem-aes" | "rsa",
     ): Promise<{
-        publicKey:
-            | Uint8Array
-            | forge.pki.rsa.PublicKey
-            | forge.pki.ed25519.NativeBuffer
-        privateKey:
-            | Uint8Array
-            | forge.pki.rsa.PrivateKey
-            | forge.pki.ed25519.NativeBuffer
+        publicKey: Uint8Array | RsaPublicKey | Ed25519Bytes
+        privateKey: Uint8Array | RsaPrivateKey | Ed25519Bytes
         genKey?: Uint8Array
     }> {
         if (algorithm === "falcon") {

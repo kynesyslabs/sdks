@@ -1,4 +1,5 @@
 import forge from 'node-forge'
+import { RsaKeyPair, SeededPrng } from '@/types/keyMaterial'
 import { DemosWebAuth } from './DemosWebAuth'
 import { required } from './utils/required'
 import { hideSecretFields, INSPECT_CUSTOM, redactedInspect } from '@/encryption/secretFields'
@@ -6,7 +7,7 @@ import { hideSecretFields, INSPECT_CUSTOM, redactedInspect } from '@/encryption/
 // INFO This class is to be used as part of DemosWebAuthenticator (e.g. DemosWebAuth.getInstance().rsa().refresh())
 export class RSA {
   static _instance = <RSA | null>null
-  keypair = <forge.pki.rsa.KeyPair | null>null
+  keypair = <RsaKeyPair | null>null
   stringified_keypair = ""
 
   constructor () {
@@ -45,7 +46,7 @@ export class RSA {
   }
 
   // INFO Generating a pseudo-random from a seed
-  PRNG (seed: any) {
+  PRNG (seed: any): SeededPrng {
     const prng = forge.random.createInstance()
     prng.seedFileSync = () => seed
     return prng
@@ -72,7 +73,7 @@ export class RSA {
   }
 
   /**
-	 * @param {forge.pki.rsa.PublicKey} public_key
+	 * @param public_key RSA public key with an encrypt method
 	 */
   encrypt (public_key: { encrypt: (arg0: any) => any }, message: string) {
     if (!(typeof (message) === 'string')) {

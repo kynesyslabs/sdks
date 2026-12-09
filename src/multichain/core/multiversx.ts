@@ -122,7 +122,10 @@ export class MULTIVERSX extends DefaultChain {
         }
     }
 
-    async connectWallet(privateKey: string, options?: { password?: string }) {
+    async connectWallet(
+        privateKey: string,
+        options?: { password?: string },
+    ): Promise<this["wallet"]> {
         // INFO: This method is overriden in the web sdk
         // to connect with the extension wallet
         const secret = assertNonEmptySecret("egld", privateKey, "MultiversX private key")
