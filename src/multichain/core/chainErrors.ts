@@ -80,3 +80,27 @@ export function rethrowChainGuard(error: unknown): void {
         if (error instanceof Guard) throw error
     }
 }
+
+/** The RPC reports another chain than the one the caller named. */
+export class ChainIdMismatchError extends Error {
+    readonly code = "chain_id_mismatch" as const
+    readonly chain: string
+
+    constructor(chain: string, expected: number, reported: number) {
+        super(`${chain} RPC reports chain id ${reported}, not the expected ${expected}. Nothing was signed.`)
+        this.name = "ChainIdMismatchError"
+        this.chain = chain
+    }
+}
+
+/** A transaction's fee is over a cap the caller set or the default one. */
+export class FeeCapError extends Error {
+    readonly code = "fee_over_cap" as const
+    readonly chain: string
+
+    constructor(chain: string, message: string) {
+        super(message)
+        this.name = "FeeCapError"
+        this.chain = chain
+    }
+}

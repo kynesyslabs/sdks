@@ -380,7 +380,7 @@ export class SOLANA extends DefaultChain implements SolanaDefaultChain {
 
         if (!idl) {
             // INFO: Fetch the IDL from the network
-            idl = await this.getProgramIdl(options.programId)
+            idl = await this.getProgramIdl(programId)
         }
 
         const program = new Program(idl, programId, {
@@ -401,7 +401,13 @@ export class SOLANA extends DefaultChain implements SolanaDefaultChain {
         let idl = params.idl as Idl
 
         if (!idl) {
-            // INFO: If not using manual IDL, fetch it from the network
+            // The IDL lays out the instruction that gets signed, so one
+            // served by the RPC lets the RPC choose that layout.
+            if (!params.allowRpcIdl) {
+                throw new Error(
+                    "runAnchorProgram: pass the program's idl, or set allowRpcIdl to sign an instruction laid out by an IDL the RPC serves",
+                )
+            }
             idl = await this.getProgramIdl(programId)
         }
 
