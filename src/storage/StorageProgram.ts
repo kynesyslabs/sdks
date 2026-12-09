@@ -65,6 +65,7 @@ export interface StorageProgramResponse {
     sizeBytes?: number
     createdAt?: string
     updatedAt?: string
+    acl?: StorageProgramACL
     error?: string
     errorCode?: string
 }
@@ -590,14 +591,25 @@ export class StorageProgram {
     // ========================================================================
 
     /**
-     * Check if an address has permission for an operation
+     * Check if an address has permission for an operation.
+     *
+     * This is a client-side preview of the ACL decision, gated on `acl.mode`
+     * so it cannot grant more than the mode permits. The node re-evaluates
+     * every operation against the on-chain ACL and is the final authority:
+     * a `true` here is a best-effort hint, never a guarantee the node will
+     * accept the operation.
      *
      * ACL Resolution Priority:
      * 1. Owner -> FULL ACCESS (always)
      * 2. Blacklisted -> DENIED (even if in allowed/groups)
-     * 3. Allowed -> permissions granted
-     * 4. Groups -> check group permissions
-     * 5. Mode fallback: owner/restricted -> DENIED, public -> READ only
+     * 3. mode === "restricted":
+     *    a. allowed list -> READ only
+     *    b. groups -> only the permissions the group explicitly grants
+     * 4. Mode fallback: public -> READ only, owner/restricted -> DENIED
+     *
+     * Note: `allowed` and `groups` are only honoured when `mode` is
+     * "restricted". In "public" or "owner" mode they grant nothing beyond the
+     * mode's own default (public -> read for everyone, owner -> owner only).
      *
      * @param acl - Access control configuration
      * @param ownerAddress - Owner address of the storage program
@@ -623,19 +635,26 @@ export class StorageProgram {
         // 2. Blacklisted addresses are always denied
         if (acl.blacklisted?.includes(requestingAddress)) return false
 
-        // 3. Check allowed list (grants all permissions)
-        if (acl.allowed?.includes(requestingAddress)) return true
+        // 3. allowed list and groups are only honoured in "restricted" mode.
+        //    Outside "restricted" they must not widen the mode's default, so
+        //    e.g. a "public" program never grants write/delete via a group.
+        if (acl.mode === "restricted") {
+            // 3a. Allowed list grants read only (write/delete need a group)
+            if (acl.allowed?.includes(requestingAddress)) {
+                return permission === "read"
+            }
 
-        // 4. Check groups
-        if (acl.groups) {
-            for (const group of Object.values(acl.groups)) {
-                if (group.members.includes(requestingAddress) && group.permissions.includes(permission)) {
-                    return true
+            // 3b. Groups grant exactly the permissions they list
+            if (acl.groups) {
+                for (const group of Object.values(acl.groups)) {
+                    if (group.members.includes(requestingAddress) && group.permissions.includes(permission)) {
+                        return true
+                    }
                 }
             }
         }
 
-        // 5. Fall back to mode
+        // 4. Fall back to mode
         switch (acl.mode) {
             case "public":
                 return permission === "read" // Public allows read only
@@ -738,6 +757,36 @@ export class StorageProgram {
     // ========================================================================
 
     /**
+     * Map a legacy `accessControl` mode (+ optional allowed addresses) to the
+     * modern `acl` object the node actually reads.
+     *
+     * The node ignores the legacy `accessControl`/`allowedAddresses` fields, so
+     * every legacy entry point must produce an equivalent `acl`:
+     * - private / deployer-only -> { mode: "owner" }
+     * - public                  -> { mode: "public" }
+     * - restricted              -> { mode: "restricted", allowed: <addrs> }
+     *
+     * @param accessControl - Legacy access control mode
+     * @param allowedAddresses - Allowed addresses for restricted mode
+     * @returns Equivalent StorageProgramACL
+     */
+    private static legacyAccessControlToACL(
+        accessControl: StorageProgramAccessControl,
+        allowedAddresses?: string[],
+    ): StorageProgramACL {
+        switch (accessControl) {
+            case "public":
+                return { mode: "public" }
+            case "restricted":
+                return { mode: "restricted", allowed: allowedAddresses ?? [] }
+            case "private":
+            case "deployer-only":
+            default:
+                return { mode: "owner" }
+        }
+    }
+
+    /**
      * @deprecated Use createStorageProgram with acl parameter instead.
      * Kept for backward compatibility.
      *
@@ -765,6 +814,8 @@ export class StorageProgram {
             programName,
             data: initialData,
             encoding: "json",
+            // The node reads `acl`; keep the legacy fields for back-compat.
+            acl: this.legacyAccessControlToACL(accessControl, allowedAddresses),
             accessControl,
             allowedAddresses,
             salt,
@@ -785,6 +836,8 @@ export class StorageProgram {
         return {
             operation: "UPDATE_ACCESS_CONTROL",
             storageAddress,
+            // The node reads `acl`; keep the legacy fields for back-compat.
+            acl: this.legacyAccessControlToACL(accessControl, allowedAddresses),
             accessControl,
             allowedAddresses,
         }
