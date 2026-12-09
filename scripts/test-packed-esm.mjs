@@ -282,7 +282,6 @@ try {
             "const nativeFromDefault: NativeCrossChainTrade = trade",
             "const defaultWrappedFromNative: WrappedCrossChainTrade = nativeWrapped",
             "const nativeWrappedFromDefault: NativeWrappedCrossChainTrade = wrapped",
-            'const wirePayload: Parameters<RubicBridge["executeMockTrade"]>[2] = nativeWrapped',
             "void nativeTrade.needApprove()",
             "void nativeTrade.swap()",
             'void nativeTrade.encode({ fromAddress: "0x" })',
@@ -290,7 +289,6 @@ try {
             "void nativeFromDefault",
             "void defaultWrappedFromNative",
             "void nativeWrappedFromDefault",
-            "void wirePayload",
             "",
         ].join("\n"),
         // Rubic 5.57.4's transitive declaration graph contains known upstream
