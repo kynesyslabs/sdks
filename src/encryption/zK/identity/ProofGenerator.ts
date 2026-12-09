@@ -21,15 +21,41 @@ import { stringToFieldElement } from './attestationContext'
 let singleThreadCurve: Promise<void> | undefined
 
 /**
- * This snarkjs fork starts its workers from blob: URLs, which Node and Bun
- * refuse, so outside a browser every proof and verification would fail.
- * snarkjs reuses the curve cached in `globalThis.curve_bn128`, so a
- * single-threaded curve placed there keeps the work on the calling thread; the
- * identity circuit proves in about half a second without workers. Call after
- * snarkjs is loaded: loading ffjavascript resets the cache.
+ * Environments where snarkjs cannot start its blob: URL workers:
+ * - Node and Bun refuse workers created from blob: URLs.
+ * - Chrome MV3 extension service workers cannot spawn nested Web Workers.
+ *
+ * In a standard browser/document context workers are available, so this
+ * returns false and snarkjs runs multi-threaded as usual.
  */
-function useSingleThreadCurveOutsideBrowser(): Promise<void> {
-    if (typeof process === 'undefined' || !process.versions?.node) {
+function workersUnavailable(): boolean {
+    // Node / Bun.
+    if (typeof process !== 'undefined' && process.versions?.node) {
+        return true
+    }
+    // Chrome MV3 extension service workers.
+    const g = globalThis as {
+        ServiceWorkerGlobalScope?: new () => unknown
+        self?: unknown
+    }
+    return (
+        typeof g.ServiceWorkerGlobalScope === 'function' &&
+        typeof g.self !== 'undefined' &&
+        g.self instanceof g.ServiceWorkerGlobalScope
+    )
+}
+
+/**
+ * This snarkjs fork starts its workers from blob: URLs, which fail in Node, Bun
+ * and MV3 service workers (see {@link workersUnavailable}), so there every
+ * proof and verification would otherwise fail. snarkjs reuses the curve cached
+ * in `globalThis.curve_bn128`, so a single-threaded curve placed there keeps
+ * the work on the calling thread; the identity circuit proves in about half a
+ * second without workers. Call after snarkjs is loaded: loading ffjavascript
+ * resets the cache.
+ */
+function useSingleThreadCurveWhereWorkersFail(): Promise<void> {
+    if (!workersUnavailable()) {
         return Promise.resolve()
     }
     singleThreadCurve ??= (async () => {
@@ -127,7 +153,7 @@ export async function generateIdentityProof(
                 `${error instanceof Error ? error.message : String(error)}`,
         )
     }
-    await useSingleThreadCurveOutsideBrowser()
+    await useSingleThreadCurveWhereWorkersFail()
     const { proof, publicSignals } = await snarkjs.groth16.fullProve(
         circuitInputs,
         wasm,
@@ -187,7 +213,7 @@ export async function verifyProof(
         }
 
         const snarkjs = await import('@cryptkeeperzk/snarkjs')
-        await useSingleThreadCurveOutsideBrowser()
+        await useSingleThreadCurveWhereWorkersFail()
         return await snarkjs.groth16.verify(vkey, publicSignals, snarkjsProof)
     } catch (error) {
         throw new Error(
