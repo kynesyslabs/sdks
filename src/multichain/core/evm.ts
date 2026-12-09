@@ -26,6 +26,8 @@ import { ChainIdMismatchError, FeeCapError } from "./chainErrors"
  */
 export const EVM_DEFAULT_MAX_FEE_PER_GAS = 5_000n * 10n ** 9n // 5000 gwei
 export const EVM_DEFAULT_MAX_TOTAL_FEE = 5n * 10n ** 17n // 0.5 of the native coin
+/** Blob gas one EIP-4844 blob uses. */
+const GAS_PER_BLOB = 131_072n
 
 export interface EvmFeeCaps {
     /** Highest maxFeePerGas or gasPrice to sign, in wei; null for none. */
@@ -129,6 +131,22 @@ const ERC20_ABI = [
     { payable: true, stateMutability: "payable", type: "fallback" },
 ]
 
+/** The fields of a transaction checked before it is signed. */
+interface SignableFields {
+    chainId?: unknown
+    gasLimit?: unknown
+    gasPrice?: unknown
+    maxFeePerGas?: unknown
+    maxFeePerBlobGas?: unknown
+    blobVersionedHashes?: ArrayLike<unknown> | null
+    blobs?: ArrayLike<unknown> | null
+}
+
+function optionalBigInt(value: unknown): bigint | undefined {
+    if (value === null || value === undefined) return undefined
+    return BigInt(value as bigint)
+}
+
 export class EVM extends DefaultChain implements IEVMDefaultChain {
     declare provider: JsonRpcProvider
     declare wallet: Wallet
@@ -145,6 +163,8 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
     private expectedChainId: number | undefined
     /** What the RPC reported when it disagreed with expectedChainId. */
     private mismatchedChainId: number | undefined
+    /** Whether signing without a named chain has been warned about. */
+    private warnedUnpinned = false
 
     constructor(rpc_url: string, chainId?: number, isEIP1559?: boolean) {
         super(rpc_url)
@@ -406,8 +426,15 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
      * the transaction is for that chain (one with no chain id gets it), and
      * its fee is within the caps. Every path that signs goes through here.
      */
-    protected assertSignable(tx: { chainId?: unknown; gasLimit?: unknown; gasPrice?: unknown; maxFeePerGas?: unknown }) {
+    protected assertSignable(tx: SignableFields) {
         this.assertChainAgreed()
+        if (this.expectedChainId === undefined && !this.warnedUnpinned) {
+            this.warnedUnpinned = true
+            console.warn(
+                `[${this.name}] signing for whatever chain the RPC reports (${this.chainId}): ` +
+                    "no chain id was named. Use EVM.createForChain() or connect(chainId) for a wallet that holds funds.",
+            )
+        }
         if (this.expectedChainId !== undefined) {
             if (tx.chainId === null || tx.chainId === undefined) {
                 tx.chainId = this.expectedChainId
@@ -425,30 +452,34 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
         }
     }
 
-    /** Throws when `tx` pays more per gas, or in all, than the fee caps allow. */
-    private assertFeeWithinCaps(tx: {
-        gasLimit?: unknown
-        gasPrice?: unknown
-        maxFeePerGas?: unknown
-    }) {
-        const perGasRaw = tx.maxFeePerGas ?? tx.gasPrice
-        if (perGasRaw === null || perGasRaw === undefined) return
-        const perGas = BigInt(perGasRaw as bigint)
+    /**
+     * Throws when `tx` pays more per gas (execution or blob gas), or in all,
+     * than the fee caps allow. The total counts the blob fee of an EIP-4844
+     * transaction as well as its execution fee.
+     */
+    private assertFeeWithinCaps(tx: SignableFields) {
         const { maxFeePerGas, maxTotalFee } = this.feeCaps
-        if (maxFeePerGas !== null && perGas > maxFeePerGas) {
-            throw new FeeCapError(
-                this.name,
-                `fee per gas ${perGas} wei is over the cap of ${maxFeePerGas} wei. Nothing was signed.`,
-            )
-        }
-        if (maxTotalFee !== null && tx.gasLimit !== null && tx.gasLimit !== undefined) {
-            const total = perGas * BigInt(tx.gasLimit as bigint)
-            if (total > maxTotalFee) {
+        const perGas = optionalBigInt(tx.maxFeePerGas ?? tx.gasPrice)
+        const perBlobGas = optionalBigInt(tx.maxFeePerBlobGas)
+        for (const [label, price] of [["fee per gas", perGas], ["fee per blob gas", perBlobGas]] as const) {
+            if (maxFeePerGas !== null && price !== undefined && price > maxFeePerGas) {
                 throw new FeeCapError(
                     this.name,
-                    `fee of up to ${total} wei is over the cap of ${maxTotalFee} wei. Nothing was signed.`,
+                    `${label} ${price} wei is over the cap of ${maxFeePerGas} wei. Nothing was signed.`,
                 )
             }
+        }
+        if (maxTotalFee === null) return
+        const gasLimit = optionalBigInt(tx.gasLimit)
+        const blobs = BigInt(tx.blobVersionedHashes?.length ?? tx.blobs?.length ?? 0)
+        let total = 0n
+        if (perGas !== undefined && gasLimit !== undefined) total += perGas * gasLimit
+        if (perBlobGas !== undefined) total += perBlobGas * GAS_PER_BLOB * blobs
+        if (total > maxTotalFee) {
+            throw new FeeCapError(
+                this.name,
+                `fee of up to ${total} wei is over the cap of ${maxTotalFee} wei. Nothing was signed.`,
+            )
         }
     }
 
