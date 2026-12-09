@@ -5,6 +5,7 @@ import { required } from "./utils/required"
 import { RSA } from "./rsa"
 import { IKeyPair, IStringifiedKeyPair } from "./types/KeyPair"
 import { Cryptography, deriveKeyPairFromSeed } from "@/encryption/Cryptography"
+import { Ed25519Bytes } from "@/types/keyMaterial"
 import { warnLegacySeedPath } from "@/encryption/legacySeedWarning"
 import {
     hideSecretFields,
@@ -100,7 +101,10 @@ export class DemosWebAuth {
      * @param mnemonic White-space separated string of words or a bip39 seed buffer
      * @returns A new keypair
      */
-    static keyPairFromMnemonic(mnemonic: string | Buffer | Uint8Array) {
+    static keyPairFromMnemonic(mnemonic: string | Buffer | Uint8Array): {
+        publicKey: Ed25519Bytes
+        privateKey: Ed25519Bytes
+    } {
         warnLegacySeedPath("legacy")
         return deriveKeyPairFromSeed(mnemonic)
     }

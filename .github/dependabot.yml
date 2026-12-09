@@ -1,0 +1,18 @@
+version: 2
+updates:
+  # Root package uses bun.lock. The bun ecosystem updates that lockfile.
+  - package-ecosystem: bun
+    directory: /
+    schedule:
+      interval: weekly
+
+  # packages/demos-native has its own package-lock.json.
+  - package-ecosystem: npm
+    directory: /packages/demos-native
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

@@ -129,6 +129,7 @@ function assertAptosAddress(address: string): string {
  */
 export class APTOS extends DefaultChain implements AptosDefaultChain {
     declare provider: Aptos
+    declare wallet: Account | null
     aptos: Aptos
     account: Account | null = null
     network: Network

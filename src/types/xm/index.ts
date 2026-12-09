@@ -1,11 +1,14 @@
 
 export interface ITask {
     type: string
-    params: any // TODO Define a decent type for this and use it everywhere
-    // TODO AND NOTE
-    // Here the client should send
-    // the signed transactions that it requires
-    signedPayloads: any[]
+    /**
+     * Chain-specific parameters. The shape depends on `type`.
+     */
+    params: unknown
+    /**
+     * Signed transactions the client already produced for this task.
+     */
+    signedPayloads: unknown[]
 }
 export interface IOperation {
     chain: string

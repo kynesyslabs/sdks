@@ -9,14 +9,14 @@ KyneSys Labs: https://www.kynesys.xyz/
 
 */
 
-import forge from "node-forge"
+import { Ed25519Material } from "@/types/keyMaterial"
 
 export default class Confirmation {
     data: {
-        validator: forge.pki.ed25519.BinaryBuffer
+        validator: Ed25519Material
         tx_hash_validated: string
     }
-    signature: forge.pki.ed25519.BinaryBuffer
+    signature: Ed25519Material
 
     constructor() {
         this.data = {
