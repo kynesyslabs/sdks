@@ -185,6 +185,29 @@ describe("what the signer commits to", () => {
         )
     })
 
+    it("refuses the bare-hash form when a chain is pinned and the node says the fork is off", async () => {
+        const demos = demosSeeing({ ...PRE_FORK, chainId: 1 })
+        ;(demos as any)._expectedChainId = 1
+        ;(demos as any)._getNetworkParametersCached = async () => null
+        await demos.connectWallet(
+            "test test test test test test test test test test test junk",
+            { algorithm: "ed25519" },
+        )
+        const sign = jest.spyOn(demos.crypto, "sign")
+
+        await expect(
+            demos.pay("0x" + "ab".repeat(32), 1_000_000_000n),
+        ).rejects.toThrow(/signatureDomain inactive/)
+        expect(sign).not.toHaveBeenCalled()
+    })
+
+    it("pins the chain through start()", async () => {
+        const demos = new Demos()
+        jest.spyOn(axios, "get").mockResolvedValue({ status: 200, data: "ok" } as never)
+        await demos.start("http://node.example", undefined, undefined, { expectedChainId: 7 })
+        expect((demos as any)._expectedChainId).toBe(7)
+    })
+
     it("still reports an unreachable node when a chain is pinned", async () => {
         const demos = demosSeeing(null)
         ;(demos as any)._expectedChainId = 1
