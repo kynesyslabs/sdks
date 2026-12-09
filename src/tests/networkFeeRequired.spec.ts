@@ -51,3 +51,46 @@ describe("sign() and the network fee", () => {
         expect(String(fee.rpc_fee)).toBe("0")
     })
 })
+
+describe("auto nonces and the network fee", () => {
+    it("reserves no nonce when the fee cannot be read, so the retry takes the same one", async () => {
+        const params: { now: unknown } = { now: null }
+        const demos = await demosSeeing({ feeSeparation: true, params: null })
+        ;(demos as any)._getNetworkParametersCached = async () => params.now
+        demos.enableAutoNonce()
+
+        await expect(DemosTransactions.pay(TO, 5, demos)).rejects.toBeInstanceOf(
+            NetworkFeeUnavailableError,
+        )
+        params.now = { networkFee: 1, rpcFee: 1 }
+        const tx = await DemosTransactions.pay(TO, 5, demos)
+
+        expect(tx.content.nonce).toBe(8)
+    })
+})
+
+describe("a cached answer that predates gasFeeSeparation", () => {
+    it("is fetched again, so the SDK sees the fork once the node reports it", async () => {
+        const demos = new Demos()
+        ;(demos as any).rpc_url = "http://node.test"
+        const active = { activated: true, activationHeight: 0, currentHeight: 10 }
+        const before = {
+            osDenomination: active,
+            signatureDomain: active,
+            tlsnProofEnforcement: active,
+            tlsnVerified: active,
+            keylessWeb2Identity: active,
+            nftValidatorGating: active,
+        }
+        const answers = [{ chainId: 1, forks: before }, { chainId: 1, forks: { ...before, gasFeeSeparation: active } }]
+        const call = jest.spyOn(demos, "nodeCall").mockImplementation(async () => answers.shift() as never)
+        ;(demos as any)._cachedNetworkInfoAt = 0
+
+        await demos.getNetworkInfo()
+        jest.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000)
+        const info = await demos.getNetworkInfo()
+
+        expect(call).toHaveBeenCalledTimes(2)
+        expect(info?.forks?.gasFeeSeparation?.activated).toBe(true)
+    })
+})
