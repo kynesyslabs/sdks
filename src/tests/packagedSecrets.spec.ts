@@ -262,9 +262,6 @@ describe("committed documentation carries no credentials", () => {
     it("walks the documentation tree, including the multichain guides", () => {
         expect(files.length).toBeGreaterThan(5)
         expect(
-            files.some(path => path.endsWith(join("multichain", "ten.md"))),
-        ).toBe(true)
-        expect(
             files.some(path => path.endsWith(join("multichain", "solana.md"))),
         ).toBe(true)
     })

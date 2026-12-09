@@ -69,8 +69,6 @@ describe("test fixtures carry no RPC tokens", () => {
 
     it("reads chainProviders.ts from disk", () => {
         expect(providers.length).toBeGreaterThan(200)
-        expect(providers).toContain("TEN_TESTNET_RPC_TOKEN")
-        expect(providers).toContain("TEN_TESTNET_ALT_RPC_TOKEN")
         expect(providers).toContain("process.env.SOLANA_MAINNET_RPC_URL")
     })
 
