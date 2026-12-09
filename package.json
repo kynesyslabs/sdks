@@ -300,7 +300,7 @@
         "node-seal": "^5.1.7",
         "poseidon-lite": "^0.3.0",
         "protobufjs": "^7.6.2",
-        "ripple-address-codec": "5.0.0",
+        "ripple-address-codec": "5.0.1",
         "ripple-binary-codec": "2.5.0",
         "ripple-keypairs": "^2.0.0",
         "rpc-websockets": "9.3.10",
