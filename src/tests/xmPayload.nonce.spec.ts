@@ -46,3 +46,21 @@ test("prepareXMPayload honours an explicitly supplied nonce", async () => {
     expect(tx.content.nonce).toBe(42)
     expect(tx.signature?.data).toBeTruthy()
 })
+
+test("demos.run.xm.submit passes its nonce option to the signed transaction", async () => {
+    const { createXmNamespace } = await import("@/websdk/programmatic/xm")
+    const demos = makeDemos(7)
+    await demos.connectWallet(demos.newMnemonic())
+    let built: { content: { nonce: number } } | undefined
+    const ctx = {
+        demos,
+        run: async (build: () => Promise<{ content: { nonce: number } }>) => {
+            built = await build()
+            return {} as never
+        },
+    }
+
+    await createXmNamespace(ctx as never).submit(xmScript(), { nonce: 42 })
+
+    expect(built?.content.nonce).toBe(42)
+})

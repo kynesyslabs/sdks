@@ -4,17 +4,18 @@ import { L2PS } from "@/l2ps"
 // Offline test for issue #329: L2PS.create() stored key/iv strings verbatim.
 // The constructor expects forge byte strings (one char per byte), so a hex
 // string made encryptTx throw "tmp.length is not a function". create() must
-// decode hex input and reject material of the wrong length up front.
+// decode a hex key and reject a key of the wrong length up front. The iv is
+// kept as given: the node's subnet setup writes 16-byte ivs.
 
 const HEX_KEY = "a".repeat(64) // 32 bytes as hex
-const HEX_IV = "b".repeat(24) // 12 bytes as hex
+const NODE_IV = forge.util.hexToBytes("b".repeat(32)) // 16 bytes, as the node writes
 
 describe("L2PS.create — key/iv normalization (#329)", () => {
-    test("accepts hex-encoded key and iv and can encrypt a transaction", async () => {
-        const l2ps = await L2PS.create(HEX_KEY, HEX_IV)
+    test("accepts a hex-encoded key and a 16-byte iv and can encrypt a transaction", async () => {
+        const l2ps = await L2PS.create(HEX_KEY, NODE_IV)
         // 32-byte forge byte string, not the 64-char hex it came in as.
         expect((l2ps as any).privateKey.length).toBe(32)
-        expect((l2ps as any).iv.length).toBe(12)
+        expect((l2ps as any).iv).toBe(NODE_IV)
 
         const tx: any = {
             content: {
@@ -55,10 +56,38 @@ describe("L2PS.create — key/iv normalization (#329)", () => {
         )
     })
 
-    test("rejects an iv of the wrong length", async () => {
-        await expect(L2PS.create(HEX_KEY, "zz")).rejects.toThrow(
-            /iv must be a 24-char hex string or a 12-byte forge byte string/,
-        )
+    test("rejects an empty iv", async () => {
+        await expect(L2PS.create(HEX_KEY, "")).rejects.toThrow(/iv must not be empty/)
+    })
+
+    test("still opens a legacy payload sealed with a subnet's 16-byte iv", async () => {
+        const key = forge.util.hexToBytes(HEX_KEY)
+        const l2ps = await L2PS.create(HEX_KEY, NODE_IV)
+        l2ps.setConfig({ uid: "legacy_subnet", config: { created_at_block: 0, known_rpcs: [] } } as any)
+        // Legacy encryptTx: the instance iv, no AAD, no nonce on the wire.
+        const cipher = forge.cipher.createCipher("AES-GCM", key)
+        cipher.start({ iv: NODE_IV })
+        cipher.update(forge.util.createBuffer(JSON.stringify({ hash: "h", content: {} })))
+        cipher.finish()
+        const sealed: any = {
+            content: {
+                type: "l2psEncryptedTx",
+                data: [
+                    "l2psEncryptedTx",
+                    {
+                        l2ps_uid: "legacy_subnet",
+                        encrypted_data: forge.util.encode64(cipher.output.getBytes()),
+                        tag: forge.util.encode64(cipher.mode.tag.getBytes()),
+                        original_hash: "h",
+                    },
+                ],
+            },
+        }
+        // The payload opens; what fails is the inner transaction, which is
+        // unsigned here, not the AES-GCM tag.
+        const failure = await l2ps.decryptTx(sealed).catch((e: Error) => e.message)
+        expect(failure).toMatch(/Decryption failed/)
+        expect(failure).not.toMatch(/authentication failed/)
     })
 
     test("rejects a 64-char non-hex key", async () => {

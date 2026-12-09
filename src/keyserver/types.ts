@@ -41,6 +41,12 @@ export interface OAuthInitOptions {
     /** Custom scopes to request (defaults to identity scopes) */
     scopes?: string[];
     /**
+     * @deprecated Ignored by {@link KeyServerClient.initiateOAuth}; pass it
+     * to {@link KeyServerClient.verifyOAuth}, whose polling it bounds. Kept
+     * so existing callers still compile; removed in 4.1.
+     */
+    timeout?: number;
+    /**
      * @deprecated A bare wallet address was never sent to the Key Server and
      * carried no proof of ownership. Use {@link OAuthVerifyOptions.walletBinding}
      * (a signed binding) instead; this field is ignored.
@@ -142,7 +148,7 @@ export interface OAuthPollResult {
 /**
  * Options for the convenience verifyOAuth method
  */
-export interface OAuthVerifyOptions extends OAuthInitOptions {
+export interface OAuthVerifyOptions extends Omit<OAuthInitOptions, "timeout"> {
     /** Flow timeout in milliseconds (default: 600000 = 10min) */
     timeout?: number;
 
@@ -202,6 +208,12 @@ export interface KeyServerClientConfig {
     endpoint: string;
     /** Node's public key (hex-encoded Ed25519) */
     nodePubKey: string;
+    /**
+     * @deprecated Never read: a bare address proves nothing. Use a signed
+     * walletBinding in {@link OAuthVerifyOptions}. Kept so existing callers
+     * still compile; removed in 4.1.
+     */
+    defaultWalletAddress?: string;
 }
 
 /**

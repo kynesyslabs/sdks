@@ -119,7 +119,7 @@ export class KeyServerClient {
      */
     async initiateOAuth(
         service: OAuthService,
-        options?: Pick<OAuthInitOptions, "scopes">,
+        options?: OAuthInitOptions,
     ): Promise<OAuthInitResult> {
         const response = await this.fetch<OAuthInitResult & { error?: { code: string; message: string } }>(
             "/oauth/init",

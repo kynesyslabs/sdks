@@ -35,13 +35,22 @@ class Web2InvalidHeaderError extends Error {
 }
 
 /**
- * Credential-bearing headers a caller must never set directly. They have to
- * travel through options.authorization so the node's auth policy applies.
+ * Credential-bearing headers a caller must never set directly. A signed
+ * web2Request is stored as signed, so the node refuses one that carries any
+ * of these (the same list as the node's); refusing here keeps the secret off
+ * the wire and the proxy call unspent.
  */
 const FORBIDDEN_CALLER_HEADERS = new Set([
     "authorization",
-    "cookie",
     "proxy-authorization",
+    "x-api-key",
+    "api-key",
+    "x-auth-token",
+    "x-access-token",
+    "x-authorization",
+    "x-session-token",
+    "cookie",
+    "set-cookie",
 ])
 
 function getCanonicalHttpUrlOrThrow(input: unknown): string {

@@ -200,6 +200,12 @@ export interface Message {
         | "debug_question"
         | "error"
     payload: any
+    /**
+     * Set on every frame the peer sends. A node that supports it echoes it on
+     * the error frame it answers that frame with, so the error reaches only
+     * the request it refuses.
+     */
+    requestId?: string
 }
 
 type MessageHandler = (message: any, fromId: string) => void
@@ -215,6 +221,13 @@ export class MessagingPeer {
     /** Crypto provider for sign/encrypt/decrypt; defaults to global unifiedCrypto. */
     private crypto: MessagingCrypto
     private messageHandlers: Set<MessageHandler> = new Set()
+    /** Waiters of awaitResponse(); unlike user handlers they also see error frames. */
+    private responseWaiters: Set<MessageHandler> = new Set()
+    /** The socket the peer last registered on, and the registration in flight. */
+    private registeredSocket: WebSocket | null = null
+    private registration: { socket: WebSocket | null; done: Promise<void> } | null =
+        null
+    private requestSeq = 0
     private errorHandlers: Set<ErrorHandler> = new Set()
     private peerDisconnectedHandlers: Set<PeerDisconnectedHandler> = new Set()
     private connectionStateHandlers: Set<ConnectionStateHandler> = new Set()
@@ -331,7 +344,6 @@ export class MessagingPeer {
             this.isConnected = true
             this.isReconnecting = false
             this.reconnectAttempts = 0
-            this.processMessageQueue()
             this.notifyConnectionState("connected")
             if (wasReconnect) {
                 // Re-register the peer (with its ml-dsa proof) on the fresh
@@ -442,12 +454,15 @@ export class MessagingPeer {
      * @param messageType - The type of message to wait for
      * @param filterFn - Optional function to filter messages by additional criteria
      * @param timeout - Optional timeout in milliseconds (default: 10000)
+     * @param requestId - The id the request was sent with; an error frame that
+     *   names another request does not end this wait
      * @returns Promise that resolves with the message payload or rejects with an error
      */
     public async awaitResponse<T = any>(
         messageType: Message["type"],
         filterFn?: (message: Message) => boolean,
         timeout: number = 10000,
+        requestId?: string,
     ): Promise<T> {
         return new Promise((resolve, reject) => {
             let settled = false
@@ -456,7 +471,7 @@ export class MessagingPeer {
                 if (settled) return false
                 settled = true
                 clearTimeout(timeoutId)
-                this.removeMessageHandler(handler)
+                this.responseWaiters.delete(handler)
                 return true
             }
 
@@ -479,7 +494,7 @@ export class MessagingPeer {
 
                 const matches =
                     msg.type === messageType && (!filterFn || filterFn(msg))
-                if (!matches && msg.type !== "error") return
+                if (!matches && !this.ownsError(msg, requestId)) return
                 if (!finish()) return
 
                 if (matches) {
@@ -500,7 +515,7 @@ export class MessagingPeer {
                 reject(new Error(details || "Unknown error"))
             }
 
-            this.messageHandlers.add(handler)
+            this.responseWaiters.add(handler)
         })
     }
 
@@ -510,18 +525,48 @@ export class MessagingPeer {
      * @deprecated A bare register frame is refused by the node, which requires
      * an ml-dsa proof. This now delegates to {@link registerAndWait}; prefer
      * calling {@link connect} (which registers for you) or
-     * {@link registerAndWait} directly.
-     * @returns Promise that resolves when registration is confirmed
+     * {@link registerAndWait} directly. Failures are reported to
+     * {@link onError}.
      */
-    public register(): Promise<void> {
-        return this.registerAndWait()
+    public register(): void {
+        this.registerAndWait().catch(error => {
+            this.handleError({
+                type: "REGISTRATION_ERROR",
+                details:
+                    error instanceof Error
+                        ? error.message
+                        : "Registration failed",
+            })
+        })
     }
 
     /**
      * Registers the peer with the signaling server and waits for confirmation
      * @returns Promise that resolves when registration is confirmed
      */
-    public async registerAndWait(): Promise<void> {
+    public registerAndWait(): Promise<void> {
+        const socket = this.ws
+        if (socket && socket === this.registeredSocket) return Promise.resolve()
+        if (this.registration?.socket === socket) return this.registration.done
+        const done = this.sendRegistration().then(() => {
+            this.registeredSocket = socket
+            // Frames queued while the socket was down need the registration
+            // the node checks for, so they go out only now, and only if
+            // this socket is still the live one.
+            if (this.ws === socket && this.isConnected) {
+                this.processMessageQueue()
+            }
+        })
+        const registration = { socket, done }
+        this.registration = registration
+        const clear = () => {
+            if (this.registration === registration) this.registration = null
+        }
+        done.then(clear, clear)
+        return done
+    }
+
+    private async sendRegistration(): Promise<void> {
         // Creating a proof that shows our signing key
         const proofSignature = await this.crypto.sign(
             "ml-dsa",
@@ -753,13 +798,16 @@ export class MessagingPeer {
      * @param message - The message to send
      */
     private sendToServer(message: Message): void {
+        const frame = message.requestId
+            ? message
+            : { ...message, requestId: this.nextRequestId() }
         if (!this.ws || !this.isConnected) {
-            this.messageQueue.push(message)
+            this.messageQueue.push(frame)
             return
         }
 
         try {
-            this.ws.send(JSON.stringify(message))
+            this.ws.send(JSON.stringify(frame))
         } catch (error) {
             this.handleError({
                 type: "SEND_ERROR",
@@ -796,14 +844,13 @@ export class MessagingPeer {
         } = options
 
         try {
-            // Send the message
-            this.sendToServer(message)
-
-            // Wait for the response
+            const requestId = this.nextRequestId()
+            this.sendToServer({ ...message, requestId })
             return await this.awaitResponse<T>(
                 expectedResponseType,
                 filterFn,
                 timeout,
+                requestId,
             )
         } catch (error) {
             // Custom error handling
@@ -896,9 +943,7 @@ export class MessagingPeer {
                         )
                         // NOTE If something is added here, it will be executed for every message
                         // Below are the user-defined message handlers (through peer.onMessage)
-                        this.messageHandlers.forEach(handler => {
-                            handler(decryptedMessage, message.payload.fromId)
-                        })
+                        this.dispatch(decryptedMessage, message.payload.fromId)
                     })
                     .catch(error => {
                         this.handleError({
@@ -921,9 +966,7 @@ export class MessagingPeer {
                     message.payload,
                 )
                 // Pass the message to any temporary handlers waiting for this response
-                this.messageHandlers.forEach(handler => {
-                    handler(message, "")
-                })
+                this.dispatch(message, "")
                 break
             case "peer_disconnected":
                 this.connectedPeers.delete(message.payload.peerId)
@@ -939,9 +982,7 @@ export class MessagingPeer {
                     message.payload,
                 )
                 // Pass the message to any temporary handlers waiting for this response
-                this.messageHandlers.forEach(handler => {
-                    handler(message, "")
-                })
+                this.dispatch(message, "")
                 break
             case "peer_response":
                 console.log(
@@ -951,9 +992,7 @@ export class MessagingPeer {
                     message.payload,
                 )
                 // Pass the message to any temporary handlers waiting for this response
-                this.messageHandlers.forEach(handler => {
-                    handler(message, "")
-                })
+                this.dispatch(message, "")
                 break
             case "error":
                 console.error(
@@ -962,9 +1001,12 @@ export class MessagingPeer {
                         "] Received an error message: ",
                     message,
                 )
+                // A request waiting for its answer fails with the node's reason
+                // instead of timing out; user onMessage handlers never see it.
+                this.responseWaiters.forEach(waiter => waiter(message, ""))
                 this.handleError({
-                    type: message.payload.errorType,
-                    details: message.payload.details,
+                    type: message.payload?.errorType,
+                    details: message.payload?.details,
                 })
                 break
             default:
@@ -973,11 +1015,34 @@ export class MessagingPeer {
                 )
                 console.log(message.type)
                 // Pass the message to any temporary handlers waiting for this response
-                this.messageHandlers.forEach(handler => {
-                    handler(message, "")
-                })
+                this.dispatch(message, "")
                 break
         }
+    }
+
+    /**
+     * Whether an error frame answers the request sent with `requestId`. A
+     * node that echoes request ids names the request; an older one names
+     * none, and its error is taken only when a single request is waiting,
+     * since it cannot be told apart otherwise.
+     */
+    private ownsError(message: Message, requestId?: string): boolean {
+        if (message.type !== "error") return false
+        if (typeof message.requestId === "string") {
+            return message.requestId === requestId
+        }
+        return this.responseWaiters.size === 1
+    }
+
+    private nextRequestId(): string {
+        this.requestSeq += 1
+        return `r${this.requestSeq}`
+    }
+
+    /** Passes a frame to the user's handlers and to the response waiters. */
+    private dispatch(message: any, fromId: string): void {
+        this.messageHandlers.forEach(handler => handler(message, fromId))
+        this.responseWaiters.forEach(waiter => waiter(message, fromId))
     }
 
     /**
@@ -1006,11 +1071,11 @@ export class MessagingPeer {
      * Process queued messages
      */
     private processMessageQueue(): void {
-        while (this.messageQueue.length > 0) {
-            const message = this.messageQueue.shift()
-            if (message) {
-                this.sendToServer(message)
-            }
+        // sendToServer queues a frame again when it cannot go out, so only
+        // the frames queued before this call are taken.
+        const pending = this.messageQueue.splice(0)
+        for (const message of pending) {
+            this.sendToServer(message)
         }
     }
 }

@@ -1,12 +1,9 @@
 /**
- * #345 - KeyServerClient.initiateOAuth no longer accepts options that were
- * silently ignored. Previously `walletAddress` and `timeout` were accepted on
- * the init options and `defaultWalletAddress` was stored but never read, so the
- * /oauth/init request only ever carried { service, nodePubKey, scopes }. Wallet
- * proof is carried by a signed `walletBinding` instead.
- *
- * This spec locks in both halves of the fix: the request body reflects only the
- * supported option, and the dead options no longer exist on the public types.
+ * #345 - KeyServerClient.initiateOAuth sends only the options the Key Server
+ * reads. `walletAddress`, `timeout` and `defaultWalletAddress` were never
+ * sent; wallet proof is carried by a signed `walletBinding` instead. They stay
+ * on the types as deprecated until 4.1 so a patch release breaks no build, and
+ * this spec locks in that they still never reach the wire.
  */
 
 import { KeyServerClient } from "@/keyserver"
@@ -61,45 +58,30 @@ describe("KeyServerClient.initiateOAuth #345 options", () => {
         expect(sentBody).not.toHaveProperty("timeout")
     })
 
-    test("initiateOAuth option type excludes walletAddress and timeout", () => {
-        // Compile-time guarantee: these would be type errors if the options
-        // were still accepted. Keeping them in a test keeps ts-jest enforcing it.
-        type InitOptions = Parameters<KeyServerClient["initiateOAuth"]>[1]
-        type HasWalletAddress = "walletAddress" extends keyof NonNullable<InitOptions>
-            ? true
-            : false
-        type HasTimeout = "timeout" extends keyof NonNullable<InitOptions>
-            ? true
-            : false
+    test("the deprecated options still compile and are never sent", async () => {
+        mockInitOnce()
+        const legacyConfig: KeyServerClientConfig = {
+            ...testConfig,
+            defaultWalletAddress: "0xabc",
+        }
+        const legacyOptions: OAuthInitOptions = {
+            scopes: ["read:user"],
+            walletAddress: "0xabc",
+            timeout: 5_000,
+        }
 
-        const walletAddressRejected: HasWalletAddress = false
-        const timeoutRejected: HasTimeout = false
+        await new KeyServerClient(legacyConfig).initiateOAuth("github", legacyOptions)
 
-        expect(walletAddressRejected).toBe(false)
-        expect(timeoutRejected).toBe(false)
+        const sentBody = JSON.parse(mockFetch.mock.calls[0][1].body)
+        expect(sentBody).toEqual({
+            service: "github",
+            nodePubKey: testConfig.nodePubKey,
+            scopes: ["read:user"],
+        })
     })
 
-    test("timeout lives on verify options, not the init request", () => {
-        // timeout is a client-side polling concern of verifyOAuth only.
-        type VerifyHasTimeout = "timeout" extends keyof OAuthVerifyOptions
-            ? true
-            : false
-        const verifyHasTimeout: VerifyHasTimeout = true
-        expect(verifyHasTimeout).toBe(true)
-
-        type InitHasTimeout = "timeout" extends keyof OAuthInitOptions
-            ? true
-            : false
-        const initHasTimeout: InitHasTimeout = false
-        expect(initHasTimeout).toBe(false)
-    })
-
-    test("defaultWalletAddress is gone from the client config type", () => {
-        type HasDefaultWallet =
-            "defaultWalletAddress" extends keyof KeyServerClientConfig
-                ? true
-                : false
-        const hasDefaultWallet: HasDefaultWallet = false
-        expect(hasDefaultWallet).toBe(false)
+    test("timeout still bounds verifyOAuth", () => {
+        const verifyOptions: OAuthVerifyOptions = { timeout: 1_000 }
+        expect(verifyOptions.timeout).toBe(1_000)
     })
 })

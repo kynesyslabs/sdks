@@ -169,20 +169,20 @@ export default class L2PS {
      * @param privateKey - Optional AES private key. Accepts either a 64-char hex
      *   string (32 bytes) or a 32-length forge byte string. If omitted, 32 random
      *   bytes are generated.
-     * @param iv - Optional initialization vector. Accepts either a 24-char hex
-     *   string (12 bytes) or a 12-length forge byte string. If omitted, 12 random
-     *   bytes are generated.
+     * @param iv - Optional initialization vector as a forge byte string, used
+     *   as given (any length; the node's subnet setup uses 16 bytes). If
+     *   omitted, 12 random bytes are generated.
      * @returns Promise resolving to a new L2PS instance
-     * @throws {Error} If a provided key/iv is neither valid hex nor a forge byte
-     *   string of the required length
+     * @throws {Error} If a provided key is neither 64-char hex nor a 32-byte
+     *   forge byte string, or the iv is empty
      *
      * @example
      * ```typescript
      * // Create with random keys
      * const l2ps1 = await L2PS.create();
      *
-     * // Create with specific keys (hex strings)
-     * const l2ps2 = await L2PS.create(myPrivateKeyHex, myIVHex);
+     * // Create with specific keys (hex key, raw iv bytes)
+     * const l2ps2 = await L2PS.create(myPrivateKeyHex, forge.util.hexToBytes(myIVHex));
      * ```
      */
     static async create(privateKey?: string, iv?: string): Promise<L2PS> {
@@ -190,10 +190,13 @@ export default class L2PS {
             privateKey === undefined
                 ? forge.random.getBytesSync(32)
                 : L2PS.normalizeKeyMaterial(privateKey, 32, "privateKey");
-        const initVector =
-            iv === undefined
-                ? forge.random.getBytesSync(12)
-                : L2PS.normalizeKeyMaterial(iv, 12, "iv");
+        if (iv === "") {
+            throw new Error("L2PS.create: iv must not be empty");
+        }
+        // The iv only decrypts legacy payloads that carry no nonce, so it is
+        // kept exactly as given: subnets created by the node's setup use 16
+        // bytes, and re-reading hex here would change what those payloads need.
+        const initVector = iv ?? forge.random.getBytesSync(12);
         return new L2PS(key, initVector);
     }
 
@@ -208,8 +211,8 @@ export default class L2PS {
      * string and fails fast with a clear message.
      *
      * @param value - The provided key or iv material
-     * @param byteLength - The required length in bytes (32 for the key, 12 for the iv)
-     * @param label - Name used in error messages ("privateKey" or "iv")
+     * @param byteLength - The required length in bytes
+     * @param label - Name used in error messages
      * @returns A forge byte string of exactly `byteLength` bytes
      * @throws {Error} If the input is neither valid hex nor the correct byte length
      * @private
