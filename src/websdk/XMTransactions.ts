@@ -7,6 +7,7 @@ import { DemosTransactions } from "./DemosTransactions"
 import { IKeyPair } from "./types/KeyPair"
 import { Demos } from "./demosclass"
 import { uint8ArrayToHex } from "@/encryption/unifiedCrypto"
+import { resolveNonce } from "@/utils"
 
 // INFO Using the methods below to create, manage and send chainscript-like scripts
 const XMTransactions = {
@@ -199,12 +200,23 @@ export function prepareXMScript({
 async function prepareXMPayload(
     xm_payload: XMScript,
     demos: Demos,
+    options: { nonce?: number } = {},
 ): Promise<Transaction> {
+    const { nonce } = options
     const tx: Transaction = DemosTransactions.empty()
 
     const ed25519 = await demos.crypto.getIdentity("ed25519")
     const ed25519_address = uint8ArrayToHex(ed25519.publicKey as Uint8Array)
     tx.content.to = ed25519_address
+
+    // Resolving a nonce before signing. DemosTransactions.empty() seeds nonce 0,
+    // so without this the signed tx carries a stale nonce. Mirrors
+    // prepareDemosWorkPayload: honour an explicit nonce, otherwise reserve/read.
+    tx.content.nonce = await resolveNonce(
+        nonce,
+        () => demos.getAddressNonce(ed25519_address),
+        demos._nonceReserver(ed25519_address),
+    )
 
     // Setting the type and data
     tx.content.type = "crosschainOperation"

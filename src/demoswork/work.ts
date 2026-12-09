@@ -53,6 +53,11 @@ export class DemosWork {
     // }
 
     toJSON() {
+        // Validate the builder's live script first: the step validator walks
+        // each conditional operation's `conditions` Map, and the wire snapshot
+        // below lowers that Map to a plain object (#346), which it cannot walk.
+        this.validate(this.script)
+
         const snapshot = {
             ...this.script,
             operationOrder: [...this.script.operationOrder],
@@ -60,13 +65,33 @@ export class DemosWork {
                 ([uid, { id, ...step }]) => [uid, step],
             )),
             operations: Object.fromEntries(Object.entries(this.script.operations).map(
-                ([uid, { id, ...operation }]) => [uid, operation],
+                ([uid, { id, ...operation }]) => {
+                    // #346: ConditionalOperation.conditions is a Map. JSON.stringify
+                    // emits `{}` for a Map, dropping every condition from the wire
+                    // payload. Serialise it to a plain object keyed by condition id.
+                    if (operation.operationType === "conditional" &&
+                        operation.conditions instanceof Map) {
+                        operation = {
+                            ...operation,
+                            // @ts-expect-error wire payload carries a plain object, not a Map.
+                            conditions: Object.fromEntries(operation.conditions),
+                        }
+                    }
+
+                    // #321: the node's refusal check expects a base operation to
+                    // carry its step array under `id`. The generic strip above
+                    // removes `id`, so re-emit it from the operation's order array.
+                    if (operation.operationType === "base") {
+                        return [uid, { ...operation, id: [...operation.order] }]
+                    }
+
+                    return [uid, operation]
+                },
             )),
         }
 
         // @ts-expect-error DemoScript describes the builder's Set, not the wire array.
         const script: DemoScript = snapshot
-        this.validate(script)
         return script
     }
 

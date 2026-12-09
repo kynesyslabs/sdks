@@ -23,7 +23,9 @@ test("serializing a DemosWork leaves it editable and keeps earlier snapshots sta
     expect(Object.keys(second.operations)).toEqual([a.id, b.id])
     expect(first.operations[a.id]).toMatchObject({ operationType: "base", order: [stepId] })
     expect(first.steps[stepId]).toMatchObject({ context: "native", content: step.content })
-    expect(first.operations[a.id]).not.toHaveProperty("id")
+    // #321: base operations re-emit `id` as their step/order array for the node's
+    // refusal check, rather than carrying the operation UID or no id at all.
+    expect(first.operations[a.id].id).toEqual([stepId])
     expect(first.steps[stepId]).not.toHaveProperty("id")
     expect(step.id).toBe(stepId)
     expect(a.operationScript.id).toBe(a.id)
