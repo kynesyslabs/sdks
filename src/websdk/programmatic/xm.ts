@@ -39,6 +39,9 @@ export function createXmNamespace(ctx: ProgrammaticContext) {
             xmScript: XMScript,
             opts?: ProgrammaticTxOptions,
         ): Promise<ProgrammaticTxResult> =>
-            ctx.run(() => prepareXMPayload(xmScript, ctx.demos), opts),
+            ctx.run(
+                () => prepareXMPayload(xmScript, ctx.demos, { nonce: opts?.nonce }),
+                opts,
+            ),
     }
 }
