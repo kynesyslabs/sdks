@@ -1633,13 +1633,21 @@ export class Identities {
         const publicKey = await demos.getEd25519Address()
         const signatureType = this.detectSignatureType(signingAddress)
 
+        // INFO: EVM addresses are compared case-insensitively (matching the
+        // node), while Solana addresses require an exact match.
+        const addressesEqual = (a: string, b: string): boolean =>
+            signatureType === "evm"
+                ? a.toLowerCase() === b.toLowerCase()
+                : a === b
+
         // INFO: Prevent signing with non-owner address
+        const owner = resolutionData.metadata?.[signatureType]?.owner
         const isOwner =
-            resolutionData.metadata?.[signatureType]?.owner === signingAddress
+            owner !== undefined && addressesEqual(owner, signingAddress)
 
         if (!isOwner) {
             const isAuthorized = resolutionData.authorizedAddresses.some(
-                auth => auth.address === signingAddress,
+                auth => addressesEqual(auth.address, signingAddress),
             )
 
             if (!isAuthorized) {

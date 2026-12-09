@@ -95,10 +95,11 @@ export class NEAR extends DefaultChain {
     }
 
     static override async create<T extends DefaultChain>(
-        this: new (rpc_url: string) => T,
+        this: new (rpc_url: string, networkId?: string) => T,
         rpc_url: string,
+        networkId?: string,
     ): Promise<T> {
-        const instance = new this(rpc_url)
+        const instance = new this(rpc_url, networkId)
 
         if (rpc_url) {
             await instance.connect()
@@ -151,7 +152,7 @@ export class NEAR extends DefaultChain {
              * The accountId to use with this private key
              */
             accountId: string,
-            networkId: string,
+            networkId?: string,
         },
     ) {
         const secret = assertNonEmptySecret("near", privateKey, "NEAR private key")
@@ -180,7 +181,7 @@ export class NEAR extends DefaultChain {
             }
         }
         this.accountId = accountId
-        this.networkId = options?.networkId
+        this.networkId = options?.networkId ?? this.networkId
 
         this.signer = await InMemorySigner.fromKeyPair(
             this.networkId,
