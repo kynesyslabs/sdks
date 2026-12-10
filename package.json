@@ -256,7 +256,7 @@
     },
     "dependencies": {
         "@aptos-labs/ts-sdk": "^1.39.0",
-        "@bitcoinerlab/secp256k1": "^1.2.0",
+        "@bitcoinerlab/secp256k1": "^2.0.0",
         "@cosmjs/proto-signing": "^0.32.4",
         "@cosmjs/stargate": "^0.32.4",
         "@cryptkeeperzk/ffjavascript": "^0.2.59",
