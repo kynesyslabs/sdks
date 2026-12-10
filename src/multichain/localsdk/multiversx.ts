@@ -10,8 +10,8 @@ import { Mnemonic, UserWallet } from '@multiversx/sdk-wallet'
 import { XmTransactionResult } from '../core/types/interfaces'
 
 export class MULTIVERSX extends EGLDCore implements IDefaultChainLocal {
-    constructor(rpc_url: string) {
-        super(rpc_url)
+    constructor(rpc_url: string, chainId?: string) {
+        super(rpc_url, chainId)
     }
 
     async getInfo() {

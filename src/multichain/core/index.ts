@@ -29,13 +29,14 @@ export {
 } from './chainErrors'
 
 // SECTION: Chain SDKs
-export { EVM, EVM_DEFAULT_MAX_FEE_PER_GAS, EVM_DEFAULT_MAX_TOTAL_FEE } from './evm'
+export { EVM, EVM_DEFAULT_MAX_FEE_PER_GAS, EVM_DEFAULT_MAX_PRIORITY_FEE_PER_GAS, EVM_DEFAULT_MAX_TOTAL_FEE } from './evm'
 export type { EvmFeeCaps } from './evm'
 export { IBC } from './ibc'
 export { MULTIVERSX } from './multiversx'
 export { SOLANA } from './solana'
 export { TON } from "./ton"
-export { BTC } from "./btc"
+export { BTC, BTC_DEFAULT_MAX_FEE_RATE, BTC_DEFAULT_MAX_TOTAL_FEE } from "./btc"
+export type { BtcFeeCaps } from "./btc"
 export { APTOS } from './aptos'
 export { TRON } from './tron'
 

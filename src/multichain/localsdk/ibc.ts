@@ -2,8 +2,8 @@ import { IBC as IBCCore, IDefaultChainLocal, TransactionResponse, required } fro
 import { XmTransactionResult } from '../core/types/interfaces'
 
 export class IBC extends IBCCore implements IDefaultChainLocal {
-    constructor(rpc_url: string) {
-        super(rpc_url)
+    constructor(rpc_url: string, chainId?: string) {
+        super(rpc_url, chainId)
     }
 
     async sendTransaction(signed_tx: Uint8Array): Promise<TransactionResponse> {

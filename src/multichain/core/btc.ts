@@ -9,7 +9,7 @@ import { ECPairAPI, ECPairFactory, ECPairInterface } from "ecpair"
 import { DefaultChain } from "@/multichain/core/types/defaultChain"
 import { hideSecretFields } from "@/encryption/secretFields"
 import { IPayParams } from "@/multichain/core/types/interfaces"
-import { ChainRpcError, InvalidAmountError, InvalidChainAddressError, InvalidChainKeyError } from "./chainErrors"
+import { ChainRpcError, FeeCapError, InvalidAmountError, InvalidChainAddressError, InvalidChainKeyError } from "./chainErrors"
 import { assertNonEmptySecret, assertPositiveIntegerAmount, assertRpcReady, rethrowChainGuard, verifyInputWithinBounds } from "./chainGuards"
 import { axiosRpcConfig, toChainRpcError } from "./rpcLimits"
 
@@ -87,6 +87,39 @@ function assertBtcFeeRate(rate: number): number {
     return rate
 }
 
+/**
+ * Fee caps applied before signing, whoever picked the rate: the fee-estimate
+ * RPC is not trusted to quote a sane one.
+ */
+export const BTC_DEFAULT_MAX_FEE_RATE = 500 // sat/vbyte
+export const BTC_DEFAULT_MAX_TOTAL_FEE = 1_000_000 // satoshi, 0.01 BTC
+
+export interface BtcFeeCaps {
+    /** Highest fee rate to build with, in sat/vbyte; null for none. */
+    maxFeeRate: number | null
+    /** Highest inputs − outputs to sign, in satoshi; null for none. */
+    maxTotalFee: number | null
+}
+
+/** Inputs − outputs, or null when an input's value is not in the PSBT. */
+function psbtFee(psbt: bitcoin.Psbt): number | null {
+    let inputs = 0
+    for (const [index, input] of psbt.data.inputs.entries()) {
+        if (input.witnessUtxo) {
+            inputs += Number(input.witnessUtxo.value)
+        } else if (input.nonWitnessUtxo) {
+            const vout = psbt.txInputs[index].index
+            const out = bitcoin.Transaction.fromBuffer(input.nonWitnessUtxo).outs[vout]
+            if (!out) return null
+            inputs += Number(out.value)
+        } else {
+            return null
+        }
+    }
+    const outputs = psbt.txOutputs.reduce((sum, out) => sum + Number(out.value), 0)
+    return inputs - outputs
+}
+
 const BITCOIN_CONSTANTS = {
     DUST_LIMIT_P2WPKH: 294,
     BASE_TX_SIZE: 10,
@@ -111,6 +144,10 @@ export class BTC extends DefaultChain {
     private lastUsedUtxos: { txid: string; vout: number; derivedKey?: any }[] =
         []
     private usedChangeAddresses: Set<string> = new Set() // For storing used change addresses
+    feeCaps: BtcFeeCaps = {
+        maxFeeRate: BTC_DEFAULT_MAX_FEE_RATE,
+        maxTotalFee: BTC_DEFAULT_MAX_TOTAL_FEE,
+    }
 
     constructor(
         rpc_url: string,
@@ -365,6 +402,40 @@ export class BTC extends DefaultChain {
         }
     }
 
+    /** Changes the fee caps; null lifts one. */
+    setFeeCaps(caps: Partial<BtcFeeCaps>) {
+        this.feeCaps = { ...this.feeCaps, ...caps }
+    }
+
+    private assertFeeRateWithinCaps(rate: number): number {
+        const { maxFeeRate } = this.feeCaps
+        if (maxFeeRate !== null && rate > maxFeeRate) {
+            throw new FeeCapError(
+                this.name,
+                `fee rate ${rate} sat/vbyte is over the cap of ${maxFeeRate} sat/vbyte. Nothing was signed.`,
+            )
+        }
+        return rate
+    }
+
+    private assertFeeWithinCaps(psbt: bitcoin.Psbt) {
+        const { maxTotalFee } = this.feeCaps
+        if (maxTotalFee === null) return
+        const fee = psbtFee(psbt)
+        if (fee === null) {
+            throw new FeeCapError(
+                this.name,
+                "the fee cannot be checked: an input carries no previous output value. Nothing was signed.",
+            )
+        }
+        if (fee > maxTotalFee) {
+            throw new FeeCapError(
+                this.name,
+                `fee of ${fee} satoshi is over the cap of ${maxTotalFee} satoshi. Nothing was signed.`,
+            )
+        }
+    }
+
     async preparePay(
         address: string,
         amount: string,
@@ -393,6 +464,8 @@ export class BTC extends DefaultChain {
         }
         required(this.wallet, "Wallet not connected")
         assertRpcReady("btc", this.rpc_url, this.provider)
+        // One quote for the whole batch, so every estimate uses the checked rate
+        const feeRate = this.assertFeeRateWithinCaps(await this.getFeeRate(overrideFeeRate))
         let availableUtxos = await this.fetchAllUTXOs()
         const psbts: bitcoin.Psbt[] = []
 
@@ -401,7 +474,7 @@ export class BTC extends DefaultChain {
                 payment.address,
                 payment.amount as string,
                 availableUtxos,
-                overrideFeeRate,
+                feeRate,
                 addNoise,
             )
             psbts.push(psbt)
@@ -586,6 +659,7 @@ export class BTC extends DefaultChain {
 
     async signTransactions(psbts: bitcoin.Psbt[]): Promise<string[]> {
         required(this.wallet, "Wallet not connected")
+        for (const psbt of psbts) this.assertFeeWithinCaps(psbt)
 
         return psbts.map(psbt => {
             psbt.data.inputs.forEach((input, index) => {

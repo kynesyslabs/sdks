@@ -3,7 +3,7 @@
  * caps, whatever the RPC reports. Offline: the provider is a stand-in.
  */
 import { Transaction, Wallet } from "ethers"
-import { EVM, EVM_DEFAULT_MAX_FEE_PER_GAS } from "@/multichain/core/evm"
+import { EVM, EVM_DEFAULT_MAX_FEE_PER_GAS, EVM_DEFAULT_MAX_PRIORITY_FEE_PER_GAS } from "@/multichain/core/evm"
 import { ChainIdMismatchError, FeeCapError } from "@/multichain/core/chainErrors"
 
 const GWEI = 10n ** 9n
@@ -64,6 +64,19 @@ describe("EVM fee caps", () => {
         await expect(evm.preparePay(TO, "0.01")).rejects.toBeInstanceOf(FeeCapError)
     })
 
+    it("refuses a priority fee over the default cap, though the fee per gas is under its own", async () => {
+        const tip = EVM_DEFAULT_MAX_PRIORITY_FEE_PER_GAS + 1n
+        const evm = evmOn(1n, { maxFeePerGas: tip, maxPriorityFeePerGas: tip })
+        await evm.connect()
+        await expect(evm.preparePay(TO, "0.01")).rejects.toThrow(/priority fee per gas/)
+    })
+
+    it("refuses a priority fee above the fee per gas", async () => {
+        const evm = evmOn(1n, { maxFeePerGas: 30n * GWEI, maxPriorityFeePerGas: 31n * GWEI })
+        await evm.connect()
+        await expect(evm.preparePay(TO, "0.01")).rejects.toBeInstanceOf(FeeCapError)
+    })
+
     it("signs an ordinary fee, and any fee once the caller lifts the caps", async () => {
         const evm = evmOn(1n, NORMAL)
         await evm.connect()
@@ -71,7 +84,7 @@ describe("EVM fee caps", () => {
 
         const high = evmOn(1n, { maxFeePerGas: 50_000n * GWEI, maxPriorityFeePerGas: GWEI })
         await high.connect()
-        high.setFeeCaps({ maxFeePerGas: null, maxTotalFee: null })
+        high.setFeeCaps({ maxFeePerGas: null, maxTotalFee: null, maxPriorityFeePerGas: null })
         expect(Transaction.from(await high.preparePay(TO, "0.01")).maxFeePerGas).toBe(50_000n * GWEI)
     })
 })

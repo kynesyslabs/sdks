@@ -9,8 +9,8 @@ import { ExtensionProvider } from "@multiversx/sdk-extension-provider"
 import { UserSigner } from "@multiversx/sdk-wallet"
 
 export class MULTIVERSX extends EGLDCore implements IDefaultChainWeb {
-    constructor(rpc_url: string) {
-        super(rpc_url)
+    constructor(rpc_url: string, chainId?: string) {
+        super(rpc_url, chainId)
     }
 
     override getAddress() {
@@ -73,6 +73,7 @@ export class MULTIVERSX extends EGLDCore implements IDefaultChainWeb {
             })
         }
 
+        this.assertSigningChain(transactions)
         transactions = await this.addTxNonces(transactions)
 
         try {

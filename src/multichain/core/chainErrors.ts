@@ -86,7 +86,7 @@ export class ChainIdMismatchError extends Error {
     readonly code = "chain_id_mismatch" as const
     readonly chain: string
 
-    constructor(chain: string, expected: number, reported: number) {
+    constructor(chain: string, expected: number | string, reported: number | string) {
         super(`${chain} RPC reports chain id ${reported}, not the expected ${expected}. Nothing was signed.`)
         this.name = "ChainIdMismatchError"
         this.chain = chain

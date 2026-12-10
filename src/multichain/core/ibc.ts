@@ -25,6 +25,7 @@ import { Secp256k1, Secp256k1Signature } from '@cosmjs/crypto';
 import * as bip39 from "@scure/bip39"
 import * as bip32 from "@scure/bip32"
 import { verifyInputWithinBounds } from "./chainGuards"
+import { ChainIdMismatchError } from "./chainErrors"
 
 export class IBC extends DefaultChain implements IBCDefaultChain {
     address: string = ''
@@ -37,34 +38,109 @@ export class IBC extends DefaultChain implements IBCDefaultChain {
     gasPrice: string = ''
     multiplier: number = 2.0
 
-    constructor(rpc_url: string) {
+    /** The chain the caller named; the RPC's report must match it. */
+    private expectedChainId: string | undefined
+    /** What the RPC or the signing client reported when it disagreed. */
+    private mismatchedChainId: string | undefined
+    /** Whether signing without a named chain has been warned about. */
+    private warnedUnpinned = false
+    /** Bumped by every connection change; a slower, older one is dropped. */
+    private connectionGeneration = 0
+
+    constructor(rpc_url: string, chainId?: string) {
         super(rpc_url)
         this.name = 'ibc';
+        this.expectedChainId = chainId || undefined
+        if (chainId) this.chainId = chainId
     }
 
-    override async setRpc(rpc_url: string) {
+    /**
+     * Like `IBC.create`, but for the chain the caller names: the RPC must
+     * report `chainId`, or the instance is not connected and signs nothing.
+     */
+    static async createForChain<T extends IBC>(
+        this: new (rpc_url: string, chainId?: string) => T,
+        rpc_url: string,
+        chainId: string,
+    ): Promise<T> {
+        const instance = new this(rpc_url, chainId)
+        await instance.connect(rpc_url)
+        return instance
+    }
+
+    /**
+     * Points the instance at another RPC. The provider, url and chain id are
+     * replaced together by the next `connect`, so a signature never pairs one
+     * endpoint's chain id with another's provider.
+     */
+    override setRpc(rpc_url: string) {
+        this.connectionGeneration++
         this.rpc_url = rpc_url;
-        this.provider = await StargateClient.connect(rpc_url);
+        this.provider = null
+        this.connected = false
     }
 
+    /**
+     * Connects to the RPC and reads its chain id. When a chain id was named
+     * (constructor or `createForChain`), the RPC must report the same one:
+     * otherwise the instance is not connected and refuses to sign.
+     */
     // INFO: rpc_url used to avoid overwriting this.provider for test mocking
     async connect(rpc_url?: string) {
-        if (!this.provider || (rpc_url && rpc_url !== this.rpc_url)) {
-            const url = rpc_url || this.rpc_url;
-            this.rpc_url = url;
-            this.provider = await StargateClient.connect(url);
-        }
-
+        const generation = ++this.connectionGeneration
+        const url = rpc_url || this.rpc_url
+        let provider = this.provider
         try {
-            const chain_id = await this.provider.getChainId()
-            this.chainId = chain_id
+            if (!provider || (rpc_url && rpc_url !== this.rpc_url)) {
+                provider = await StargateClient.connect(url);
+            }
+            const chain_id = await provider.getChainId()
+            // A later connect or setRpc owns the instance now
+            if (generation !== this.connectionGeneration) return this.connected
 
+            this.rpc_url = url
+            this.provider = provider
+            this.mismatchedChainId = undefined
+            if (this.expectedChainId !== undefined && chain_id !== this.expectedChainId) {
+                this.mismatchedChainId = chain_id
+                this.chainId = this.expectedChainId
+                this.connected = false
+                console.error(new ChainIdMismatchError(this.name, this.expectedChainId, chain_id).message)
+                return this.connected
+            }
+            this.chainId = chain_id
             this.connected = Boolean(chain_id)
         } catch (error) {
-            this.connected = false
+            if (generation === this.connectionGeneration) this.connected = false
         }
 
         return this.connected
+    }
+
+    /**
+     * Throws unless a signature now would be for the named chain: the RPC
+     * and the signing client agreed with it. Without a named chain it signs
+     * for the RPC's, and warns once.
+     */
+    protected async assertSigningChain(): Promise<string> {
+        const signingChainId = await this.wallet.getChainId()
+        if (this.expectedChainId === undefined) {
+            if (!this.warnedUnpinned) {
+                this.warnedUnpinned = true
+                console.warn(
+                    `[${this.name}] signing for whatever chain the RPC reports (${signingChainId}): ` +
+                        "no chain id was named. Use IBC.createForChain() for a wallet that holds funds.",
+                )
+            }
+            return signingChainId
+        }
+        if (this.mismatchedChainId !== undefined) {
+            throw new ChainIdMismatchError(this.name, this.expectedChainId, this.mismatchedChainId)
+        }
+        if (signingChainId !== this.expectedChainId) {
+            throw new ChainIdMismatchError(this.name, this.expectedChainId, signingChainId)
+        }
+        return this.expectedChainId
     }
 
     async connectWallet(privateKey: string, options: IBCConnectWalletOptions, rpc_url?: string) {
@@ -106,18 +182,23 @@ export class IBC extends DefaultChain implements IBCDefaultChain {
             throw new Error(`No account found for prefix: ${options.prefix}`)
         }
 
-        if (rpc_url) {
+        if (rpc_url && rpc_url !== this.rpc_url) {
             this.setRpc(rpc_url);
+            await this.connect(rpc_url)
+        } else if (!this.provider) {
+            await this.connect()
         }
 
-        this.rpc_url = rpc_url || this.rpc_url;
-
-        this.wallet = await SigningStargateClient.connectWithSigner(
+        const wallet = await SigningStargateClient.connectWithSigner(
             this.rpc_url,
             this.signer
         )
-
-        this.chainId = await this.wallet.getChainId()
+        const walletChainId = await wallet.getChainId()
+        if (this.expectedChainId !== undefined && walletChainId !== this.expectedChainId) {
+            throw new ChainIdMismatchError(this.name, this.expectedChainId, walletChainId)
+        }
+        this.wallet = wallet
+        this.chainId = walletChainId
 
         return this.wallet
     }
@@ -284,12 +365,12 @@ export class IBC extends DefaultChain implements IBCDefaultChain {
             await this.connectWallet(privateKey, connectOptions)
         }
 
+        const chainId = await this.assertSigningChain()
+
         // NOTE: Sequence management happens here
         // INFO: Get account on network
         const address = this.getAddress()
-        console.log("address: ", address)
         const account = await this.wallet.getAccount(address)
-        console.log("account: ", account)
 
         if (!account) {
             throw new Error(`Account ${address} not found`)
@@ -302,7 +383,7 @@ export class IBC extends DefaultChain implements IBCDefaultChain {
             const signerInfo = {
                 sequence: current_sequence,
                 accountNumber: account.accountNumber,
-                chainId: this.chainId,
+                chainId,
             }
 
             if (tx.fee === null) {
