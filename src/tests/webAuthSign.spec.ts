@@ -16,6 +16,10 @@ const FORMS: Record<string, string> = {
     l1: `demos-tx:v1:1:${HASH}`,
     l2ps: `demos-l2ps:v1:1:subnet_a:${HASH}`,
     settlement: "l2ps-settlement:v1:anything",
+    messaging: "l2ps-im:v1:anything",
+    dacs: "dacs-rfq:v1:anything",
+    web2: "demos-web2:v1:anything",
+    legacyWeb2Proof: "dw2p",
 }
 
 async function loaded() {
@@ -83,3 +87,29 @@ describe("DemosWebAuth.sign", () => {
         expect(String(reason)).toContain("valid UTF-8")
     })
 })
+
+describe("DemosWebAuth.verify", () => {
+    it("verifies a personal signature with the personal option, and only with it", async () => {
+        const auth = await loaded()
+        const message = "login nonce 7c1e at example.org"
+        const [, signature] = await auth.sign(message, { personal: true })
+        const publicKey = auth.keypair!.publicKey as Uint8Array
+        expect(await auth.verify(message, signature as Uint8Array, publicKey, { personal: true })).toEqual([true, true])
+        expect(await auth.verify(new TextEncoder().encode(message), signature as Uint8Array, publicKey, { personal: true })).toEqual([
+            true,
+            true,
+        ])
+        expect(await auth.verify(message, signature as Uint8Array, publicKey)).toEqual([true, false])
+    })
+
+    it("verifies a plain or raw signature as before, and raw overrides personal", async () => {
+        const auth = await loaded()
+        const publicKey = auth.keypair!.publicKey as Uint8Array
+        const [, plain] = await auth.sign("hello")
+        expect(await auth.verify("hello", plain as Uint8Array, publicKey)).toEqual([true, true])
+        const [, raw] = await auth.sign(FORMS.l1, { raw: true })
+        expect(await auth.verify(FORMS.l1, raw as Uint8Array, publicKey, { personal: true, raw: true })).toEqual([true, true])
+        expect(await auth.verify(FORMS.l1, raw as Uint8Array, publicKey, { personal: true })).toEqual([true, false])
+    })
+})
+

@@ -250,15 +250,25 @@ export class DemosWebAuth {
         return result // Is already a [boolean, string]
     }
 
+    /**
+     * Verify a signature made by {@link sign}. Pass the same `personal` and
+     * `raw` options the signer used: with `personal` (and not `raw`) the
+     * signature covers the domain-separated preimage of the message.
+     */
     async verify(
         message: string | Uint8Array,
         signature: string | Uint8Array,
         publicKey: string | Uint8Array,
+        options?: { personal?: boolean; raw?: boolean },
     ) {
         let result = [true, ""]
-        // If the message is a Uint8Array, we convert it to a string
-        if (typeof message === "object" && message instanceof Uint8Array) {
-            message = new TextDecoder().decode(message)
+        const personal = options?.personal === true && options?.raw !== true
+        let signed: string | Uint8Array = message
+        if (personal) {
+            signed = personalMessagePreimage(message)
+        } else if (typeof message === "object" && message instanceof Uint8Array) {
+            // If the message is a Uint8Array, we convert it to a string
+            signed = new TextDecoder().decode(message)
         }
         // If the signature is a string, we convert it to a Uint8Array
         if (typeof signature === "string") {
@@ -279,7 +289,7 @@ export class DemosWebAuth {
 
         try {
             const verify_result = Cryptography.verify(
-                message,
+                signed,
                 signature,
                 publicKey,
             )

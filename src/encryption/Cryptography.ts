@@ -298,7 +298,7 @@ export class Cryptography {
     }
 
     static verify(
-        signed: string,
+        signed: string | Uint8Array,
         signature: any | forge.pki.ed25519.BinaryBuffer,
         publicKey: any | forge.pki.ed25519.BinaryBuffer,
     ) {
@@ -318,6 +318,13 @@ export class Cryptography {
             publicKey = Buffer.from(publicKey) // REVIEW Does not work in bun
         }
 
+        if (typeof signed !== "string") {
+            return forge.pki.ed25519.verify({
+                message: signed,
+                signature: signature,
+                publicKey: publicKey,
+            })
+        }
         return forge.pki.ed25519.verify({
             message: signed,
             encoding: "utf8",
