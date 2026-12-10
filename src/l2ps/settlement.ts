@@ -259,8 +259,10 @@ export async function buildSettledL2PSTransfer(
         salt,
     })
     const message = l2psSettlementMessage(chainId, options.l2psUid, commitment)
+    // Built here, so signed bare: signMessage refuses this domain otherwise
     const signature = await demos.signMessage(new TextDecoder().decode(message), {
         algorithm: "ed25519",
+        raw: true,
     })
     const settlement: L2PSTransferSettlement = {
         fee: fee.toString(),

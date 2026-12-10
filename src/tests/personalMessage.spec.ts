@@ -1,3 +1,5 @@
+import { ed25519 } from "@noble/curves/ed25519"
+
 import { Demos, personalMessagePreimage } from "@/websdk"
 import { hexToUint8Array, uint8ArrayToHex } from "@/encryption/unifiedCrypto"
 
@@ -146,17 +148,23 @@ describe("signMessage domain separation", () => {
         ).resolves.toBeDefined()
     })
 
-    it("signs binary that is not valid UTF-8 by default, as 4.0.16 did", async () => {
+    it("refuses binary that is not valid UTF-8, which the signer would rewrite", async () => {
         const demos = await connectedDemos()
+        // 0xFF would be signed as U+FFFD: the signature would cover bytes the
+        // guard never saw.
         const bytes = Buffer.from([0x68, 0xff, 0x69])
+        await expect(demos.signMessage(bytes, { algorithm: "ed25519" })).rejects.toThrow(/UTF-8 text only/)
+        await expect(demos.signMessage(bytes, { algorithm: "ed25519", raw: true })).rejects.toThrow(/UTF-8 text only/)
+    })
+
+    it("signs a leading byte-order mark as given, not dropped", async () => {
+        const demos = await connectedDemos()
+        const bytes = Buffer.from([0xef, 0xbb, 0xbf, 0x68, 0x69])
 
         const { data } = await demos.signMessage(bytes, { algorithm: "ed25519" })
 
-        await expect(
-            demos.verifyMessage(bytes, data, demos.getAddress(), {
-                algorithm: "ed25519",
-            }),
-        ).resolves.toBe(true)
+        const { publicKey } = await demos.crypto.getIdentity("ed25519")
+        expect(ed25519.verify(hexToUint8Array(data), bytes, publicKey as Uint8Array)).toBe(true)
     })
 
     it("keeps the raw path byte-identical for the node's auth headers", async () => {
