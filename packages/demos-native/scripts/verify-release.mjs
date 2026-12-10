@@ -93,13 +93,15 @@ verifyAudit(consumer, "audit.json");
 const smokeModule = join(consumer, "smoke.mjs");
 writeFileSync(smokeModule, [
   'import { Demos, StorageProgram } from "@demosnetwork/demos-native";',
+  'import { verifyCanonicalChannelMessage } from "@demosnetwork/demos-native/channel-codec";',
   'import { L2PSMessagingPeer } from "@demosnetwork/demos-native/messaging";',
-  "export { Demos, StorageProgram, L2PSMessagingPeer };",
+  "export { Demos, StorageProgram, L2PSMessagingPeer, verifyCanonicalChannelMessage };",
 ].join("\n"));
 const installed = await import(smokeModule);
 assert.equal(typeof installed.Demos, "function");
 assert.equal(typeof installed.StorageProgram, "function");
 assert.equal(typeof installed.L2PSMessagingPeer, "function");
+assert.equal(typeof installed.verifyCanonicalChannelMessage, "function");
 
 const typecheck = join(consumer, "typecheck");
 cpSync(new URL("../test/packed-consumer/", import.meta.url), typecheck, { recursive: true });
