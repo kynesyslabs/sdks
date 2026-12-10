@@ -259,8 +259,10 @@ export async function buildSettledL2PSTransfer(
         salt,
     })
     const message = l2psSettlementMessage(chainId, options.l2psUid, commitment)
+    // Built here, so signed bare: signMessage refuses this domain otherwise
     const signature = await demos.signMessage(new TextDecoder().decode(message), {
         algorithm: "ed25519",
+        raw: true,
     })
     const settlement: L2PSTransferSettlement = {
         fee: fee.toString(),
@@ -324,6 +326,7 @@ async function signingChainId(demos: Demos, given: number | undefined): Promise<
     // is given, so the node is asked here too, before any nonce is reserved.
     if (pinned !== undefined) await internals._chainIdCached()
     const chainId = given ?? (await demos.getNetworkInfo())?.chainId
+    internals._warnUnpinnedSigning(chainId)
     if (typeof chainId !== "number") {
         throw new Error("the node reports no chain id; pass options.chainId")
     }

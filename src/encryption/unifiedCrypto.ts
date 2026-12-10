@@ -9,6 +9,37 @@ import { hkdf } from "@noble/hashes/hkdf"
 import { randomBytes } from "@noble/hashes/utils"
 import * as forge from "node-forge"
 import { Cryptography, deriveKeyPairFromSeed } from "./Cryptography"
+
+/**
+ * The text whose UTF-8 encoding is exactly `data`, or null when there is
+ * none. The ed25519 and falcon signers take a string and sign its UTF-8
+ * bytes, so they can only sign bytes that survive this round trip: invalid
+ * UTF-8 would be signed as U+FFFD and a leading byte-order mark dropped,
+ * which signs bytes the caller never checked.
+ */
+function exactUtf8(data: Uint8Array): string | null {
+    let text: string
+    try {
+        text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data)
+    } catch {
+        return null
+    }
+    const back = new TextEncoder().encode(text)
+    if (back.length !== data.length) return null
+    for (let i = 0; i < back.length; i++) if (back[i] !== data[i]) return null
+    return text
+}
+
+function signableText(algorithm: string, data: Uint8Array): string {
+    const text = exactUtf8(data)
+    if (text === null) {
+        throw new Error(
+            `${algorithm} signing covers UTF-8 text only: these bytes would be signed as other bytes. ` +
+                "Sign binary data as a hex or base64 string.",
+        )
+    }
+    return text
+}
 import { PQCAlgorithm, SigningAlgorithm } from '@/types/cryptography';
 import {
     Ed25519Bytes,
@@ -392,7 +423,7 @@ export class UnifiedCrypto {
             signedObject = {
                 algorithm: "ed25519",
                 signature: Cryptography.sign(
-                    new TextDecoder().decode(data),
+                    signableText("ed25519", data),
                     this.ed25519KeyPair.privateKey,
                 ),
                 message: data,
@@ -406,7 +437,7 @@ export class UnifiedCrypto {
                 publicKey: this.enigma.ml_dsa_signing_keypair.publicKey,
             } as PqcSignedObject
         } else if (algorithm === "falcon") {
-            let dataString = new TextDecoder().decode(data)
+            const dataString = signableText("falcon", data)
             signedObject = {
                 algorithm: algorithm,
                 signature: await this.enigma.sign_falcon(dataString),
@@ -456,8 +487,9 @@ export class UnifiedCrypto {
                 signedObject.publicKey as Uint8Array,
             )
         } else if (signedObject.algorithm === "falcon") {
-            // Convert the message to a string
-            const messageString = new TextDecoder().decode(signedObject.message)
+            // No signature this SDK makes covers bytes that are not exact UTF-8
+            const messageString = exactUtf8(signedObject.message)
+            if (messageString === null) return false
             return await Enigma.verify_falcon(
                 signedObject.signature,
                 messageString,
@@ -469,8 +501,9 @@ export class UnifiedCrypto {
                     "Ed25519 verification requires a forge.pki.PublicKey",
                 )
             }*/
-            // Convert the message to a string
-            const messageString = new TextDecoder().decode(signedObject.message)
+            // No signature this SDK makes covers bytes that are not exact UTF-8
+            const messageString = exactUtf8(signedObject.message)
+            if (messageString === null) return false
             return Cryptography.verify(
                 messageString,
                 signedObject.signature,

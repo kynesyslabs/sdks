@@ -9,7 +9,7 @@ import { Buffer } from "buffer"
 import * as skeletons from "./utils/skeletons"
 import {
     assertL2psUid,
-    isTransactionSignaturePreimage,
+    isProtocolSigningPreimage,
     l2psTxSignaturePreimage,
     txSignaturePreimage,
 } from "./utils/txSignaturePreimage"
@@ -291,6 +291,7 @@ export class Demos {
     private _cachedNetworkInfoFailedAt: number = 0
     private _cachedNetworkInfoWarned: boolean = false
     private _staleNetworkInfoWarned: boolean = false
+    private _unpinnedSigningWarned: boolean = false
     /**
      * When the successful answer was cached. Consulted while a known fork
      * is missing or still pending — see `_cachedAnswerStillHolds`.
@@ -513,7 +514,9 @@ export class Demos {
      * @example
      * ```ts
      * import { Demos } from "@kynesyslabs/demosdk/websdk"
-     * const demos = await Demos.start("https://node2.demos.sh", mnemonic)
+     * const demos = await Demos.start("https://node2.demos.sh", mnemonic, undefined, {
+     *     expectedChainId, // the chain id of the network the wallet means to sign for
+     * })
      * await demos.run.pay("0x...", 100n)
      * ```
      *
@@ -550,7 +553,9 @@ export class Demos {
      *
      * @example
      * ```ts
-     * const demos = await Demos.start("https://node2.demos.sh", mnemonic)
+     * const demos = await Demos.start("https://node2.demos.sh", mnemonic, undefined, {
+     *     expectedChainId, // the chain id of the network the wallet means to sign for
+     * })
      * await demos.run.pay("0x...", 100n)
      * ```
      *
@@ -1279,8 +1284,11 @@ export class Demos {
      * A bare signature over exactly what a transaction signature covers (a
      * 64-hex hash, or its `demos-tx:v1:<chainId>:` form) would be a valid
      * signature for that transaction, so a site could pass a transaction off
-     * as a "login challenge". Unprefixed signing refuses such a message
-     * unless the caller asks for `raw: true` explicitly. Prefer
+     * as a "login challenge". The same holds for the other protocol messages
+     * the account key signs, such as an L2PS settlement authorization.
+     * Unprefixed signing refuses such a message unless the caller asks for
+     * `raw: true` explicitly. Bytes that are not exact UTF-8 cannot be signed
+     * at all with ed25519 or falcon; sign binary data as hex or base64. Prefer
      * `personal: true` for any message a third party chooses: the prefixed
      * preimage cannot collide with a transaction at all. The default stays
      * unprefixed until verifiers accept the prefix, since switching it would
@@ -1294,8 +1302,9 @@ export class Demos {
      *   transaction's signing preimage. Overrides `personal`. Never route a
      *   caller-supplied message through it.
      * @returns The signature of the message
-     * @throws When signing unprefixed bytes that a transaction signature
-     *   covers, without `raw: true`.
+     * @throws When signing unprefixed bytes that a transaction or protocol
+     *   message signature covers, without `raw: true`; and for ed25519 or
+     *   falcon, bytes that are not exact UTF-8.
      */
     async signMessage(
         message: string | Buffer,
@@ -1324,11 +1333,11 @@ export class Demos {
         if (
             !personal &&
             options?.raw !== true &&
-            isTransactionSignaturePreimage(messageBuffer)
+            isProtocolSigningPreimage(messageBuffer)
         ) {
             throw new Error(
-                "Refusing to sign a message that is a transaction's signing preimage: " +
-                    "the signature would authorize that transaction. " +
+                "Refusing to sign a message that is a transaction's signing preimage or another protocol message: " +
+                    "the signature would authorize what that message says. " +
                     "Use { personal: true }, or { raw: true } for a protocol message you built.",
             )
         }
@@ -3122,6 +3131,21 @@ export class Demos {
      * or one that cannot be reached, still expects the legacy bytes, and
      * signing the new preimage for it would produce transactions it rejects.
      */
+    /**
+     * @internal
+     * Says once per instance that a signature is about to bind to whatever
+     * chain the node reports, because no `expectedChainId` was pinned.
+     */
+    _warnUnpinnedSigning(reportedChainId: unknown): void {
+        if (this._expectedChainId !== undefined || this._unpinnedSigningWarned) return
+        this._unpinnedSigningWarned = true
+        console.warn(
+            `[demos] signing for the chain the node reports (${describeNonceReply(reportedChainId)}): ` +
+                "no expectedChainId was pinned at connect, so the node decides which chain this signature is valid on. " +
+                "Pass connect(rpc, { expectedChainId }) for any wallet that holds funds.",
+        )
+    }
+
     private async _isSignatureDomainActiveCached(): Promise<boolean> {
         const info = await this.getNetworkInfo()
         if (!info) throw new NetworkInfoUnavailableError(this.rpc_url ?? null)
@@ -3197,6 +3221,7 @@ export class Demos {
      */
     private async _chainIdCached(): Promise<number> {
         const info = await this.getNetworkInfo()
+        this._warnUnpinnedSigning(info?.chainId)
         if (
             info &&
             this._expectedChainId !== undefined &&

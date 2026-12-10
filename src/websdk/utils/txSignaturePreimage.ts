@@ -49,15 +49,18 @@ export const L2PS_UID_MAX_LENGTH = 128
 
 /**
  * Throws unless `l2psUid` is a subnet uid that can be bound into a signed
- * message: a non-empty string of at most `L2PS_UID_MAX_LENGTH` characters,
- * without `:`.
+ * message: a non-empty string of at most `L2PS_UID_MAX_LENGTH` printable
+ * ASCII characters, without `:`.
  */
 export function assertL2psUid(l2psUid: string): void {
-    // `:` is reserved as the field separator of the signed form.
+    // `:` is reserved as the field separator of the signed form. Printable
+    // ASCII only: a uid holding U+FFFD is what a byte string becomes once a
+    // lossy decoder has rewritten it, so it would match bytes nobody meant.
     if (
         typeof l2psUid !== "string" ||
         l2psUid.length === 0 ||
         l2psUid.length > L2PS_UID_MAX_LENGTH ||
+        !/^[\x21-\x7e]+$/.test(l2psUid) ||
         l2psUid.includes(":")
     ) {
         throw new Error("invalid L2PS uid")
@@ -106,4 +109,46 @@ export function isTransactionSignaturePreimage(bytes: Uint8Array): boolean {
         return false
     }
     return TX_PREIMAGE_FORMS.some(form => form.test(text))
+}
+
+/**
+ * Starts of the other protocol messages the account key signs bare. A
+ * signature over one of them authorizes what the protocol says it does:
+ * `l2ps-settlement:` moves the signer's L1 balance, `l2ps-im:` registers a
+ * messaging session, `dacs-` binds identities, agreements and attestations,
+ * `demos-web2:` links a web2 account. Keep in step with the SDK's builders
+ * (`L2PS_SETTLEMENT_SIGNATURE_DOMAIN`, `PROOF_DOMAIN`, the `dacs-*`
+ * prefixes).
+ */
+const ACCOUNT_PROTOCOL_PREFIXES = [
+    TX_SIGNATURE_DOMAIN,
+    L2PS_TX_SIGNATURE_DOMAIN,
+    "l2ps-settlement:",
+    "l2ps-im:",
+    "dacs-",
+    "demos-web2:",
+]
+
+/** The legacy web2 proof string, signed whole. */
+const LEGACY_WEB2_PROOF = "dw2p"
+
+/**
+ * Whether a bare signature over these bytes would be one the protocol
+ * acts on: a transaction's signing preimage
+ * (`isTransactionSignaturePreimage`), or another protocol message the
+ * account key signs. A message signer must not produce one for a message it
+ * did not build itself.
+ */
+export function isProtocolSigningPreimage(bytes: Uint8Array): boolean {
+    if (isTransactionSignaturePreimage(bytes)) return true
+    let text: string
+    try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+    } catch {
+        return false
+    }
+    return (
+        text === LEGACY_WEB2_PROOF ||
+        ACCOUNT_PROTOCOL_PREFIXES.some(prefix => text.startsWith(prefix))
+    )
 }

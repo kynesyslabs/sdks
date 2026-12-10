@@ -30,6 +30,11 @@ import { ChainIdMismatchError, FeeCapError } from "./chainErrors"
  */
 export const EVM_DEFAULT_MAX_FEE_PER_GAS = 5_000n * 10n ** 9n // 5000 gwei
 export const EVM_DEFAULT_MAX_TOTAL_FEE = 5n * 10n ** 17n // 0.5 of the native coin
+/**
+ * The RPC also picks the tip, and a tip equal to maxFeePerGas makes the whole
+ * maximum payable, the part above the base fee going to the block proposer.
+ */
+export const EVM_DEFAULT_MAX_PRIORITY_FEE_PER_GAS = 500n * 10n ** 9n // 500 gwei
 /** Blob gas one EIP-4844 blob uses. */
 const GAS_PER_BLOB = 131_072n
 
@@ -38,6 +43,8 @@ export interface EvmFeeCaps {
     maxFeePerGas: bigint | null
     /** Highest gasLimit × fee per gas to sign, in wei; null for none. */
     maxTotalFee: bigint | null
+    /** Highest maxPriorityFeePerGas to sign, in wei; null for none. */
+    maxPriorityFeePerGas: bigint | null
 }
 
 const ERC20_ABI = [
@@ -141,6 +148,7 @@ interface SignableFields {
     gasLimit?: unknown
     gasPrice?: unknown
     maxFeePerGas?: unknown
+    maxPriorityFeePerGas?: unknown
     maxFeePerBlobGas?: unknown
     blobVersionedHashes?: ArrayLike<unknown> | null
     blobs?: ArrayLike<unknown> | null
@@ -161,6 +169,7 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
     feeCaps: EvmFeeCaps = {
         maxFeePerGas: EVM_DEFAULT_MAX_FEE_PER_GAS,
         maxTotalFee: EVM_DEFAULT_MAX_TOTAL_FEE,
+        maxPriorityFeePerGas: EVM_DEFAULT_MAX_PRIORITY_FEE_PER_GAS,
     }
 
     /** The chain the caller named; the RPC's report must match it. */
@@ -462,8 +471,23 @@ export class EVM extends DefaultChain implements IEVMDefaultChain {
      * transaction as well as its execution fee.
      */
     private assertFeeWithinCaps(tx: SignableFields) {
-        const { maxFeePerGas, maxTotalFee } = this.feeCaps
+        const { maxFeePerGas, maxTotalFee, maxPriorityFeePerGas } = this.feeCaps
         const perGas = optionalBigInt(tx.maxFeePerGas ?? tx.gasPrice)
+        const tip = optionalBigInt(tx.maxPriorityFeePerGas)
+        if (tip !== undefined) {
+            if (maxPriorityFeePerGas !== null && tip > maxPriorityFeePerGas) {
+                throw new FeeCapError(
+                    this.name,
+                    `priority fee per gas ${tip} wei is over the cap of ${maxPriorityFeePerGas} wei. Nothing was signed.`,
+                )
+            }
+            if (perGas !== undefined && tip > perGas) {
+                throw new FeeCapError(
+                    this.name,
+                    `priority fee per gas ${tip} wei is over the fee per gas ${perGas} wei. Nothing was signed.`,
+                )
+            }
+        }
         const perBlobGas = optionalBigInt(tx.maxFeePerBlobGas)
         for (const [label, price] of [["fee per gas", perGas], ["fee per blob gas", perBlobGas]] as const) {
             if (maxFeePerGas !== null && price !== undefined && price > maxFeePerGas) {

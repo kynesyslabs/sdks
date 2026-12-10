@@ -21,7 +21,13 @@ import {
     required,
 } from "@/multichain/core"
 import BigNumber from "bignumber.js"
-import { ChainDisconnectedError, InvalidAmountError, InvalidChainAddressError, InvalidChainKeyError } from "./chainErrors"
+import {
+    ChainDisconnectedError,
+    ChainIdMismatchError,
+    InvalidAmountError,
+    InvalidChainAddressError,
+    InvalidChainKeyError,
+} from "./chainErrors"
 import { assertNonEmptySecret, assertRpcReady, rethrowChainGuard, verifyInputWithinBounds } from "./chainGuards"
 import { axiosRpcConfig } from "./rpcLimits"
 
@@ -62,13 +68,37 @@ export class MULTIVERSX extends DefaultChain {
     declare wallet: UserSigner | ExtensionProvider
     chainId: string = ""
 
-    constructor(rpc_url: string) {
+    /** The chain the caller named; the RPC's report must match it. */
+    private expectedChainId: string | undefined
+    /** What the RPC reported when it disagreed with expectedChainId. */
+    private mismatchedChainId: string | undefined
+    /** Whether signing without a named chain has been warned about. */
+    private warnedUnpinned = false
+
+    constructor(rpc_url: string, chainId?: string) {
         super(rpc_url)
         this.name = "egld"
+        this.expectedChainId = chainId || undefined
+        if (chainId) this.chainId = chainId
 
         if (rpc_url) {
             this.setRPC(rpc_url)
         }
+    }
+
+    /**
+     * Like `MULTIVERSX.create`, but for the chain the caller names ("1" for
+     * mainnet, "D" for devnet, "T" for testnet): the RPC must report
+     * `chainId`, or the instance is not connected and signs nothing.
+     */
+    static async createForChain<T extends MULTIVERSX>(
+        this: new (rpc_url: string, chainId?: string) => T,
+        rpc_url: string,
+        chainId: string,
+    ): Promise<T> {
+        const instance = new this(rpc_url, chainId)
+        await instance.connect()
+        return instance
     }
 
     setRPC(rpc_url: string) {
@@ -77,6 +107,9 @@ export class MULTIVERSX extends DefaultChain {
             ...axiosRpcConfig(),
             clientName: "demosdk",
         })
+        // The new endpoint's chain is unchecked until connect() reads it
+        this.connected = false
+        this.mismatchedChainId = undefined
     }
 
     async connect() {
@@ -86,7 +119,16 @@ export class MULTIVERSX extends DefaultChain {
         }
         try {
             const networkConfig = await this.provider.getNetworkConfig()
-            this.chainId = networkConfig.ChainID
+            const reported = networkConfig.ChainID
+            this.mismatchedChainId = undefined
+            if (this.expectedChainId !== undefined && reported !== this.expectedChainId) {
+                this.mismatchedChainId = reported
+                this.chainId = this.expectedChainId
+                this.connected = false
+                console.error(new ChainIdMismatchError(this.name, this.expectedChainId, reported).message)
+                return false
+            }
+            this.chainId = reported
 
             this.connected = Boolean(this.chainId)
             return this.connected
@@ -228,6 +270,39 @@ export class MULTIVERSX extends DefaultChain {
         return txs[0]
     }
 
+    /**
+     * Throws unless every transaction is for the named chain and the RPC
+     * agreed with it. Without a named chain it signs for the RPC's, and
+     * warns once. Every signing path calls it before signing.
+     */
+    protected assertSigningChain(transactions: Transaction[]) {
+        if (this.expectedChainId === undefined) {
+            if (!this.warnedUnpinned) {
+                this.warnedUnpinned = true
+                console.warn(
+                    `[${this.name}] signing for whatever chain the RPC reports (${this.chainId}): ` +
+                        "no chain id was named. Use MULTIVERSX.createForChain() for a wallet that holds funds.",
+                )
+            }
+            return
+        }
+        if (this.mismatchedChainId !== undefined) {
+            throw new ChainIdMismatchError(this.name, this.expectedChainId, this.mismatchedChainId)
+        }
+        if (!this.connected) {
+            throw new ChainDisconnectedError(
+                this.name,
+                "MultiversX has not confirmed the named chain with the RPC. Call connect() before signing.",
+            )
+        }
+        for (const tx of transactions) {
+            const txChainId = tx.getChainID().valueOf()
+            if (txChainId !== this.expectedChainId) {
+                throw new ChainIdMismatchError(this.name, this.expectedChainId, txChainId)
+            }
+        }
+    }
+
     protected async addTxNonces(transactions: Transaction[]) {
         assertRpcReady("egld", this.rpc_url, this.provider)
 
@@ -272,6 +347,7 @@ export class MULTIVERSX extends DefaultChain {
             })
         }
 
+        this.assertSigningChain(transactions)
         transactions = await this.addTxNonces(transactions)
         for (const tx of transactions) {
             const serializedTx = tx.serializeForSigning()

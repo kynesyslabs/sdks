@@ -201,6 +201,36 @@ describe("what the signer commits to", () => {
         expect(sign).not.toHaveBeenCalled()
     })
 
+    it("warns once when it signs for the node's chain with no pin", async () => {
+        const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined)
+        const demos = demosSeeing(POST_FORK)
+        await demos.connectWallet(
+            "test test test test test test test test test test test junk",
+            { algorithm: "ed25519" },
+        )
+
+        await demos.pay("0x" + "ab".repeat(32), 1_000_000_000n)
+        await demos.pay("0x" + "ab".repeat(32), 1_000_000_000n)
+
+        const unpinned = warn.mock.calls.filter(call => String(call[0]).includes("no expectedChainId was pinned"))
+        expect(unpinned).toHaveLength(1)
+        expect(String(unpinned[0][0])).toContain("(1)")
+    })
+
+    it("does not warn about the chain when one is pinned", async () => {
+        const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined)
+        const demos = demosSeeing(POST_FORK)
+        ;(demos as any)._expectedChainId = 1
+        await demos.connectWallet(
+            "test test test test test test test test test test test junk",
+            { algorithm: "ed25519" },
+        )
+
+        await demos.pay("0x" + "ab".repeat(32), 1_000_000_000n)
+
+        expect(warn.mock.calls.some(call => String(call[0]).includes("no expectedChainId"))).toBe(false)
+    })
+
     it("pins the chain through start()", async () => {
         const demos = new Demos()
         jest.spyOn(axios, "get").mockResolvedValue({ status: 200, data: "ok" } as never)
