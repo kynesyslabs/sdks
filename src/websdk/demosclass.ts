@@ -291,6 +291,7 @@ export class Demos {
     private _cachedNetworkInfoFailedAt: number = 0
     private _cachedNetworkInfoWarned: boolean = false
     private _staleNetworkInfoWarned: boolean = false
+    private _unpinnedSigningWarned: boolean = false
     /**
      * When the successful answer was cached. Consulted while a known fork
      * is missing or still pending — see `_cachedAnswerStillHolds`.
@@ -513,7 +514,9 @@ export class Demos {
      * @example
      * ```ts
      * import { Demos } from "@kynesyslabs/demosdk/websdk"
-     * const demos = await Demos.start("https://node2.demos.sh", mnemonic)
+     * const demos = await Demos.start("https://node2.demos.sh", mnemonic, undefined, {
+     *     expectedChainId, // the chain id of the network the wallet means to sign for
+     * })
      * await demos.run.pay("0x...", 100n)
      * ```
      *
@@ -550,7 +553,9 @@ export class Demos {
      *
      * @example
      * ```ts
-     * const demos = await Demos.start("https://node2.demos.sh", mnemonic)
+     * const demos = await Demos.start("https://node2.demos.sh", mnemonic, undefined, {
+     *     expectedChainId, // the chain id of the network the wallet means to sign for
+     * })
      * await demos.run.pay("0x...", 100n)
      * ```
      *
@@ -3126,6 +3131,21 @@ export class Demos {
      * or one that cannot be reached, still expects the legacy bytes, and
      * signing the new preimage for it would produce transactions it rejects.
      */
+    /**
+     * @internal
+     * Says once per instance that a signature is about to bind to whatever
+     * chain the node reports, because no `expectedChainId` was pinned.
+     */
+    _warnUnpinnedSigning(reportedChainId: unknown): void {
+        if (this._expectedChainId !== undefined || this._unpinnedSigningWarned) return
+        this._unpinnedSigningWarned = true
+        console.warn(
+            `[demos] signing for the chain the node reports (${describeNonceReply(reportedChainId)}): ` +
+                "no expectedChainId was pinned at connect, so the node decides which chain this signature is valid on. " +
+                "Pass connect(rpc, { expectedChainId }) for any wallet that holds funds.",
+        )
+    }
+
     private async _isSignatureDomainActiveCached(): Promise<boolean> {
         const info = await this.getNetworkInfo()
         if (!info) throw new NetworkInfoUnavailableError(this.rpc_url ?? null)
@@ -3201,6 +3221,7 @@ export class Demos {
      */
     private async _chainIdCached(): Promise<number> {
         const info = await this.getNetworkInfo()
+        this._warnUnpinnedSigning(info?.chainId)
         if (
             info &&
             this._expectedChainId !== undefined &&

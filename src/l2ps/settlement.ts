@@ -326,6 +326,7 @@ async function signingChainId(demos: Demos, given: number | undefined): Promise<
     // is given, so the node is asked here too, before any nonce is reserved.
     if (pinned !== undefined) await internals._chainIdCached()
     const chainId = given ?? (await demos.getNetworkInfo())?.chainId
+    internals._warnUnpinnedSigning(chainId)
     if (typeof chainId !== "number") {
         throw new Error("the node reports no chain id; pass options.chainId")
     }

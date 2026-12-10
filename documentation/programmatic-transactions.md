@@ -28,16 +28,22 @@ All programmatic methods live under `demos.run.*`. The classic
 import { Demos } from "@kynesyslabs/demosdk/websdk"
 
 // one-call bootstrap (node + wallet), ready for demos.run.*
-const demos = await Demos.start("https://node2.demos.sh", mnemonic)
+// expectedChainId pins the network: a node reporting another chain is refused
+const demos = await Demos.start("https://node2.demos.sh", mnemonic, undefined, {
+    expectedChainId, // the chain id of the network you mean to sign for
+})
 
 // …equivalent to the classic two-step setup, which still works:
 // const demos = Demos.instance
-// await demos.connect("https://node2.demos.sh")
+// await demos.connect("https://node2.demos.sh", { expectedChainId })
 // await demos.connectWallet(mnemonic)
 ```
 
-`Demos.start(rpc, wallet?, walletOptions?)` returns the connected instance;
-omit `wallet` to connect read-only.
+`Demos.start(rpc, wallet?, walletOptions?, connectOptions?)` returns the
+connected instance; omit `wallet` to connect read-only. Without
+`expectedChainId` the node decides which chain a signature is valid on, and
+the SDK warns once the first time it signs that way: pin it for any wallet
+that holds funds.
 
 ## The uniform result
 
