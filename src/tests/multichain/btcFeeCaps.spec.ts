@@ -71,6 +71,19 @@ describe("Bitcoin fee caps", () => {
         await expect(chain.signTransactions([psbt])).rejects.toBeInstanceOf(FeeCapError)
     })
 
+    it("refuse a caller-built transaction whose fee rate is over the cap though its total is under it", async () => {
+        const { chain } = await walletQuoting()
+        const psbt = new bitcoin.Psbt({ network: testnet })
+        psbt.addInput({
+            hash: "ab".repeat(32),
+            index: 0,
+            witnessUtxo: { script: bitcoin.payments.p2wpkh({ pubkey: Buffer.from(key.publicKey) }).output!, value: 100_000 },
+        })
+        // 60 000 satoshi on a one-in, one-out transaction: far over 500 sat/vbyte, under the total cap
+        psbt.addOutput({ address: TO, value: 40_000 })
+        await expect(chain.signTransactions([psbt])).rejects.toThrow(/fee rate .* is over the cap/)
+    })
+
     it("read the fee rate once per transfer, so a later quote cannot change it", async () => {
         const { chain, get } = await walletQuoting(10, BTC_DEFAULT_MAX_FEE_RATE * 100, BTC_DEFAULT_MAX_FEE_RATE * 100)
         const fee = feeOf(await chain.preparePay(TO, "10000"))

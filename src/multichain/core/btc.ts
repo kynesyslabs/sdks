@@ -144,6 +144,8 @@ export class BTC extends DefaultChain {
     private lastUsedUtxos: { txid: string; vout: number; derivedKey?: any }[] =
         []
     private usedChangeAddresses: Set<string> = new Set() // For storing used change addresses
+    /** PSBTs preparePays built at a fee rate it already checked. */
+    private readonly builtAtCheckedRate = new WeakSet<bitcoin.Psbt>()
     feeCaps: BtcFeeCaps = {
         maxFeeRate: BTC_DEFAULT_MAX_FEE_RATE,
         maxTotalFee: BTC_DEFAULT_MAX_TOTAL_FEE,
@@ -436,6 +438,33 @@ export class BTC extends DefaultChain {
         }
     }
 
+    /**
+     * A PSBT the caller built is held to the rate cap too, its size
+     * estimated as P2WPKH inputs and outputs: a larger input type only makes
+     * the estimate stricter.
+     */
+    private assertBuiltFeeRateWithinCaps(psbt: bitcoin.Psbt) {
+        const { maxFeeRate } = this.feeCaps
+        if (maxFeeRate === null || this.builtAtCheckedRate.has(psbt)) return
+        const fee = psbtFee(psbt)
+        if (fee === null) {
+            throw new FeeCapError(
+                this.name,
+                "the fee cannot be checked: an input carries no previous output value. Nothing was signed.",
+            )
+        }
+        const vsize =
+            BITCOIN_CONSTANTS.BASE_TX_SIZE +
+            psbt.inputCount * BITCOIN_CONSTANTS.INPUT_SIZE +
+            psbt.txOutputs.length * BITCOIN_CONSTANTS.OUTPUT_SIZE
+        if (fee > Math.ceil(maxFeeRate * vsize)) {
+            throw new FeeCapError(
+                this.name,
+                `fee rate of about ${Math.ceil(fee / vsize)} sat/vbyte is over the cap of ${maxFeeRate} sat/vbyte. Nothing was signed.`,
+            )
+        }
+    }
+
     async preparePay(
         address: string,
         amount: string,
@@ -477,6 +506,7 @@ export class BTC extends DefaultChain {
                 feeRate,
                 addNoise,
             )
+            this.builtAtCheckedRate.add(psbt)
             psbts.push(psbt)
             this.lastUsedUtxos = usedUtxos.map((u, i) => ({
                 ...u,
@@ -659,7 +689,10 @@ export class BTC extends DefaultChain {
 
     async signTransactions(psbts: bitcoin.Psbt[]): Promise<string[]> {
         required(this.wallet, "Wallet not connected")
-        for (const psbt of psbts) this.assertFeeWithinCaps(psbt)
+        for (const psbt of psbts) {
+            this.assertFeeWithinCaps(psbt)
+            this.assertBuiltFeeRateWithinCaps(psbt)
+        }
 
         return psbts.map(psbt => {
             psbt.data.inputs.forEach((input, index) => {

@@ -25,7 +25,7 @@ import { Secp256k1, Secp256k1Signature } from '@cosmjs/crypto';
 import * as bip39 from "@scure/bip39"
 import * as bip32 from "@scure/bip32"
 import { verifyInputWithinBounds } from "./chainGuards"
-import { ChainIdMismatchError } from "./chainErrors"
+import { ChainDisconnectedError, ChainIdMismatchError } from "./chainErrors"
 
 export class IBC extends DefaultChain implements IBCDefaultChain {
     address: string = ''
@@ -46,6 +46,8 @@ export class IBC extends DefaultChain implements IBCDefaultChain {
     private warnedUnpinned = false
     /** Bumped by every connection change; a slower, older one is dropped. */
     private connectionGeneration = 0
+    /** The endpoint the signing client was built on. */
+    private walletRpcUrl: string | undefined
 
     constructor(rpc_url: string, chainId?: string) {
         super(rpc_url)
@@ -118,13 +120,30 @@ export class IBC extends DefaultChain implements IBCDefaultChain {
     }
 
     /**
+     * The signing client on the current endpoint: one built on an endpoint
+     * that setRpc or connect has since replaced is rebuilt, so it never
+     * signs with the old chain's account data.
+     */
+    private async signingClient(): Promise<SigningStargateClient> {
+        if (this.wallet && this.signer && this.walletRpcUrl !== this.rpc_url) {
+            this.wallet = await SigningStargateClient.connectWithSigner(this.rpc_url, this.signer)
+            this.walletRpcUrl = this.rpc_url
+        }
+        return this.wallet
+    }
+
+    /**
      * Throws unless a signature now would be for the named chain: the RPC
      * and the signing client agreed with it. Without a named chain it signs
      * for the RPC's, and warns once.
      */
     protected async assertSigningChain(): Promise<string> {
-        const signingChainId = await this.wallet.getChainId()
+        const signingChainId = await (await this.signingClient()).getChainId()
         if (this.expectedChainId === undefined) {
+            // The signing client and the RPC must still name one chain
+            if (this.connected && this.chainId && signingChainId !== this.chainId) {
+                throw new ChainIdMismatchError(this.name, this.chainId, signingChainId)
+            }
             if (!this.warnedUnpinned) {
                 this.warnedUnpinned = true
                 console.warn(
@@ -136,6 +155,12 @@ export class IBC extends DefaultChain implements IBCDefaultChain {
         }
         if (this.mismatchedChainId !== undefined) {
             throw new ChainIdMismatchError(this.name, this.expectedChainId, this.mismatchedChainId)
+        }
+        if (!this.connected) {
+            throw new ChainDisconnectedError(
+                this.name,
+                "IBC has not confirmed the named chain with the RPC. Call connect() before signing.",
+            )
         }
         if (signingChainId !== this.expectedChainId) {
             throw new ChainIdMismatchError(this.name, this.expectedChainId, signingChainId)
@@ -198,6 +223,7 @@ export class IBC extends DefaultChain implements IBCDefaultChain {
             throw new ChainIdMismatchError(this.name, this.expectedChainId, walletChainId)
         }
         this.wallet = wallet
+        this.walletRpcUrl = this.rpc_url
         this.chainId = walletChainId
 
         return this.wallet
@@ -344,7 +370,7 @@ export class IBC extends DefaultChain implements IBCDefaultChain {
      */
     private async estimateTxFee(tx: IBCTransaction) {
         const signerAddress = this.getAddress()
-        const gasEstimate = await this.wallet.simulate(
+        const gasEstimate = await (await this.signingClient()).simulate(
             signerAddress,
             tx.messages,
             tx.memo

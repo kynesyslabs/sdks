@@ -286,6 +286,12 @@ export class MULTIVERSX extends DefaultChain {
         if (this.mismatchedChainId !== undefined) {
             throw new ChainIdMismatchError(this.name, this.expectedChainId, this.mismatchedChainId)
         }
+        if (!this.connected) {
+            throw new ChainDisconnectedError(
+                this.name,
+                "MultiversX has not confirmed the named chain with the RPC. Call connect() before signing.",
+            )
+        }
         for (const tx of transactions) {
             const txChainId = tx.getChainID().valueOf()
             if (txChainId !== this.expectedChainId) {

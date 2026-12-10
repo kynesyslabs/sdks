@@ -11,7 +11,7 @@ import { UserSecretKey, UserSigner } from "@multiversx/sdk-wallet"
 
 import { IBC } from "@/multichain/core/ibc"
 import { MULTIVERSX } from "@/multichain/core/multiversx"
-import { ChainIdMismatchError } from "@/multichain/core/chainErrors"
+import { ChainDisconnectedError, ChainIdMismatchError } from "@/multichain/core/chainErrors"
 
 const RPC = "http://ibc.invalid"
 // Any valid secp256k1 scalar; signing here is offline
@@ -114,6 +114,27 @@ describe("an IBC connection", () => {
         expect(await (ibc.provider as StargateClient).getChainId()).toBe("theta-testnet-001")
     })
 
+    it("rebuilds the signing client after a switch, so a wallet from the old chain does not sign", async () => {
+        jest.spyOn(StargateClient, "connect")
+            .mockResolvedValueOnce(provider("theta-testnet-001"))
+            .mockResolvedValueOnce(provider("cosmoshub-4"))
+        const oldChain = signingClient("theta-testnet-001")
+        const newChain = signingClient("cosmoshub-4")
+        jest.spyOn(SigningStargateClient, "connectWithSigner")
+            .mockResolvedValueOnce(oldChain.client)
+            .mockResolvedValueOnce(newChain.client)
+        jest.spyOn(console, "warn").mockImplementation(() => undefined)
+        const ibc = await IBC.create(RPC)
+        await ibc.connectWallet(COSMOS_KEY, { prefix: "cosmos", gasPrice: "0.025uatom" })
+
+        ibc.setRpc("http://new.invalid")
+        await ibc.connect()
+        await ibc.signTransactions([ibcTx(ibc)])
+
+        expect(oldChain.sign).not.toHaveBeenCalled()
+        expect((newChain.sign.mock.calls[0]?.[4] as { chainId: string }).chainId).toBe("cosmoshub-4")
+    })
+
     it("is dropped by setRpc, so the next connect pairs the new endpoint with its own chain", async () => {
         jest.spyOn(StargateClient, "connect").mockResolvedValueOnce(provider("cosmoshub-4"))
         const ibc = new IBC("")
@@ -148,6 +169,14 @@ describe("MultiversX chain id", () => {
         await expect(mvx.preparePay("erd1qqqqqqqqqqqqqpgqd77fnev2sthnczp2lnfx0y5jdycynjfhzzgq6p3rax", "0.1")).rejects.toBeInstanceOf(
             ChainIdMismatchError,
         )
+    })
+
+    it("signs nothing for a named chain before connect has confirmed it with the RPC", async () => {
+        const mvx = new MULTIVERSX("http://mvx.invalid", "D")
+        mvx.wallet = new UserSigner(UserSecretKey.fromString("11".repeat(32)))
+        const sender = new Address(mvx.getAddress())
+        const tx = new Transaction({ sender, receiver: sender, gasLimit: 50000, chainID: "D", value: "1" })
+        await expect(mvx.signTransactions([tx])).rejects.toBeInstanceOf(ChainDisconnectedError)
     })
 
     it("refuses a transaction built for another chain than the one named", async () => {
