@@ -278,7 +278,7 @@ export class Cryptography {
     }
 
     static sign(
-        message: string,
+        message: string | Uint8Array,
         privateKey: forge.pki.ed25519.BinaryBuffer | any,
     ) {
         // REVIEW Test HexToForge support
@@ -286,6 +286,10 @@ export class Cryptography {
             privateKey = HexToForge(privateKey)
         }
 
+        // A string is signed as its UTF-8 bytes, a byte array as given
+        if (typeof message !== "string") {
+            return forge.pki.ed25519.sign({ message, privateKey })
+        }
         return forge.pki.ed25519.sign({
             message,
             encoding: "utf8",

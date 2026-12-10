@@ -17,6 +17,14 @@
   and `l2ps-im:v2:history:<nodeKey>:<session>:<l2psUid>:<peerKey>:<timestamp>`,
   so a proof is valid only on that node, server session and subnet. Nodes
   that send no `hello` are not supported.
+- `DemosWebAuth.sign` refuses the bytes a transaction or another protocol
+  message signature covers (a bare 64-hex hash, the `demos-tx:v1:` and
+  `demos-l2ps:v1:` forms, settlement and messaging authorizations), as
+  `Demos.signMessage` does, returning `[false, reason]`. Pass
+  `{ personal: true }` to sign the domain-separated preimage
+  `\x19Demos Signed Message:\n<byte length><message>`, or `{ raw: true }`
+  for a protocol message you built. The message must be a string or a
+  `Uint8Array`.
 - `parseOsString` and `demToOs` refuse text longer than `AMOUNT_TEXT_MAX`
   (130) characters, and every chain's `verifyMessage` returns false for a
   message, signature or key past `VERIFY_INPUT_MAX` before decoding it.

@@ -7,6 +7,8 @@ import { IKeyPair, IStringifiedKeyPair } from "./types/KeyPair"
 import { Cryptography, deriveKeyPairFromSeed } from "@/encryption/Cryptography"
 import { Ed25519Bytes } from "@/types/keyMaterial"
 import { warnLegacySeedPath } from "@/encryption/legacySeedWarning"
+import { isProtocolSigningPreimage } from "./utils/txSignaturePreimage"
+import { personalMessagePreimage } from "./utils/personalMessage"
 import {
     hideSecretFields,
     INSPECT_CUSTOM,
@@ -173,9 +175,54 @@ export class DemosWebAuth {
         return [true, "Successfully logged out!"]
     }
 
-    async sign(message: any) {
+    /**
+     * Signs a message with the loaded account key.
+     *
+     * A bare signature over what a transaction or another protocol message
+     * signature covers (a 64-hex hash, `demos-tx:v1:<chainId>:<hash>`, an
+     * L2PS form, a settlement authorization...) is a valid signature for that
+     * message, so a site could pass one off as a login challenge. Like
+     * `Demos.signMessage`, this refuses such bytes unless the caller asks for
+     * `raw: true`; `personal: true` signs the domain-separated preimage
+     * `\x19Demos Signed Message:\n<byte length><message>` instead, which no
+     * protocol message can equal. Use `personal` for any message a third
+     * party chooses, and never route a caller-supplied message through `raw`.
+     *
+     * @returns `[true, signature]`, or `[false, reason]`
+     */
+    async sign(
+        message: string | Uint8Array,
+        options?: { personal?: boolean; raw?: boolean },
+    ) {
         if (!required(this.keypair || this.stringified_keypair, false)) {
             return [false, "You need to login first!"]
+        }
+        // The exact bytes the signer covers: forge signs a string as UTF-8
+        // and a byte array as given.
+        let bytes: Uint8Array
+        if (typeof message === "string") {
+            bytes = new TextEncoder().encode(message)
+        } else if (message instanceof Uint8Array) {
+            bytes = message
+        } else {
+            return [false, "[SIGN ERROR] message must be a string or a Uint8Array"]
+        }
+        const personal = options?.personal === true && options?.raw !== true
+        if (!personal && options?.raw !== true && isProtocolSigningPreimage(bytes)) {
+            return [
+                false,
+                "[SIGN ERROR] Refusing to sign a message that is a transaction's signing preimage or another protocol message: " +
+                    "the signature would authorize what that message says. " +
+                    "Use { personal: true }, or { raw: true } for a protocol message you built.",
+            ]
+        }
+        let signed: string | Uint8Array = message
+        if (personal) {
+            try {
+                signed = personalMessagePreimage(bytes)
+            } catch (e: any) {
+                return [false, "[SIGN ERROR] " + e.message]
+            }
         }
         // If needed, we derive the keys from the strings
         if (!this.keypair) {
@@ -192,7 +239,7 @@ export class DemosWebAuth {
         let result = [true, {}]
         try {
             const sign_result = Cryptography.sign(
-                message,
+                signed,
                 this.keypair.privateKey,
             )
 
