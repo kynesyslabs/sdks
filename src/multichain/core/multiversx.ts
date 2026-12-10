@@ -107,6 +107,9 @@ export class MULTIVERSX extends DefaultChain {
             ...axiosRpcConfig(),
             clientName: "demosdk",
         })
+        // The new endpoint's chain is unchecked until connect() reads it
+        this.connected = false
+        this.mismatchedChainId = undefined
     }
 
     async connect() {

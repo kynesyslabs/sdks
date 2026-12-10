@@ -179,6 +179,14 @@ describe("MultiversX chain id", () => {
         await expect(mvx.signTransactions([tx])).rejects.toBeInstanceOf(ChainDisconnectedError)
     })
 
+    it("signs nothing after an endpoint switch until connect has checked the new endpoint", async () => {
+        const mvx = await multiversxOn("D", "D")
+        mvx.setRPC("http://other.invalid")
+        const sender = new Address(mvx.getAddress())
+        const tx = new Transaction({ sender, receiver: sender, gasLimit: 50000, chainID: "D", value: "1" })
+        await expect(mvx.signTransactions([tx])).rejects.toBeInstanceOf(ChainDisconnectedError)
+    })
+
     it("refuses a transaction built for another chain than the one named", async () => {
         const mvx = await multiversxOn("D", "D")
         const sender = new Address(mvx.getAddress())
