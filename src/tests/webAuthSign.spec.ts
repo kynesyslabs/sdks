@@ -111,5 +111,15 @@ describe("DemosWebAuth.verify", () => {
         expect(await auth.verify(FORMS.l1, raw as Uint8Array, publicKey, { personal: true, raw: true })).toEqual([true, true])
         expect(await auth.verify(FORMS.l1, raw as Uint8Array, publicKey, { personal: true })).toEqual([true, false])
     })
+
+    it("answers a message the personal preimage refuses with a failure, not a rejection", async () => {
+        const auth = await loaded()
+        const [, signature] = await auth.sign("hello", { personal: true })
+        const [ok, reason] = await auth.verify(new Uint8Array([0xff]), signature as Uint8Array, auth.keypair!.publicKey as Uint8Array, {
+            personal: true,
+        })
+        expect(ok).toBe(false)
+        expect(String(reason)).toContain("[VERIFY ERROR]")
+    })
 })
 

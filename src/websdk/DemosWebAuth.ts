@@ -265,7 +265,11 @@ export class DemosWebAuth {
         const personal = options?.personal === true && options?.raw !== true
         let signed: string | Uint8Array = message
         if (personal) {
-            signed = personalMessagePreimage(message)
+            try {
+                signed = personalMessagePreimage(message)
+            } catch (e: any) {
+                return [false, "[VERIFY ERROR] " + e.message]
+            }
         } else if (typeof message === "object" && message instanceof Uint8Array) {
             // If the message is a Uint8Array, we convert it to a string
             signed = new TextDecoder().decode(message)
