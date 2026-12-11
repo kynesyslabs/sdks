@@ -2,6 +2,218 @@
 
 ## Unreleased
 
+_Nothing unreleased — `main` and npm `latest` are both 4.0.32._
+
+## 4.0.32
+
+### Fixed
+- `@demosnetwork/demos-native`: chain-bound signatures, a hidden private key,
+  and header/transport guards; `signMessage` refuses transaction-signing
+  preimages unless `raw`; resend only known reads and re-read the chain on
+  every connect (#379).
+- Messaging: strict proof fields, a checked `signFn` result, and no remote
+  `ws:` for the legacy peer; the L2PS client refuses a plaintext remote server
+  and ambiguous proof fields.
+- ZK/L2PS: refuse the secret-free nullifier helper and signing for a subnet the
+  transaction does not name; refuse a proof whose public signals are not the
+  nullifier and context asked for.
+
+## 4.0.31
+
+### Fixed
+- `DemosWebAuth` refuses protocol signing preimages in `sign`; verifies
+  personal signatures and tests every refused form; a message the personal
+  preimage refuses now verifies as a failure.
+
+## 4.0.30
+
+### Changed
+- Multichain: bind signing to the named chain, cap fees, and refuse protocol
+  preimages as personal messages (#377).
+- `sign`: read the fee before reserving a nonce and refuse to guess the fee
+  under `gasFeeSeparation`.
+- Type public chain/RPC/web2/storage/transaction payloads; pin secp256k1 and
+  follow-redirects (#361, #376).
+- `MessageStatus` lists only the states the node sets.
+
+### Removed
+- The TEN chain integration (#362).
+
+### Fixed
+- ZK runs single-threaded in MV3 service workers too (#375).
+
+## 4.0.29
+
+### Fixed
+- L2PS iv, messaging errors and registration, and compatibility fields
+  (review of #352–#357).
+- `NonceManager` seed race and EVM blob fee caps (#358).
+- Multichain audit fixes (#322, #323, #324, #330).
+- DemosWork wire serialisation and XM nonce (#355).
+- Storage: gate ACL checks, map legacy acl, export response types (#352).
+- Drop ignored keyserver OAuth options and guard web2 proxy failures (#356).
+
+## 4.0.28
+
+### Fixed
+- Sign only for the chain and fee the caller chose — EVM, Demos pin, Solana
+  IDL (#350).
+- Fail closed on missing tokens and unimplemented chain stubs (#284).
+- Stop a lost broadcast ack from spending a nonce twice (#294).
+- `generatePasskey()` is rejected without shelling out (#297).
+- Bridge: keep ed25519 signatures lossless and require chain targets (#298).
+- Aptos `verifyMessage` uses the SDK's own Ed25519 verification (#79).
+- Validate whole-number OS strings and bound parse errors (#340).
+
+### Added
+- L2PS: restart recovery for channel and RFQ sessions (#166).
+
+## 4.0.27
+
+### Changed
+- L2PS: sign inner transactions for their subnet by default and hold the
+  connection's chain pin when signing the L2PS form.
+- L2PS messaging: sign v2 proofs naming the node, session and subnet.
+
+### Fixed
+- Bound `verifyMessage` input before decoding and bound the amount text the
+  conversions read.
+- Multichain: fail closed on invalid core provider inputs (#304);
+  `@demosnetwork/demos-native` validates RPC responses and honours
+  `AbortSignal` (#302).
+- websdk: stop unsafe chain ids, unbounded reads and cast error envelopes
+  (#289); sequence the auto-nonce across value-moving builders (#288).
+- Surface storage, IM and OAuth outages instead of empty success (#291);
+  fail closed on ZK secrets, encrypted keys and notary HTTP (#290); reject
+  bare-hash decrypts and failed broadcasts (#287).
+
+### Security
+- Gate npm publish on the offline tests (#286); remove committed credentials
+  and restore the secrets scan (#285, #299); bump `ws` past the DoS CVE (#347).
+
+## 4.0.26
+
+### Added
+- Pre-bundled browser builds under the `browser` export condition.
+- Finality and storage proof reads on `@demosnetwork/demos-native` and the
+  websdk `Demos` (nodes from v1.0.0-rc.14) (#209, #210).
+
+### Changed
+- Canonical JSON NFC-normalises string values (CF-1) (#163).
+- L2PS messaging: sign the subnet into the register proof; idempotent resend
+  for failed channel sends; guard overlapping outbound deliveries.
+- Raise the `node-forge` runtime dependency to the patched 1.4.4.
+
+### Fixed
+- Multichain: use the requested EVM network in the CoinFinder lookup (#228);
+  match EVM token-pair addresses case-insensitively (#264); encode Solana
+  transfers as exact lamports; preserve XRPL status after a retry (#218).
+
+## 4.0.25
+
+### Added
+- websdk: export the contract ABI, options and call-result types (#258).
+- TonCenter API-key support (#81); route storage txs through the wallet
+  extension via `StorageProgramProvider` (#83).
+
+### Fixed
+- DemosWork: keep editable after serialization (#215); preserve the saved order
+  on import (#250); whole-step `base_output` reference (#252); preserve operand
+  references in conditional operations (#254).
+- websdk: read the network rules before reserving an auto-nonce; refuse to sign
+  when the node never reported its rules.
+- NEAR `verifyMessage` undefined `ed25519Key` (#78); reject failed RPC results
+  in the escrow read helpers (#268); return the documented missing-contract
+  code from `EvmCoinFinder` (#266).
+
+## 4.0.24
+
+### Added
+- Signed reference block: `sign()` writes the connected node's chain height to
+  `content.reference_block` before hashing.
+
+### Fixed
+- L2PS: verify the decrypted transaction's signature in `decryptTx` (#924);
+  refuse an invalid `chainId`; try the domain-bound preimage first when a
+  `chainId` is given.
+- `demos.run.*` caps and reports the node's charged native send fee (#174).
+
+## 4.0.23
+
+### Added
+- Staking: NFT validator gating behind the `nftValidatorGating` fork; one-call
+  stake forwards the NFT proof; one-call challenge.
+- Identity: Twitter TLSN links and local refusal under `keylessWeb2Identity`.
+
+### Fixed
+- Identity: check `keylessWeb2Identity` before lookups and in legacy mode.
+
+## 4.0.22
+
+### Added
+- L2PS settlement v1: `buildSettledL2PSTransfer` (Poseidon commitment +
+  ed25519 signature), signed under settlement domain v2, with the per-subnet
+  L2PS nonce; refuse a subnet uid past 128 characters.
+- TLSNotary: launch flow for `tlsnVerified` networks; body-bound
+  `requestTLSNproxy`; parse interim 1xx response blocks before choosing reveal
+  ranges; export `TLSN_ATTESTATION_MAX_AGE_SECONDS`.
+
+### Changed
+- Keep seeds and private keys out of serialisation and logs.
+- `Hashing.sha256` hashes strings as UTF-8; recompute the L2PS inner tx hash
+  from decrypted content (#924).
+- One documented mnemonic path; deprecate the other restore paths.
+
+### Fixed
+- Refuse an invalid BIP-39 phrase in `connectWallet` (#175).
+- Bound each native-client RPC request with a deadline and a response-size cap;
+  refuse a transfer when the fork state cannot be read.
+
+## 4.0.21
+
+### Added
+- L2PS settlement commitment, signature and settled-transfer builder; keep the
+  receiver and amount size out of the outer encrypted tx.
+- Identity: require the bound web2 claim and gate TLSN links behind legacy;
+  sign cross-chain identity proofs over `demos-xm:v1`; carry the Human Passport
+  claim in the identity assign.
+- ZK: prove identity attestations under the node's fixed context.
+
+### Fixed
+- L2PS: refuse a given settlement fee below the native transfer fee.
+
+## 4.0.20
+
+### Fixed
+- ZK: verify artifact digests with noble sha256 when WebCrypto is missing;
+  reduce identity circuit inputs to the field; prove identity with the
+  ceremony's final keys, on Node and Bun.
+
+## 4.0.19
+
+### Added
+- Identities: optional `userId` on web2 and TLSN unlink and on
+  `run.attest.removeTlsn`.
+
+### Fixed
+- Identities: refuse a numeric `userId` past the safe integer range.
+- Storage: emit GCR edits for granular storage operations.
+
+## 4.0.18
+
+### Changed
+- `@demosnetwork/demos-native` signs with `node:crypto` Ed25519 and drops
+  `node-forge`; published under the `@demosnetwork/demos-native` name.
+
+### Fixed
+- Correct the nonce contract and cover the DAHR lag (#118).
+
+## 4.0.18 – 4.0.32 — detailed release notes
+
+> Expanded notes for the released 4.0.18–4.0.32 line. The per-version summaries
+> above say which release each change first shipped in; the entries below give
+> the full behaviour and upgrade detail.
+
 ### Breaking
 - L2PS messaging clients (`L2PSMessagingPeer` and `@demosnetwork/demos-native`)
   require the node's `hello` to be signed by the node key it names. Each
