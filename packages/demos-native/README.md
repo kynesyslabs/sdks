@@ -87,6 +87,11 @@ connection lifecycle operations. It transports caller-provided ciphertext as
 opaque bytes and does not define a DACS channel signature or transcript
 encryption format.
 
+`demos.signMessage(message, options?)` signs `l2ps-im:` proofs and ordinary
+UTF-8 strings as raw bytes, but refuses transaction signing preimages (a bare
+64-hex hash, `demos-tx:v1:...` or `demos-l2ps:v1:...`) and `l2ps-settlement:`
+authorizations unless the caller passes `{ raw: true }` explicitly.
+
 ## Release gates
 
 The package is released only when a clean packed consumer passes

@@ -134,6 +134,26 @@ function with0x(bytes: Uint8Array): string {
   return `0x${Buffer.from(bytes).toString("hex")}`;
 }
 
+const BARE_TX_HASH = /^[0-9a-fA-F]{64}$/;
+const BARE_PROTOCOL_PREFIXES = [
+  "demos-tx:v1:",
+  "demos-l2ps:v1:",
+  "l2ps-settlement:",
+];
+
+/**
+ * Whether a bare signature over `message` would be a Demos transaction
+ * signature or an L2PS settlement authorization. Unlike the full SDK, this
+ * client signs `l2ps-im:` proofs through `signMessage` for `L2PSMessagingPeer`,
+ * so that prefix is not refused here.
+ */
+function isProtocolSigningPreimage(message: string): boolean {
+  return (
+    BARE_TX_HASH.test(message) ||
+    BARE_PROTOCOL_PREFIXES.some((prefix) => message.startsWith(prefix))
+  );
+}
+
 function failureEnvelope(error: unknown): RpcResponse {
   return { result: 500, response: error, require_reply: false, extra: null };
 }
@@ -879,10 +899,24 @@ export class Demos {
     return this.crypto.address;
   }
 
-  /** Sign an exact UTF-8 protocol proof and return raw lowercase-hex Ed25519. */
-  async signMessage(message: string): Promise<string> {
+  /**
+   * Sign an exact UTF-8 protocol proof and return raw lowercase-hex Ed25519.
+   * Refuses transaction signing preimages and L2PS settlement authorizations
+   * unless `raw: true` is passed explicitly.
+   */
+  async signMessage(
+    message: string,
+    options?: { raw?: boolean },
+  ): Promise<string> {
     if (typeof message !== "string" || message.length === 0) {
       throw new TypeError("Message to sign must be a non-empty string");
+    }
+    if (options?.raw !== true && isProtocolSigningPreimage(message)) {
+      throw new Error(
+        "Refusing to sign a message that is a transaction's signing preimage or another protocol message: " +
+          "the signature would authorize what that message says. " +
+          "Pass { raw: true } only for a protocol message you built.",
+      );
     }
     const signed = await this.crypto.sign(
       "ed25519",
