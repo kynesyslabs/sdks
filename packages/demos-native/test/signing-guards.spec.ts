@@ -127,6 +127,18 @@ describe("demos-native transaction signature domain and chain pin", () => {
     }, domainInfo(7));
   });
 
+  it("reads the chain again on a reconnect to the same URL", async () => {
+    let chainId = 7;
+    await withNode(() => undefined, async (url) => {
+      const demos = await wallet(url, { expectedChainId: 7 });
+      await expect(demos.transfer(OTHER, 5n)).resolves.toBeDefined();
+      chainId = 8;
+      await demos.connect(url, { expectedChainId: 8 });
+      const tx = await demos.transfer(OTHER, 5n);
+      expect(await signedOver(demos, tx, `demos-tx:v1:8:${tx.hash}`)).toBe(true);
+    }, () => domainInfo(chainId)());
+  });
+
   it("refuses a pinned client when the node says the fork is inactive", async () => {
     await withNode(() => undefined, async (url) => {
       const demos = await wallet(url, { expectedChainId: 7 });
@@ -378,6 +390,14 @@ describe("demos-native transport", () => {
       expect(seen.filter((rpc) => rpc.method === "execute")).toHaveLength(1);
       await expect(demos.getAddressNonce(demos.getAddress())).resolves.toBe(3);
       expect(reads).toBe(2);
+    });
+  });
+
+  it("sends a node call that is not a known read once on 503", async () => {
+    await withNode((rpc) => (rpc.message === "requestTLSNproxy" ? { status: 503, body: {} } : undefined), async (url, seen) => {
+      const demos = await wallet(url);
+      await demos.nodeCall("requestTLSNproxy", { targetUrl: "https://example.org" });
+      expect(seen.filter((rpc) => rpc.message === "requestTLSNproxy")).toHaveLength(1);
     });
   });
 });

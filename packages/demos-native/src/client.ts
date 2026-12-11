@@ -62,6 +62,23 @@ const KNOWN_FORKS = ["osDenomination", "signatureDomain"] as const;
 // The node refuses these unless they are addressed to their sender.
 const REFLEXIVE_TYPES = new Set(["identity", "crosschainOperation", "web2Request", "nativeBridge"]);
 const RETRYABLE_STATUS = new Set([502, 503, 504]);
+// Node calls that only read, so a resend after a lost reply changes
+// nothing. Any other message, the node's TLSN proxy request among them,
+// may act and charge on each delivery, so it is sent once.
+const READ_ONLY_NODE_CALLS = new Set([
+  "getAddressInfo", "getAddressNonce", "getBlockByNumber", "getBlockSegment",
+  "getChainIdentity", "getFinalizedHead", "getLastBlockNumber", "getNetworkInfo",
+  "getNetworkParameters", "getStorageProgram", "getStorageProgramLimits",
+  "getStorageProof", "getTransactionHistory", "getTransactionProof",
+  "getTransactionStatus", "getTxByHash", "getValidatorSet", "searchStoragePrograms",
+]);
+
+function isReadOnlyRequest(request: RpcRequest): boolean {
+  if (request.method !== "nodeCall" || !Array.isArray(request.params)) return false;
+  const first: unknown = request.params[0];
+  return isRecord(first) && typeof first.message === "string" &&
+    READ_ONLY_NODE_CALLS.has(first.message);
+}
 // Node's fetch (undici) fails a request after 300 s without headers, as a
 // retryable error, so a longer deadline would never fire.
 const MAX_RPC_TIMEOUT_MS = 300_000;
@@ -943,12 +960,12 @@ export class Demos {
       this.rpcMaxResponseBytes,
     );
     if (!response.ok) throw new Error(`Demos RPC failed with HTTP ${response.status}`);
-    if (this.rpcUrl !== rpcUrl) {
-      this.networkInfo = null;
-      this.networkInfoRpc = null;
-      this.networkInfoAt = 0;
-      this.networkFailureAt = 0;
-    }
+    // Every connect reads the chain again: the node behind the same URL may
+    // now serve another chain, and the new pin must be checked against it.
+    this.networkInfo = null;
+    this.networkInfoRpc = null;
+    this.networkInfoAt = 0;
+    this.networkFailureAt = 0;
     this.rpcUrl = rpcUrl;
     this.connected = true;
     // The pin belongs to this connection: a connect without one clears it.
@@ -1027,10 +1044,10 @@ export class Demos {
       "Content-Type": "application/json",
       ...(authenticated ? await this.authHeaders() : {}),
     };
-    // Only read-only node calls are resent. Any other call may have been acted
-    // on before its reply was lost, and a resent broadcast or proxy request
+    // Only known reads are resent. Any other call may have been acted on
+    // before its reply was lost, and a resent broadcast or proxy request
     // could take effect twice.
-    const attempts = request.method === "nodeCall" ? 4 : 1;
+    const attempts = isReadOnlyRequest(request) ? 4 : 1;
     let lastError: unknown;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       throwIfAborted(signal);
