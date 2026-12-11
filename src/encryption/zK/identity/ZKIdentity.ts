@@ -11,7 +11,10 @@
 
 import * as CommitmentService from './CommitmentService'
 import * as ProofGenerator from './ProofGenerator'
-import { ZK_ATTESTATION_CONTEXT } from './attestationContext'
+import {
+    ZK_ATTESTATION_CONTEXT,
+    attestationContextSignal,
+} from './attestationContext'
 import { hideSecretFields, INSPECT_CUSTOM, redactedInspect } from '../../secretFields'
 
 export interface IdentityCommitmentPayload {
@@ -50,6 +53,19 @@ function isPathIndices(value: unknown): value is number[] {
         Array.isArray(value) &&
         value.every(index => typeof index === 'number' && Number.isInteger(index))
     )
+}
+
+function parsePublicSignal(value: unknown): bigint {
+    if (typeof value === 'bigint') {
+        return value
+    }
+    if (typeof value === 'number' && Number.isInteger(value)) {
+        return BigInt(value)
+    }
+    if (typeof value === 'string' && /^\d+$/.test(value)) {
+        return BigInt(value)
+    }
+    throw new Error('Identity circuit public signals must be decimal integers')
 }
 
 /**
@@ -285,6 +301,22 @@ export class ZKIdentity {
                 merkleProof,
                 merkleRoot,
             )
+
+        // Circuit public signals are [nullifier, context, merkle_root]: the
+        // output first, then public inputs in declaration order. Refuse a
+        // prover result that does not prove the nullifier we just pre-checked
+        // and the context we asked for.
+        if (!Array.isArray(publicSignals) || publicSignals.length !== 3) {
+            throw new Error('Unexpected public signals from identity circuit')
+        }
+        if (parsePublicSignal(publicSignals[0]) !== BigInt(nullifier)) {
+            throw new Error(
+                'Circuit nullifier does not match the locally computed nullifier',
+            )
+        }
+        if (parsePublicSignal(publicSignals[1]) !== BigInt(attestationContextSignal(context))) {
+            throw new Error('Circuit context does not match the requested context')
+        }
 
         // 6. Create attestation payload
         const payload: IdentityAttestationPayload = {
