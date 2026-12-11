@@ -29,6 +29,7 @@ import type {
     HelloFrame,
 } from "./l2ps_types"
 import { historyProofMessage, registerProofMessage } from "./proofs"
+import { messagingServerUrl } from "./serverUrl"
 
 const HEX_KEY = /^(?:0x|0X)?[0-9a-fA-F]{64,256}$/
 const SESSION = /^[0-9a-f]{64}$/
@@ -60,9 +61,17 @@ function l2psUid(value: string): string {
     return uid
 }
 
-function isLoopbackHostname(hostname: string): boolean {
-    return hostname === "localhost" || hostname === "[::1]" ||
-        /^127(?:\.\d{1,3}){3}$/.test(hostname)
+// A signature as the node takes it: hex, optionally 0x-prefixed. Long
+// enough for post-quantum signatures.
+const SIGNATURE = /^(?:0x)?[0-9a-fA-F]{2,}$/
+const MAX_SIGNATURE = 65_536
+
+async function signProof(signFn: L2PSMessagingConfig["signFn"], message: string): Promise<string> {
+    const proof = await signFn(message)
+    if (typeof proof !== "string" || proof.length > MAX_SIGNATURE || !SIGNATURE.test(proof)) {
+        throw new TypeError("signFn must return a hex signature string")
+    }
+    return proof
 }
 
 // ─── Config & Handler Types ──────────────────────────────────────
@@ -156,19 +165,13 @@ export class L2PSMessagingPeer {
     private isReconnecting = false
 
     constructor(config: L2PSMessagingConfig) {
-        const parsed = new URL(canonicalString(config.serverUrl, "serverUrl"))
-        if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
-            throw new TypeError("serverUrl must use ws: or wss:")
-        }
-        if (parsed.protocol === "ws:" && !isLoopbackHostname(parsed.hostname)) {
-            throw new TypeError("remote L2PS servers must use authenticated wss:")
-        }
+        const serverUrl = messagingServerUrl(canonicalString(config.serverUrl, "serverUrl"))
         if (typeof config.publicKey !== "string" || !HEX_KEY.test(config.publicKey)) {
             throw new TypeError("publicKey must be a hex string of 64-256 characters, optionally prefixed with 0x or 0X")
         }
         this.config = {
             ...config,
-            serverUrl: parsed.href,
+            serverUrl,
             l2psUid: l2psUid(config.l2psUid),
         }
     }
@@ -309,7 +312,7 @@ export class L2PSMessagingPeer {
         if (!hello) throw new Error("Not registered. Call connect() first.")
         const timestamp = Date.now()
         const proofString = historyProofMessage(hello.nodeKey, hello.session, this.config.l2psUid, peerKey, timestamp)
-        const proof = await this.config.signFn(proofString)
+        const proof = await signProof(this.config.signFn, proofString)
 
         const requestId = this.generateRequestId()
         this.sendFrame({
@@ -544,7 +547,7 @@ export class L2PSMessagingPeer {
         }
         const timestamp = Date.now()
         const proofString = registerProofMessage(nodeKey, session, this.config.l2psUid, this.config.publicKey, timestamp)
-        const proof = await this.config.signFn(proofString)
+        const proof = await signProof(this.config.signFn, proofString)
 
         const requestId = this.generateRequestId()
         this.sendFrame({

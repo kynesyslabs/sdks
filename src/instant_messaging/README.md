@@ -46,7 +46,7 @@ import { MessagingPeer } from "./path/to/instant_messaging"
 
 // Create a peer instance
 const peer = new MessagingPeer({
-    serverUrl: "ws://your-signaling-server:3000",
+    serverUrl: "wss://your-signaling-server",
     clientId: "your-unique-id",
     publicKey: yourPublicKey, // Your ml-kem public key
 })
@@ -166,7 +166,7 @@ import { MessagingPeer } from "./path/to/instant_messaging"
 
 // Create a peer instance
 const peer = new MessagingPeer({
-    serverUrl: "ws://your-signaling-server:3000",
+    serverUrl: "wss://your-signaling-server",
     clientId: "your-unique-id",
     publicKey: yourPublicKey, // Your ml-kem public key
 })

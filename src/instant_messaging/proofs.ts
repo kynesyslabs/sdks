@@ -10,6 +10,22 @@
 
 export const PROOF_DOMAIN = "l2ps-im:v2"
 
+/**
+ * Fields are joined with ':', so one holding ':' could make two different
+ * proofs the same string: every field is refused if it has one.
+ */
+function fields(values: string[], timestamp: number): string {
+    for (const value of values) {
+        if (typeof value !== "string" || value.length === 0 || value.includes(":")) {
+            throw new TypeError("proof fields must be non-empty strings without ':'")
+        }
+    }
+    if (!Number.isSafeInteger(timestamp) || timestamp < 0) {
+        throw new TypeError("proof timestamp must be a non-negative integer")
+    }
+    return [...values, String(timestamp)].join(":")
+}
+
 export function registerProofMessage(
     nodeKey: string,
     session: string,
@@ -17,7 +33,7 @@ export function registerProofMessage(
     publicKey: string,
     timestamp: number,
 ): string {
-    return `${PROOF_DOMAIN}:register:${nodeKey}:${session}:${l2psUid}:${publicKey}:${timestamp}`
+    return `${PROOF_DOMAIN}:register:${fields([nodeKey, session, l2psUid, publicKey], timestamp)}`
 }
 
 export function historyProofMessage(
@@ -27,5 +43,5 @@ export function historyProofMessage(
     peerKey: string,
     timestamp: number,
 ): string {
-    return `${PROOF_DOMAIN}:history:${nodeKey}:${session}:${l2psUid}:${peerKey}:${timestamp}`
+    return `${PROOF_DOMAIN}:history:${fields([nodeKey, session, l2psUid, peerKey], timestamp)}`
 }

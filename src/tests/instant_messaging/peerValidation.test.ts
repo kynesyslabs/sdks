@@ -48,17 +48,12 @@ afterEach(() => {
 })
 
 describe("L2PSMessagingPeer config and proof-field validation", () => {
-    it("documents the proof collision when ':' splits the uid/key boundary", () => {
+    it("builds no proof whose ':' could move the uid/key boundary", () => {
         const ts = Date.now()
-        expect(registerProofMessage(NODE, SESSION, "subnet", "a:bc", ts)).toBe(
-            registerProofMessage(NODE, SESSION, "subnet:a", "bc", ts),
-        )
-        expect(registerProofMessage(NODE, SESSION, "subnet", `${KEY}:tail`, ts)).toBe(
-            registerProofMessage(NODE, SESSION, `subnet:${KEY}`, "tail", ts),
-        )
-        expect(historyProofMessage(NODE, SESSION, "subnet", "a:bc", ts)).toBe(
-            historyProofMessage(NODE, SESSION, "subnet:a", "bc", ts),
-        )
+        expect(() => registerProofMessage(NODE, SESSION, "subnet", "a:bc", ts)).toThrow("without ':'")
+        expect(() => registerProofMessage(NODE, SESSION, "subnet:a", "bc", ts)).toThrow("without ':'")
+        expect(() => registerProofMessage(NODE, SESSION, `subnet:${KEY}`, "tail", ts)).toThrow("without ':'")
+        expect(() => historyProofMessage(NODE, SESSION, "subnet", "a:bc", ts)).toThrow("without ':'")
     })
 
     it("refuses non-TLS remote or malformed serverUrl at construction before opening a socket", () => {
@@ -239,5 +234,51 @@ describe("L2PSMessagingPeer config and proof-field validation", () => {
                 `l2ps-im:v2:history:${NODE}:${SESSION}:subnet_1:${PEER}:${frames[1].timestamp}`,
             ])
         }
+    })
+})
+
+describe("messaging proofs and transport", () => {
+    it("builds no proof string from a field holding ':' or a bad timestamp", () => {
+        const { registerProofMessage, historyProofMessage } = require("@/instant_messaging/proofs")
+        expect(() => registerProofMessage(NODE, SESSION, "a:b", KEY, 1)).toThrow("without ':'")
+        expect(() => historyProofMessage(NODE, SESSION, "subnet_1", `${KEY}:1`, 1)).toThrow("without ':'")
+        expect(() => registerProofMessage(NODE, SESSION, "subnet_1", KEY, 1.5)).toThrow("timestamp")
+        expect(registerProofMessage(NODE, SESSION, "subnet_1", KEY, 7)).toBe(
+            `l2ps-im:v2:register:${NODE}:${SESSION}:subnet_1:${KEY}:7`,
+        )
+    })
+
+    it("sends no history request when signFn returns something other than a hex signature", async () => {
+        for (const bad of ["sig", "", 42, null, { signature: "cd" }]) {
+            const frames: unknown[] = []
+            const peer = new L2PSMessagingPeer({
+                serverUrl: "ws://127.0.0.1:3006",
+                publicKey: KEY,
+                l2psUid: "subnet_1",
+                signFn: () => bad as never,
+            })
+            const internals = peer as unknown as {
+                sendFrame: (frame: unknown) => void
+                handleFrame: (frame: unknown) => void
+                _isRegistered: boolean
+            }
+            internals.sendFrame = frame => frames.push(frame)
+            internals.handleFrame({
+                type: "hello",
+                payload: { nodeKey: NODE, session: SESSION, proofDomain: "l2ps-im:v2" },
+                timestamp: 1,
+            })
+            internals._isRegistered = true
+            await expect(peer.history(KEY, {})).rejects.toThrow("hex signature")
+            expect(frames).toHaveLength(0)
+        }
+    })
+
+    it("refuses a remote plaintext server in the legacy MessagingPeer too", () => {
+        const { MessagingPeer } = require("@/instant_messaging")
+        const config = { clientId: "c", publicKey: new Uint8Array(32) }
+        expect(() => new MessagingPeer({ ...config, serverUrl: "ws://your-signaling-server:3000" })).toThrow("wss:")
+        expect(() => new MessagingPeer({ ...config, serverUrl: "ws://localhost:3005" })).not.toThrow()
+        expect(() => new MessagingPeer({ ...config, serverUrl: "wss://signal.example.org" })).not.toThrow()
     })
 })
