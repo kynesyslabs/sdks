@@ -66,11 +66,26 @@ export type ValidityResponse = RpcResponse<{
 }>;
 
 export interface NetworkInfo {
+  /** The network's id; transaction signatures carry it once `signatureDomain` is active. */
+  chainId?: number | null;
   forks?: {
     osDenomination?: { activated?: boolean; [key: string]: unknown };
+    signatureDomain?: { activated?: boolean; [key: string]: unknown };
     [key: string]: unknown;
   };
   [key: string]: unknown;
+}
+
+/** Options of `Demos.connect`. */
+export interface ConnectOptions {
+  /**
+   * When set, signing refuses unless the node reports this chain id with
+   * `signatureDomain` active. A non-negative safe integer. A connect without
+   * it clears an earlier pin.
+   */
+  expectedChainId?: number;
+  /** Aborts the liveness probe; the client then stays disconnected. */
+  signal?: AbortSignal;
 }
 
 export interface AddressInfo {

@@ -20,6 +20,7 @@ export type {
 export {
   STORAGE_PROGRAM_CONSTANTS,
   StorageProgram,
+  StorageProgramQueryError,
 } from "./storage.js";
 export type {
   StorageAclMode,

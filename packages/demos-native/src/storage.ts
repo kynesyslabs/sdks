@@ -57,13 +57,46 @@ export const STORAGE_PROGRAM_CONSTANTS = Object.freeze({
   MAX_JSON_NESTING_DEPTH: 64,
 });
 
-/** Send a public Storage Program node call and preserve its result envelope. */
+/**
+ * A Storage Program read the node did not answer with result 200. Only a 200
+ * answer with an empty body (or HTTP 404) is a confirmed miss; a refusal such
+ * as 403 or a 500 must not look like "not found".
+ */
+export class StorageProgramQueryError extends Error {
+  /** The node's result code. */
+  readonly result: number;
+
+  constructor(message: string, result: number) {
+    super(`Storage program ${message} failed with result ${result}`);
+    this.name = "StorageProgramQueryError";
+    this.result = result;
+  }
+}
+
+/**
+ * Send a public Storage Program node call and preserve its result envelope.
+ * Returns `null` on HTTP 404, the node's not-found, when `notFoundOk` is set.
+ */
+async function nodeCall(
+  rpcUrl: string,
+  message: string,
+  data: Record<string, unknown>,
+  signal: AbortSignal | undefined,
+  notFoundOk: true,
+): Promise<RpcResponse | null>;
 async function nodeCall(
   rpcUrl: string,
   message: string,
   data: Record<string, unknown>,
   signal?: AbortSignal,
-): Promise<RpcResponse> {
+): Promise<RpcResponse>;
+async function nodeCall(
+  rpcUrl: string,
+  message: string,
+  data: Record<string, unknown>,
+  signal?: AbortSignal,
+  notFoundOk = false,
+): Promise<RpcResponse | null> {
   const { response, text } = await fetchBounded(
     rpcUrl,
     {
@@ -79,6 +112,7 @@ async function nodeCall(
     DEFAULT_RPC_TIMEOUT_MS,
     DEFAULT_RPC_MAX_RESPONSE_BYTES,
   );
+  if (notFoundOk && response.status === 404) return null;
   if (!response.ok) {
     throw new Error(`Demos storage RPC failed with HTTP ${response.status}`);
   }
@@ -170,7 +204,11 @@ export class StorageProgram {
     return { mode: "owner" };
   }
 
-  /** Read a Storage Program by its native address, or `null` when absent. */
+  /**
+   * Read a Storage Program by its native address, or `null` when the node
+   * confirms it absent. Throws `StorageProgramQueryError` on any other
+   * result, e.g. 403 for a program the requester may not read.
+   */
   static async getByAddress(
     rpcUrl: string,
     storageAddress: string,
@@ -182,17 +220,23 @@ export class StorageProgram {
       "getStorageProgram",
       { storageAddress, requesterAddress: identity },
       signal,
+      true,
     );
-    if (result.result !== 200 || result.response === null || result.response === undefined) {
-      return null;
+    if (result === null) return null;
+    if (result.result !== 200) {
+      throw new StorageProgramQueryError("getStorageProgram", result.result);
     }
+    if (result.response === null || result.response === undefined) return null;
     if (!isStorageProgramResponse(result.response)) {
       throw new TypeError("Demos storage RPC returned an invalid storage program");
     }
     return result.response;
   }
 
-  /** Search public Storage Program metadata by name. */
+  /**
+   * Search public Storage Program metadata by name. An empty list is the
+   * node's 200 answer; any other result throws `StorageProgramQueryError`.
+   */
   static async searchByName(
     rpcUrl: string,
     nameQuery: string,
@@ -218,9 +262,10 @@ export class StorageProgram {
       },
       options?.signal,
     );
-    if (result.result !== 200 || result.response === null || result.response === undefined) {
-      return [];
+    if (result.result !== 200) {
+      throw new StorageProgramQueryError("searchStoragePrograms", result.result);
     }
+    if (result.response === null || result.response === undefined) return [];
     if (!isStorageProgramList(result.response)) {
       throw new TypeError("Demos storage RPC returned an invalid storage program list");
     }

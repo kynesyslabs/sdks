@@ -104,7 +104,13 @@ export async function fetchBounded(
   let response: Response | undefined;
   try {
     throwIfAborted(caller);
-    response = await fetch(url, { ...init, signal: timeoutController.signal });
+    // A redirect would carry the body and the wallet-signed auth headers to a
+    // host the caller never chose, and its answer would be taken as the node's.
+    response = await fetch(url, {
+      ...init,
+      redirect: "error",
+      signal: timeoutController.signal,
+    });
     if (!readBody || !response.ok) {
       await response.body?.cancel().catch(() => {});
       return { response, text: "" };

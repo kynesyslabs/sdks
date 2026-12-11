@@ -28,11 +28,15 @@ import {
   STORAGE_PROGRAM_CONSTANTS,
   type StorageProgramPayload,
 } from "./storage.js";
+import { hideSecretFields, INSPECT_CUSTOM, redactedInspect } from "./secret-fields.js";
+import { assertChainId, txSignaturePreimage } from "./tx-signature.js";
+import { assertNoCredentialHeaders } from "./web2-headers.js";
 import type {
   AddressInfo,
   Amount,
   BlockSegment,
   ChainIdentity,
+  ConnectOptions,
   FinalizedHead,
   GcrEdit,
   NetworkInfo,
@@ -50,6 +54,13 @@ import type {
 
 const OS_PER_DEM = 1_000_000_000n;
 const FAILURE_CACHE_MS = 30_000;
+// How long a network-info answer is trusted while a fork this client branches
+// on is missing or not yet active: that is only true of the height it was
+// read at, so caching it until reconnect would miss the activation.
+const PENDING_FORK_CACHE_MS = 30_000;
+const KNOWN_FORKS = ["osDenomination", "signatureDomain"] as const;
+// The node refuses these unless they are addressed to their sender.
+const REFLEXIVE_TYPES = new Set(["identity", "crosschainOperation", "web2Request", "nativeBridge"]);
 const RETRYABLE_STATUS = new Set([502, 503, 504]);
 // Node's fetch (undici) fails a request after 300 s without headers, as a
 // retryable error, so a longer deadline would never fire.
@@ -152,6 +163,20 @@ function isProtocolSigningPreimage(message: string): boolean {
     BARE_TX_HASH.test(message) ||
     BARE_PROTOCOL_PREFIXES.some((prefix) => message.startsWith(prefix))
   );
+}
+
+/** Throws unless an explicit nonce is a non-negative safe integer. */
+function assertValidNonce(nonce: unknown): number {
+  if (!Number.isSafeInteger(nonce) || (nonce as number) < 0) {
+    throw new TypeError(`Invalid nonce: expected a non-negative integer, got ${String(nonce)}`);
+  }
+  return nonce as number;
+}
+
+/** Whether the second `connect` argument is the legacy bare `AbortSignal`. */
+function isAbortSignal(value: unknown): value is AbortSignal {
+  return isRecord(value) && typeof value.aborted === "boolean" &&
+    typeof value.addEventListener === "function";
 }
 
 function failureEnvelope(error: unknown): RpcResponse {
@@ -471,6 +496,18 @@ function deriveKeyPair(secret: string | Uint8Array): KeyPair {
 class Ed25519Authority {
   private keyPair: KeyPair | null = null;
 
+  constructor() {
+    hideSecretFields(this, ["keyPair"]);
+  }
+
+  toJSON(): Record<string, unknown> {
+    return { algorithm: "ed25519", connected: this.connected };
+  }
+
+  [INSPECT_CUSTOM](): string {
+    return redactedInspect("Ed25519Authority", this.toJSON());
+  }
+
   connect(secret: string | Uint8Array): void {
     this.keyPair = deriveKeyPair(secret);
   }
@@ -620,6 +657,8 @@ export class Web2Proxy {
     method: string;
     options?: Web2StartOptions;
   }): Promise<Record<string, unknown>> {
+    assertNoCredentialHeaders(input.options?.headers);
+    if (input.options?.nonce !== undefined) assertValidNonce(input.options.nonce);
     const parsed = new URL(input.url.trim());
     if (!new Set(["http:", "https:"]).has(parsed.protocol)) {
       throw new Error("Only http(s) DAHR target URLs are allowed");
@@ -748,7 +787,9 @@ export class Demos {
   private rpcUrl: string | null = null;
   private networkInfo: NetworkInfo | null = null;
   private networkInfoRpc: string | null = null;
+  private networkInfoAt = 0;
   private networkFailureAt = 0;
+  private expectedChainId: number | undefined;
   private readonly rpcTimeoutMs: number;
   private readonly rpcMaxResponseBytes: number;
 
@@ -771,6 +812,21 @@ export class Demos {
     return this.crypto.connected;
   }
 
+  /** A summary without key material or the RPC URL, which can carry an API key. */
+  toJSON(): Record<string, unknown> {
+    return {
+      algorithm: this.algorithm,
+      connected: this.connected,
+      walletConnected: this.walletConnected,
+      ...(this.walletConnected ? { address: this.getAddress() } : {}),
+      ...(this.expectedChainId !== undefined ? { expectedChainId: this.expectedChainId } : {}),
+    };
+  }
+
+  [INSPECT_CUSTOM](): string {
+    return redactedInspect("Demos", this.toJSON());
+  }
+
   /** Storage Program transaction signing and authenticated native reads. */
   readonly storagePrograms = {
     sign: async (
@@ -779,7 +835,7 @@ export class Demos {
     ): Promise<Transaction> => {
       if (!this.walletConnected) throw new Error("Wallet not connected");
       if (!payload.storageAddress) throw new Error("Storage address not found");
-      const nonce = options?.nonce ??
+      const nonce = options?.nonce !== undefined ? assertValidNonce(options.nonce) :
         (await this.getAddressNonce(this.getAddress())) + 1;
       const transaction = emptyTransaction();
       transaction.content.to = payload.storageAddress;
@@ -866,9 +922,19 @@ export class Demos {
 
   /**
    * Connect to an HTTP(S) Demos RPC after a successful liveness request.
-   * An aborted `signal` rejects with `AbortError` and leaves the client disconnected.
+   * `options.expectedChainId` pins the chain: signing then refuses unless the
+   * node reports that id with `signatureDomain` active. The second argument
+   * may also be a bare `AbortSignal`. An aborted signal rejects with
+   * `AbortError` and leaves the client disconnected.
    */
-  async connect(rpcUrl: string, signal?: AbortSignal): Promise<boolean> {
+  async connect(
+    rpcUrl: string,
+    options?: ConnectOptions | AbortSignal,
+  ): Promise<boolean> {
+    const { signal, expectedChainId } = isAbortSignal(options)
+      ? { signal: options, expectedChainId: undefined }
+      : { signal: options?.signal, expectedChainId: options?.expectedChainId };
+    if (expectedChainId !== undefined) assertChainId(expectedChainId, "expectedChainId");
     const { response } = await fetchBounded(
       rpcUrl,
       { signal },
@@ -880,10 +946,13 @@ export class Demos {
     if (this.rpcUrl !== rpcUrl) {
       this.networkInfo = null;
       this.networkInfoRpc = null;
+      this.networkInfoAt = 0;
       this.networkFailureAt = 0;
     }
     this.rpcUrl = rpcUrl;
     this.connected = true;
+    // The pin belongs to this connection: a connect without one clears it.
+    this.expectedChainId = expectedChainId;
     return true;
   }
 
@@ -958,8 +1027,12 @@ export class Demos {
       "Content-Type": "application/json",
       ...(authenticated ? await this.authHeaders() : {}),
     };
+    // Only read-only node calls are resent. Any other call may have been acted
+    // on before its reply was lost, and a resent broadcast or proxy request
+    // could take effect twice.
+    const attempts = request.method === "nodeCall" ? 4 : 1;
     let lastError: unknown;
-    for (let attempt = 0; attempt < 4; attempt += 1) {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
       throwIfAborted(signal);
       try {
         return await this.postOnce(rpc, headers, body, signal);
@@ -967,7 +1040,7 @@ export class Demos {
         if (signal?.aborted) throw abortError(signal);
         if (error instanceof NonRetryableRpcError || isAbortError(error)) throw error;
         lastError = error;
-        if (attempt === 3) break;
+        if (attempt === attempts - 1) break;
         await wait(250 * 2 ** attempt, signal);
       }
     }
@@ -1252,17 +1325,35 @@ export class Demos {
   }
 
   /**
-   * Read and cache the denomination-fork state for the connected RPC.
+   * Whether the cached answer still holds. A fork that has activated stays
+   * active, so an answer naming every fork this client branches on as active
+   * is kept until reconnect. One that omits such a fork or reports any fork
+   * as not yet active is re-read after `PENDING_FORK_CACHE_MS`.
+   */
+  private cachedNetworkInfoHolds(): boolean {
+    const forks = this.networkInfo?.forks;
+    if (!isRecord(forks)) return false;
+    const pending = KNOWN_FORKS.some((name) => {
+      const fork = forks[name];
+      return !isRecord(fork) || fork.activated !== true;
+    }) || Object.values(forks).some((fork) => isRecord(fork) && fork.activated === false);
+    return !pending || Date.now() - this.networkInfoAt < PENDING_FORK_CACHE_MS;
+  }
+
+  /**
+   * Read and cache the fork state and chain id for the connected RPC.
    * Returns `null` on an unavailable or invalid response; signing rejects it.
    */
   async getNetworkInfo(): Promise<NetworkInfo | null> {
     const rpc = this.requireRpc();
-    if (this.networkInfo && this.networkInfoRpc === rpc) return this.networkInfo;
+    if (this.networkInfo && this.networkInfoRpc === rpc && this.cachedNetworkInfoHolds()) {
+      return this.networkInfo;
+    }
     if (
       this.networkInfoRpc === rpc &&
       this.networkFailureAt > 0 &&
       Date.now() - this.networkFailureAt < FAILURE_CACHE_MS
-    ) return null;
+    ) return this.networkInfo;
     const observed = await this.nodeCall("getNetworkInfo");
     if (
       observed && typeof observed === "object" &&
@@ -1270,12 +1361,18 @@ export class Demos {
     ) {
       this.networkInfo = observed as NetworkInfo;
       this.networkInfoRpc = rpc;
+      this.networkInfoAt = Date.now();
       this.networkFailureAt = 0;
       return this.networkInfo;
     }
+    // A re-read that fails says nothing new about the forks: the last answer
+    // from this node is still the best there is, and dropping it would stop
+    // signing until the next successful read.
+    const stale = this.networkInfoRpc === rpc ? this.networkInfo : null;
     this.networkInfoRpc = rpc;
+    this.networkInfo = stale;
     this.networkFailureAt = Date.now();
-    return null;
+    return stale;
   }
 
   private async networkParameters(): Promise<Record<string, unknown> | null> {
@@ -1283,6 +1380,40 @@ export class Demos {
     return observed && typeof observed === "object"
       ? observed as Record<string, unknown>
       : null;
+  }
+
+  /**
+   * The chain id a transaction signature binds to, or `null` for the legacy
+   * bare-hash preimage while the node reports `signatureDomain` inactive.
+   * Refuses when the node reports a chain other than the pinned one, when a
+   * pin is set but the fork is inactive (the bare hash would be valid on any
+   * chain), and when the fork is active without a usable chain id.
+   */
+  private signingChainId(info: NetworkInfo): number | null {
+    const chainId = info.chainId;
+    if (this.expectedChainId !== undefined && chainId !== this.expectedChainId) {
+      throw new Error(
+        `The node reported chainId ${String(chainId)}, which does not match expectedChainId ` +
+          `${this.expectedChainId} pinned at connect; nothing was signed`,
+      );
+    }
+    const fork = info.forks?.signatureDomain;
+    if (!isRecord(fork) || fork.activated !== true) {
+      if (this.expectedChainId !== undefined) {
+        throw new Error(
+          "The node reports signatureDomain inactive, so a signature would not carry the " +
+            `expectedChainId ${this.expectedChainId} pinned at connect; nothing was signed`,
+        );
+      }
+      return null;
+    }
+    if (!Number.isSafeInteger(chainId) || (chainId as number) < 0) {
+      throw new Error(
+        `signatureDomain is active but the node reported chainId ${String(chainId)}, ` +
+          "which is not a non-negative integer; nothing was signed",
+      );
+    }
+    return chainId as number;
   }
 
   private applyFallbackFee(transaction: Transaction): void {
@@ -1310,13 +1441,14 @@ export class Demos {
    */
   async sign(transaction: Transaction): Promise<Transaction> {
     if (!this.walletConnected) throw new Error("Wallet not connected");
-    const activated = (await this.getNetworkInfo())?.forks?.osDenomination
-      ?.activated;
-    if (typeof activated !== "boolean") {
+    const info = await this.getNetworkInfo();
+    const activated = info?.forks?.osDenomination?.activated;
+    if (!info || typeof activated !== "boolean") {
       throw new TypeError(
         "Demos denomination-fork state is unavailable; refusing to sign",
       );
     }
+    const chainId = this.signingChainId(info);
     if (!transaction.content.timestamp) transaction.content.timestamp = Date.now();
     transaction.content.from = this.getAddress();
     transaction.content.from_ed25519_address ??= this.getAddress();
@@ -1330,6 +1462,15 @@ export class Demos {
       if (!/^0x[0-9a-f]{64}$/i.test(transaction.content.to)) {
         throw new Error(`Invalid To address: ${transaction.content.to}`);
       }
+    }
+    if (
+      REFLEXIVE_TYPES.has(transaction.content.type) &&
+      ensure0x(transaction.content.from_ed25519_address ?? "").toLowerCase() !==
+        transaction.content.to.toLowerCase()
+    ) {
+      throw new Error(
+        `A ${transaction.content.type} transaction must be addressed to its sender`,
+      );
     }
     transaction.content.gcr_edits = createGcrEdits(transaction);
     const parameters = await this.networkParameters();
@@ -1363,7 +1504,7 @@ export class Demos {
     transaction.content = JSON.parse(serialized) as TransactionContent;
     const signature = await this.crypto.sign(
       "ed25519",
-      new TextEncoder().encode(transaction.hash),
+      new TextEncoder().encode(txSignaturePreimage(transaction.hash, chainId)),
     );
     transaction.signature = { type: "ed25519", data: with0x(signature.signature) };
     return transaction;

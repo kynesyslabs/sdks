@@ -12,7 +12,9 @@ import { Identities } from "@demosnetwork/demos-native/identity-read";
 import { L2PSMessagingPeer } from "@demosnetwork/demos-native/messaging";
 
 const demos = new Demos();
-await demos.connect(process.env.DEMOS_RPC!);
+await demos.connect(process.env.DEMOS_RPC!, {
+  expectedChainId: Number(process.env.DEMOS_CHAIN_ID),
+});
 await demos.connectWallet(process.env.DEMOS_WALLET_MNEMONIC!);
 
 const signed = await demos.transfer(recipient, 1_000_000_000n);
@@ -60,6 +62,49 @@ shape of the answer. When the node refuses, they throw `NodeCallError` with the
 node's `result` code, its `reason` (for example `no_result_commitment` for a
 transaction whose result no block commits) and the response body. `nodeCall()`
 keeps returning only the response body.
+
+## Signing guards
+
+- **Chain binding.** Once the node reports the `signatureDomain` fork active,
+  a transaction signature covers `demos-tx:v1:<chainId>:<hash>` instead of the
+  bare hash, so it is valid on that chain only. Pass
+  `connect(rpc, { expectedChainId })` for any wallet that holds funds: signing
+  then refuses when the node reports another chain id, when it reports the
+  fork inactive (a bare-hash signature is valid on every chain without it), or
+  when the fork is active without a non-negative integer chain id. A connect
+  without `expectedChainId` clears an earlier pin. The second argument of
+  `connect` may still be a bare `AbortSignal`. Every transaction this package
+  signs (`transfer`, `sign`, `storagePrograms.sign`, the DAHR anchor) goes
+  through this check.
+- **Fork state refresh.** `getNetworkInfo()` keeps an answer naming
+  `osDenomination` and `signatureDomain` active until reconnect. An answer
+  that omits either or reports any fork not yet active is read again after
+  30 s, so a long-lived client follows a fork activation. A failed re-read
+  keeps the last answer.
+- **Reflexive transactions.** `identity`, `web2Request`, `crosschainOperation`
+  and `nativeBridge` transactions must be addressed to their sender; `sign()`
+  refuses any other.
+- **Key material.** The wallet key is held in a non-enumerable field, and
+  `Demos` and `demos.crypto` serialise (`JSON.stringify`, `util.inspect`,
+  `console.log`) as a summary without it. `crypto.getIdentity()` still returns
+  the key pair on request.
+- **DAHR headers.** `startProxy` refuses `Authorization`,
+  `Proxy-Authorization`, `X-Api-Key`, `Api-Key`, `X-Auth-Token`,
+  `X-Access-Token`, `X-Authorization`, `X-Session-Token`, `Cookie` and
+  `Set-Cookie` in `options.headers` (any case) before anything is sent: the
+  request is signed into a public transaction. Pass credentials through
+  `options.authorization`. An explicit `options.nonce` of `startProxy` or
+  `storagePrograms.sign` must be a non-negative safe integer.
+- **Transport.** RPC requests do not follow redirects: a redirect fails the
+  request, so a signed transaction and the wallet's auth headers never reach
+  a host the caller did not choose. Only read-only `nodeCall` requests are
+  retried (up to 4 attempts on HTTP 502, 503, 504 or a network error); a
+  broadcast, confirmation, DAHR request or other call is sent once.
+- **Storage queries.** `StorageProgram.getByAddress()` returns `null` only when
+  the node confirms the program absent (result 200 with no body, or HTTP 404),
+  and `searchByName()` returns `[]` only for a 200 answer. Any other result,
+  such as 403 for a program the requester may not read, throws
+  `StorageProgramQueryError` with the node's `result` code.
 
 Amounts passed to `transfer()` are OS `bigint` values (1 DEM = 10^9 OS).
 Transactions retain the current pre-/post-denomination-fork wire serializer and
