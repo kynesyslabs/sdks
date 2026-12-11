@@ -509,7 +509,7 @@ describe("L2PSMessagingPeer reliability", () => {
             serverUrl: "ws://127.0.0.1:9",
             publicKey: "ab".repeat(32),
             l2psUid: "net-1",
-            signFn: async () => "sig",
+            signFn: async () => "ab".repeat(64),
         })
     }
 

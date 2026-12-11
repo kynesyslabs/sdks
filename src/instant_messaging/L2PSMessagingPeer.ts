@@ -29,20 +29,57 @@ import type {
     HelloFrame,
 } from "./l2ps_types"
 import { historyProofMessage, registerProofMessage } from "./proofs"
+import { messagingServerUrl } from "./serverUrl"
 
-const HEX_KEY = /^(0x)?[0-9a-fA-F]{64,256}$/
+const HEX_KEY = /^(?:0x|0X)?[0-9a-fA-F]{64,256}$/
 const SESSION = /^[0-9a-f]{64}$/
+const MAX_STRING = 4_096
+const MAX_L2PS_UID = 512
 
 function canonicalKey(key: string): string {
     return (key.startsWith("0x") || key.startsWith("0X") ? key.slice(2) : key).toLowerCase()
 }
 
+function canonicalString(value: string, label: string, maximum = MAX_STRING): string {
+    if (
+        typeof value !== "string" ||
+        value.length === 0 ||
+        value.length > maximum ||
+        value.trim() !== value ||
+        value.normalize("NFC") !== value
+    ) {
+        throw new TypeError(`${label} must be a non-empty canonical string`)
+    }
+    return value
+}
+
+function l2psUid(value: string): string {
+    const uid = canonicalString(value, "l2psUid", MAX_L2PS_UID)
+    if (uid.includes(":")) {
+        throw new TypeError("l2psUid must not contain ':'")
+    }
+    return uid
+}
+
+// A signature as the node takes it: hex, optionally 0x-prefixed. Long
+// enough for post-quantum signatures.
+const SIGNATURE = /^(?:0x)?[0-9a-fA-F]{2,}$/
+const MAX_SIGNATURE = 65_536
+
+async function signProof(signFn: L2PSMessagingConfig["signFn"], message: string): Promise<string> {
+    const proof = await signFn(message)
+    if (typeof proof !== "string" || proof.length > MAX_SIGNATURE || !SIGNATURE.test(proof)) {
+        throw new TypeError("signFn must return a hex signature string")
+    }
+    return proof
+}
+
 // ─── Config & Handler Types ──────────────────────────────────────
 
 export interface L2PSMessagingConfig {
-    /** WebSocket URL of the L2PS messaging server (e.g. "ws://localhost:3006") */
+    /** WebSocket URL of the L2PS messaging server ("wss://..." or loopback "ws://localhost:3006") */
     serverUrl: string
-    /** Client's ed25519 public key (hex string, 64+ chars) */
+    /** Client's ed25519 public key (hex string, 64-256 chars, optional 0x/0X prefix; signed as given) */
     publicKey: string
     /** L2PS network UID to join */
     l2psUid: string
@@ -128,7 +165,15 @@ export class L2PSMessagingPeer {
     private isReconnecting = false
 
     constructor(config: L2PSMessagingConfig) {
-        this.config = config
+        const serverUrl = messagingServerUrl(canonicalString(config.serverUrl, "serverUrl"))
+        if (typeof config.publicKey !== "string" || !HEX_KEY.test(config.publicKey)) {
+            throw new TypeError("publicKey must be a hex string of 64-256 characters, optionally prefixed with 0x or 0X")
+        }
+        this.config = {
+            ...config,
+            serverUrl,
+            l2psUid: l2psUid(config.l2psUid),
+        }
     }
 
     // ─── Public Getters ──────────────────────────────────────────
@@ -259,12 +304,15 @@ export class L2PSMessagingPeer {
         options: { before?: number; limit?: number } = {},
     ): Promise<HistoryResponse["payload"]> {
         this.ensureRegistered()
+        if (typeof peerKey !== "string" || !HEX_KEY.test(peerKey)) {
+            throw new TypeError("peerKey must be a hex string of 64-256 characters, optionally prefixed with 0x or 0X")
+        }
 
         const hello = this.hello
         if (!hello) throw new Error("Not registered. Call connect() first.")
         const timestamp = Date.now()
         const proofString = historyProofMessage(hello.nodeKey, hello.session, this.config.l2psUid, peerKey, timestamp)
-        const proof = await this.config.signFn(proofString)
+        const proof = await signProof(this.config.signFn, proofString)
 
         const requestId = this.generateRequestId()
         this.sendFrame({
@@ -499,7 +547,7 @@ export class L2PSMessagingPeer {
         }
         const timestamp = Date.now()
         const proofString = registerProofMessage(nodeKey, session, this.config.l2psUid, this.config.publicKey, timestamp)
-        const proof = await this.config.signFn(proofString)
+        const proof = await signProof(this.config.signFn, proofString)
 
         const requestId = this.generateRequestId()
         this.sendFrame({

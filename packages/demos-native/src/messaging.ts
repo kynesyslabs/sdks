@@ -203,6 +203,14 @@ function publicKey(value: string, label: string): string {
   return value;
 }
 
+function l2psUid(value: string): string {
+  const uid = canonicalString(value, "l2psUid", MAX_L2PS_UID);
+  if (uid.includes(":")) {
+    throw new TypeError("l2psUid must not contain ':'");
+  }
+  return uid;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -371,7 +379,7 @@ export class L2PSMessagingPeer {
     }
     this.#serverUrl = parsed.href;
     this.#publicKey = publicKey(config.publicKey, "publicKey");
-    this.#l2psUid = canonicalString(config.l2psUid, "l2psUid", MAX_L2PS_UID);
+    this.#l2psUid = l2psUid(config.l2psUid);
     if (typeof config.signFn !== "function") {
       throw new TypeError("signFn must be a function");
     }

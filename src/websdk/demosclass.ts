@@ -1089,6 +1089,16 @@ export class Demos {
                     `sign: options.l2ps.chainId ${l2ps.chainId} does not match expectedChainId ${this._expectedChainId} pinned at connect. Nothing was signed.`,
                 )
             }
+            // A transaction that names its subnet is signed for that subnet
+            // only: a signature for another one would be valid where the
+            // transaction says it is not meant to go.
+            const named = (raw_tx.content?.data as unknown as [unknown, { l2ps_uid?: unknown }?] | undefined)?.[1]
+                ?.l2ps_uid
+            if (named !== undefined && named !== l2ps.uid) {
+                throw new Error(
+                    `sign: the transaction names subnet ${String(named)}, not options.l2ps.uid ${l2ps.uid}. Nothing was signed.`,
+                )
+            }
         }
         if (options?.nonce !== undefined) {
             raw_tx.content.nonce = assertValidNonce(options.nonce)

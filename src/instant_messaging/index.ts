@@ -93,11 +93,11 @@ export { PROOF_DOMAIN, registerProofMessage, historyProofMessage } from "./proof
  * Complete Example: Building a barebone messenger app and handling incoming messages
  * ```typescript
  * // In your application file (e.g., myMessenger.ts)
- * import { MessagingPeer } from './path/to/instant_messaging';
+import { MessagingPeer } from './path/to/instant_messaging';
  *
  * // Create a peer instance
  * const peer = new MessagingPeer({
- *   serverUrl: 'ws://your-signaling-server:3000',
+ *   serverUrl: 'wss://your-signaling-server',
  *   clientId: 'your-unique-id',
  *   publicKey: yourPublicKey, // Your ml-kem public key
  *   // Optional: reuse a connected Demos instance's identity for sign/encrypt/decrypt.
@@ -155,6 +155,7 @@ import {
     encryptedObject,
     UnifiedCrypto,
 } from "@/encryption/unifiedCrypto"
+import { messagingServerUrl } from "./serverUrl"
 import {
     serializeUint8Array,
     deserializeUint8Array,
@@ -241,7 +242,7 @@ export class MessagingPeer {
     private isReconnecting = false
 
     constructor(config: MessagingPeerConfig) {
-        this.config = config
+        this.config = { ...config, serverUrl: messagingServerUrl(config.serverUrl) }
         // Use the caller-supplied crypto (e.g. a connected Demos instance's
         // crypto) when provided, otherwise fall back to the global singleton.
         this.crypto = config.crypto ?? unifiedCrypto

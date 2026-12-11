@@ -8,7 +8,11 @@ import { generateAttestationNullifier } from "@/encryption/zK/identity/Commitmen
 
 const fullProve = jest.fn(async (inputs: Record<string, string>) => ({
     proof: { pi_a: ["1", "2", "1"], pi_b: [["1", "2"], ["3", "4"], ["1", "0"]], pi_c: ["1", "2", "1"] },
-    publicSignals: ["11", inputs.context, inputs.merkle_root],
+    publicSignals: [
+        poseidon3([BigInt(inputs.provider_id), BigInt(inputs.secret), BigInt(inputs.context)]).toString(),
+        inputs.context,
+        inputs.merkle_root,
+    ],
 }))
 jest.mock("@cryptkeeperzk/snarkjs", () => ({ groth16: { fullProve } }))
 jest.mock("@cryptkeeperzk/ffjavascript", () => ({ buildBn128: async () => ({}) }))

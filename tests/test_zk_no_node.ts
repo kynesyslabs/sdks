@@ -10,7 +10,7 @@
 
 import {
     generateCommitment,
-    generateNullifier,
+    generateAttestationNullifier,
     generateSecret,
 } from '../src/encryption/zK/identity/CommitmentService'
 
@@ -51,8 +51,8 @@ console.log(`  ✅ Different secret produces different commitment: ${commitment1
 // Test 4: Nullifier Generation (Deterministic)
 console.log('📋 Test 4: Nullifier Generation (Deterministic)')
 const context = 'dao_vote_123'
-const nullifier1 = generateNullifier(providerId, context)
-const nullifier2 = generateNullifier(providerId, context)
+const nullifier1 = generateAttestationNullifier(providerId, secret, context)
+const nullifier2 = generateAttestationNullifier(providerId, secret, context)
 console.log(`  Provider ID: ${providerId}`)
 console.log(`  Context: ${context}`)
 console.log(`  Nullifier 1: ${nullifier1}`)
@@ -61,9 +61,9 @@ console.log(`  ✅ Deterministic: ${nullifier1 === nullifier2}\n`)
 
 // Test 5: Nullifier Uniqueness Per Context
 console.log('📋 Test 5: Nullifier Uniqueness Per Context')
-const nullifier_vote1 = generateNullifier(providerId, 'dao_vote_1')
-const nullifier_vote2 = generateNullifier(providerId, 'dao_vote_2')
-const nullifier_vote3 = generateNullifier(providerId, 'dao_vote_3')
+const nullifier_vote1 = generateAttestationNullifier(providerId, secret, 'dao_vote_1')
+const nullifier_vote2 = generateAttestationNullifier(providerId, secret, 'dao_vote_2')
+const nullifier_vote3 = generateAttestationNullifier(providerId, secret, 'dao_vote_3')
 console.log(`  Vote 1 nullifier: ${nullifier_vote1}`)
 console.log(`  Vote 2 nullifier: ${nullifier_vote2}`)
 console.log(`  Vote 3 nullifier: ${nullifier_vote3}`)
@@ -76,7 +76,7 @@ console.log(`  ✅ Different contexts = different nullifiers: ${
 // Test 6: Commitment ≠ Nullifier
 console.log('📋 Test 6: Commitment ≠ Nullifier (Different Hash Inputs)')
 const commitment = generateCommitment(providerId, secret)
-const nullifier = generateNullifier(providerId, 'some_context')
+const nullifier = generateAttestationNullifier(providerId, secret, 'some_context')
 console.log(`  Commitment: ${commitment}`)
 console.log(`  Nullifier: ${nullifier}`)
 console.log(`  ✅ Commitment and nullifier are different: ${commitment !== nullifier}\n`)
@@ -84,7 +84,7 @@ console.log(`  ✅ Commitment and nullifier are different: ${commitment !== null
 // Test 7: Large Number Outputs
 console.log('📋 Test 7: Output Format Validation')
 const testCommitment = generateCommitment('test:123', 'test_secret')
-const testNullifier = generateNullifier('test:123', 'test_context')
+const testNullifier = generateAttestationNullifier('test:123', secret, 'test_context')
 const commitmentBigInt = BigInt(testCommitment)
 const nullifierBigInt = BigInt(testNullifier)
 console.log(`  Commitment is valid BigInt: ${commitmentBigInt > 0n}`)
@@ -98,9 +98,9 @@ const alice_id = 'github:alice_12345'
 const alice_secret = generateSecret()
 const alice_commitment = generateCommitment(alice_id, alice_secret)
 
-const dao1_nullifier = generateNullifier(alice_id, 'dao_vote_proposal_42')
-const dao2_nullifier = generateNullifier(alice_id, 'dao_vote_proposal_99')
-const dao3_nullifier = generateNullifier(alice_id, 'dao_vote_proposal_101')
+const dao1_nullifier = generateAttestationNullifier(alice_id, alice_secret, 'dao_vote_proposal_42')
+const dao2_nullifier = generateAttestationNullifier(alice_id, alice_secret, 'dao_vote_proposal_99')
+const dao3_nullifier = generateAttestationNullifier(alice_id, alice_secret, 'dao_vote_proposal_101')
 
 console.log(`  Alice's commitment (submitted once): ${alice_commitment.slice(0, 20)}...`)
 console.log(`  DAO 1 nullifier: ${dao1_nullifier.slice(0, 20)}...`)

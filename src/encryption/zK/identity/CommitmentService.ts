@@ -62,28 +62,18 @@ export function generateAttestationNullifier(
 }
 
 /**
- * Generate a nullifier from provider ID and context
+ * Refuses: Poseidon(provider, context) has no secret in it, so anyone can
+ * test candidate accounts against it and learn who a nullifier belongs to.
+ * It is also not the nullifier the identity circuit emits.
  *
- * @deprecated Not the nullifier the identity circuit emits, which also hashes
- * the secret; use {@link generateAttestationNullifier}.
- *
- * @param providerId - Provider identifier (e.g., "github:12345")
- * @param context - Context string (e.g., "dao_vote_123")
- * @returns Nullifier hash as string
- *
- * @example
- * ```typescript
- * const nullifier = CommitmentService.generateNullifier("github:12345", "dao_vote_123")
- * // nullifier: "9876543210..."
- * ```
+ * @deprecated Use {@link generateAttestationNullifier}, which hashes the
+ * secret too.
+ * @throws Always.
  */
-export function generateNullifier(providerId: string, context: string): string {
-    const providerHash = stringToBigInt(providerId)
-    const contextHash = stringToBigInt(context)
-
-    const nullifier = poseidonHash([providerHash, contextHash])
-
-    return nullifier.toString()
+export function generateNullifier(_providerId: string, _context: string): never {
+    throw new Error(
+        "generateNullifier is removed: it reveals the provider account. Use generateAttestationNullifier(providerId, secret, context).",
+    )
 }
 
 /**

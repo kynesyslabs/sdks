@@ -165,7 +165,7 @@ describe("demos-native RPC responses", () => {
         return;
       }
       if (path === "/empty") {
-        json(response, 200, JSON.stringify({ result: 404, response: null }));
+        json(response, 200, JSON.stringify({ result: 200, response: null }));
         return;
       }
       json(response, 200, JSON.stringify({
