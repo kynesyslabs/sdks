@@ -1,6 +1,6 @@
 {
     "name": "@kynesyslabs/demosdk",
-    "version": "4.0.31",
+    "version": "4.0.32",
     "type": "module",
     "packageManager": "bun@1.4.4",
     "engines": {
