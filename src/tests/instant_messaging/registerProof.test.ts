@@ -1,3 +1,4 @@
+import nacl from "tweetnacl"
 import { L2PSMessagingPeer } from "@/instant_messaging/L2PSMessagingPeer"
 import { NODE, signedHello } from "./signedHello"
 
@@ -58,6 +59,23 @@ describe("L2PSMessagingPeer proofs", () => {
         const other = "cc".repeat(32)
         await internals.history(other)
         expect(signed[1]).toBe(`l2ps-im:v2:history:${NODE}:${SESSION}:subnet_1:${other}:${frames[1].timestamp}`)
+    })
+
+    it("keeps the socket's first hello: a later one does not change what proofs name", async () => {
+        const { internals, signed, frames, hello } = peer()
+        hello({ nodeKey: NODE, session: SESSION })
+        await internals.register()
+        const other = nacl.sign.keyPair()
+        const otherKey = Buffer.from(other.publicKey).toString("hex")
+        const otherSession = "6f".repeat(32)
+        internals.handleFrame({
+            type: "hello",
+            payload: signedHello(otherSession, internals.helloNonce, otherKey, other.secretKey),
+            timestamp: 2,
+        })
+        const peerKey = "cc".repeat(32)
+        await internals.history(peerKey)
+        expect(signed[1]).toBe(`l2ps-im:v2:history:${NODE}:${SESSION}:subnet_1:${peerKey}:${frames[1].timestamp}`)
     })
 
     it("refuses to register on a node that is not the configured one", async () => {

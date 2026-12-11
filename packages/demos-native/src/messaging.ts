@@ -542,11 +542,8 @@ export class L2PSMessagingPeer {
       MAX_HISTORY_LIMIT,
       "history limit",
     );
-    const hello = this.#hello;
-    if (!hello) throw new Error("Not registered. Call connect() first.");
-    if (!hello.signed) {
-      throw new Error(`The node's hello is not signed by the node key it names (${hello.nodeKey})`);
-    }
+    if (!this.#hello) throw new Error("Not registered. Call connect() first.");
+    const hello = this.#provenHello(this.#hello);
     const timestamp = Date.now();
     const proof = await this.#signature(
       `${PROOF_DOMAIN}:history:${hello.nodeKey}:${hello.session}:${this.#l2psUid}:${remote}:${timestamp}`,
@@ -689,14 +686,19 @@ export class L2PSMessagingPeer {
     }
   }
 
+  /** The hello, once it is signed by the key it names and that key is the configured one. */
+  #provenHello(hello: { nodeKey: string; session: string; signed: boolean }) {
+    if (!hello.signed) {
+      throw new Error(`The node's hello is not signed by the node key it names (${hello.nodeKey})`);
+    }
+    if (this.#nodeKey !== undefined && canonicalNodeKey(hello.nodeKey) !== this.#nodeKey) {
+      throw new Error(`Connected node key ${hello.nodeKey} is not the configured node key`);
+    }
+    return hello;
+  }
+
   async #register(socket: WebSocket): Promise<RegisteredPayload> {
-    const { nodeKey, session, signed } = await this.#waitForHello(socket);
-    if (!signed) {
-      throw new Error(`The node's hello is not signed by the node key it names (${nodeKey})`);
-    }
-    if (this.#nodeKey !== undefined && canonicalNodeKey(nodeKey) !== this.#nodeKey) {
-      throw new Error(`Connected node key ${nodeKey} is not the configured node key`);
-    }
+    const { nodeKey, session } = this.#provenHello(await this.#waitForHello(socket));
     const timestamp = Date.now();
     const proof = await this.#signature(
       `${PROOF_DOMAIN}:register:${nodeKey}:${session}:${this.#l2psUid}:${this.#publicKey}:${timestamp}`,
@@ -811,6 +813,8 @@ export class L2PSMessagingPeer {
 
   #handleNotification(frame: IncomingFrame): void {
     if (frame.type === "hello") {
+      // One hello per socket: a later one would swap the key and session proofs name
+      if (this.#hello) return;
       const { nodeKey, session } = frame.payload;
       if (typeof nodeKey !== "string" || !NODE_KEY.test(nodeKey) || typeof session !== "string" || !SESSION.test(session)) {
         this.#emitError({ code: "INVALID_MESSAGE", message: "Invalid L2PS hello" });

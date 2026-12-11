@@ -38,7 +38,7 @@ function response(socket, request, type, payload) {
   }));
 }
 
-async function createMessagingServer(signHello) {
+async function createMessagingServer(signHello, afterHello = () => {}) {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await once(server, "listening");
   const connections = new Map();
@@ -48,6 +48,7 @@ async function createMessagingServer(signHello) {
 
   server.on("connection", (socket, request) => {
     socket.send(helloFrame(request, signHello));
+    afterHello(socket, request);
     socket.on("message", (raw) => {
       const request = JSON.parse(raw.toString("utf8"));
       if (request.type === "register") {
@@ -240,6 +241,41 @@ for (const [label, signHello] of [
     assert.equal(buyer.isConnected, false);
   });
 }
+
+test("a later hello on the same socket does not change what proofs name", async (t) => {
+  const otherKeys = generateKeyPairSync("ed25519");
+  const otherKey = Buffer.from(otherKeys.publicKey.export({ format: "jwk" }).x, "base64url").toString("hex");
+  const otherSession = "6f".repeat(32);
+  const server = await createMessagingServer(undefined, (socket, request) => {
+    const nonce = new URL(request.url, "ws://node").searchParams.get("hello");
+    const message = Buffer.from(`l2ps-im:v2:hello:${otherKey}:${otherSession}:${nonce}`);
+    socket.send(JSON.stringify({
+      type: "hello",
+      payload: {
+        nodeKey: otherKey,
+        session: otherSession,
+        proofDomain: "l2ps-im:v2",
+        signature: { type: "ed25519", data: sign(null, message, otherKeys.privateKey).toString("hex") },
+      },
+      timestamp: Date.now(),
+    }));
+  });
+  const signed = [];
+  const buyer = peer(server.url, BUYER, {
+    signFn: (message) => {
+      signed.push(message);
+      return SIGNATURE;
+    },
+  });
+  t.after(async () => {
+    buyer.disconnect();
+    await server.close();
+  });
+  await buyer.connect();
+  await buyer.history(SELLER);
+  assert.equal(signed.length, 2);
+  for (const message of signed) assert.ok(message.includes(`:${NODE_KEY}:${SESSION}:`), message);
+});
 
 test("a node that sends no hello is closed and not retried by connect", async (t) => {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });

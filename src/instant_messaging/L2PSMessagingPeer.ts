@@ -132,8 +132,9 @@ export interface L2PSMessagingConfig {
     signFn: (message: string) => Promise<string> | string
     /**
      * The node's identity key (hex), when known. Registration is refused on a
-     * node whose hello names another key. The hello is the node's claim; only
-     * TLS to the right host (`wss://`) proves who answers.
+     * node whose hello names another key. The node signs its hello over a
+     * fresh nonce of ours, so the key is proven, not claimed; TLS to the right
+     * host (`wss://`) still decides who carries the connection.
      */
     nodeKey?: string
 }
@@ -355,11 +356,8 @@ export class L2PSMessagingPeer {
             throw new TypeError("peerKey must be a hex string of 64-256 characters, optionally prefixed with 0x or 0X")
         }
 
-        const hello = this.hello
-        if (!hello) throw new Error("Not registered. Call connect() first.")
-        if (!hello.signed) {
-            throw new Error(`The node's hello is not signed by the node key it names (${hello.nodeKey})`)
-        }
+        if (!this.hello) throw new Error("Not registered. Call connect() first.")
+        const hello = this.provenHello(this.hello)
         const timestamp = Date.now()
         const proofString = historyProofMessage(hello.nodeKey, hello.session, this.config.l2psUid, peerKey, timestamp)
         const proof = await signProof(this.config.signFn, proofString)
@@ -592,15 +590,20 @@ export class L2PSMessagingPeer {
 
     // ─── Private: Registration ───────────────────────────────────
 
-    private async register(): Promise<RegisteredResponse["payload"]> {
-        const { nodeKey, session, signed } = await this.waitForHello(10000)
-        if (!signed) {
-            throw new Error(`The node's hello is not signed by the node key it names (${nodeKey})`)
+    /** The hello, once it is signed by the key it names and that key is the configured one. */
+    private provenHello(hello: { nodeKey: string; session: string; signed: boolean }) {
+        if (!hello.signed) {
+            throw new Error(`The node's hello is not signed by the node key it names (${hello.nodeKey})`)
         }
         const pinned = this.config.nodeKey
-        if (pinned !== undefined && canonicalKey(pinned) !== canonicalKey(nodeKey)) {
-            throw new Error(`Connected node key ${nodeKey} is not the configured node key ${pinned}`)
+        if (pinned !== undefined && canonicalKey(pinned) !== canonicalKey(hello.nodeKey)) {
+            throw new Error(`Connected node key ${hello.nodeKey} is not the configured node key ${pinned}`)
         }
+        return hello
+    }
+
+    private async register(): Promise<RegisteredResponse["payload"]> {
+        const { nodeKey, session } = this.provenHello(await this.waitForHello(10000))
         const timestamp = Date.now()
         const proofString = registerProofMessage(nodeKey, session, this.config.l2psUid, this.config.publicKey, timestamp)
         const proof = await signProof(this.config.signFn, proofString)
@@ -775,6 +778,8 @@ export class L2PSMessagingPeer {
         // Then dispatch to event handlers
         switch (frame.type) {
             case "hello": {
+                // One hello per socket: a later one would swap the key and session proofs name
+                if (this.hello) break
                 const p = frame.payload as HelloFrame["payload"]
                 this.hello = {
                     nodeKey: p.nodeKey,
