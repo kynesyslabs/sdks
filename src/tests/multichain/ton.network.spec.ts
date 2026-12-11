@@ -62,4 +62,32 @@ describe("TON wallet network", () => {
         await chain.connectWallet(words)
         expect(chain.wallet.walletId.networkGlobalId).toBe(TON_NETWORK_GLOBAL_ID.testnet)
     })
+
+    it("prepares a payment for one wallet even if the network changes meanwhile", async () => {
+        const chain = new TON("http://ton.invalid", "testnet")
+        await chain.connectWallet(words)
+        const testnetAddress = chain.wallet.address
+        let release!: () => void
+        const seqnoAsked = new Promise<void>(resolve => {
+            ;(chain as any).provider = {
+                open: (wallet: any) => ({
+                    init: wallet.init,
+                    createTransfer: (args: any) => wallet.createTransfer(args),
+                    getSeqno: () => {
+                        resolve()
+                        return new Promise<number>(r => (release = () => r(0)))
+                    },
+                }),
+                isContractDeployed: async () => true,
+            }
+        })
+        const pending = chain.preparePays([{ address: testnetAddress.toString(), amount: "1" }])
+        await seqnoAsked
+        chain.setNetwork("mainnet")
+        release()
+        const [boc] = await pending
+        const { loadMessage, Cell } = await import("@ton/core")
+        const message = loadMessage(Cell.fromBoc(Buffer.from(boc))[0].beginParse())
+        expect((message.info.dest as any).equals(testnetAddress)).toBe(true)
+    })
 })

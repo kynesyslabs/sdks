@@ -73,4 +73,14 @@ describe("Aptos signing chain id", () => {
         const sender = chain.account!.accountAddress
         await expect(chain.signTransactions([transactionOn(206, sender), transactionOn(1, sender)])).rejects.toThrow(ChainIdMismatchError)
     })
+
+    it("drops the named id when the network changes", async () => {
+        const chain = chainOn(Network.DEVNET, 206)
+        const sender = chain.account!.accountAddress
+        chain.setNetwork(Network.TESTNET)
+        await expect(chain.signTransaction(transactionOn(2, sender))).resolves.toBeDefined()
+        await expect(chain.signTransaction(transactionOn(206, sender))).rejects.toThrow(ChainIdMismatchError)
+        chain.setNetwork(Network.CUSTOM, 207)
+        await expect(chain.signTransaction(transactionOn(207, sender))).resolves.toBeDefined()
+    })
 })

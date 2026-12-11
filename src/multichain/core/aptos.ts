@@ -184,10 +184,13 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
     }
 
     /**
-     * Sets the network and reinitializes the Aptos client
+     * Sets the network and reinitializes the Aptos client. The chain id pin
+     * goes with it: pass the new network's `expectedChainId` when it has no
+     * fixed one.
      */
-    setNetwork(network: Network): void {
+    setNetwork(network: Network, expectedChainId?: number): void {
         this.network = network
+        this.expectedChainId = expectedChainId
 
         const config = this.aptosConfig(this.rpc_url)
         this.aptos = new Aptos(config)

@@ -298,7 +298,9 @@ export class TON extends DefaultChain {
             signer = await tonKeyPair(options.privateKey)
         }
 
-        const contract = this.provider.open(this.wallet)
+        // One wallet for the whole preparation, even if setNetwork() runs meanwhile
+        const wallet = this.wallet
+        const contract = this.provider.open(wallet)
         let seqNo = await contract.getSeqno()
 
         const txs = transfers.map(payment => {
@@ -320,7 +322,7 @@ export class TON extends DefaultChain {
             return cell
         })
 
-        return await this.cellsToSendableFile(txs)
+        return await this.cellsToSendableFile(txs, wallet)
     }
 
     /**
@@ -329,13 +331,13 @@ export class TON extends DefaultChain {
      * @param cell The cell to convert to a sendable file
      * @returns The cell as a sendable file
      */
-    async cellsToSendableFile(cells: Cell[]) {
+    async cellsToSendableFile(cells: Cell[], wallet: WalletContractV5R1 = this.wallet) {
         assertRpcReady("ton", this.rpc_url, this.provider)
         // NOTE: All this is done to retrieve the the final tx hash
-        const contract = this.provider.open(this.wallet)
+        const contract = this.provider.open(wallet)
         let neededInit = null
 
-        const address = Address.parse(this.getAddress())
+        const address = wallet.address
         const isContractDeployed = await this.provider.isContractDeployed(
             address,
         )
@@ -347,7 +349,7 @@ export class TON extends DefaultChain {
         return cells.map(cell => {
             // INFO: Create an external message
             const ext = external({
-                to: this.getAddress(),
+                to: address,
                 init: neededInit,
                 body: cell,
             })
