@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { once } from "node:events";
 import test from "node:test";
 
@@ -12,8 +13,21 @@ const SIGNATURE = "33".repeat(64);
 const L2PS_UID = "rfq-test-subnet";
 const CIPHERTEXT = Buffer.alloc(16, 4).toString("base64");
 const NONCE = Buffer.alloc(12, 5).toString("base64");
-const NODE_KEY = "0x" + "ee".repeat(32);
+const nodeKeys = generateKeyPairSync("ed25519");
+const NODE_KEY = "0x" + Buffer.from(nodeKeys.publicKey.export({ format: "jwk" }).x, "base64url").toString("hex");
 const SESSION = "5e".repeat(32);
+
+/** The hello a node sends: signed over the client's nonce from the URL, unless `sign` changes it. */
+function helloFrame(request, signHello = (nonce) => nonce) {
+  const nonce = new URL(request.url, "ws://node").searchParams.get("hello");
+  const signedNonce = signHello(nonce);
+  const payload = { nodeKey: NODE_KEY, session: SESSION, proofDomain: "l2ps-im:v2" };
+  if (signedNonce !== null) {
+    const message = Buffer.from(`l2ps-im:v2:hello:${NODE_KEY}:${SESSION}:${signedNonce}`);
+    payload.signature = { type: "ed25519", data: sign(null, message, nodeKeys.privateKey).toString("hex") };
+  }
+  return JSON.stringify({ type: "hello", payload, timestamp: Date.now() });
+}
 
 function response(socket, request, type, payload) {
   socket.send(JSON.stringify({
@@ -24,7 +38,7 @@ function response(socket, request, type, payload) {
   }));
 }
 
-async function createMessagingServer() {
+async function createMessagingServer(signHello) {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await once(server, "listening");
   const connections = new Map();
@@ -32,12 +46,8 @@ async function createMessagingServer() {
   const messages = [];
   let sendCount = 0;
 
-  server.on("connection", (socket) => {
-    socket.send(JSON.stringify({
-      type: "hello",
-      payload: { nodeKey: NODE_KEY, session: SESSION, proofDomain: "l2ps-im:v2" },
-      timestamp: Date.now(),
-    }));
+  server.on("connection", (socket, request) => {
+    socket.send(helloFrame(request, signHello));
     socket.on("message", (raw) => {
       const request = JSON.parse(raw.toString("utf8"));
       if (request.type === "register") {
@@ -203,10 +213,33 @@ test("registration is refused on a node that is not the configured one", async (
   await assert.rejects(buyer.connect(), /is not the configured node key/);
   assert.deepEqual(signed, []);
   assert.equal(buyer.isConnected, false);
-  const pinned = peer(server.url, SELLER, { nodeKey: "EE".repeat(32) });
+  const pinned = peer(server.url, SELLER, { nodeKey: NODE_KEY.slice(2).toUpperCase() });
   t.after(() => pinned.disconnect());
   await pinned.connect();
 });
+
+for (const [label, signHello] of [
+  ["unsigned", () => null],
+  ["signed over another nonce", () => "0".repeat(32)],
+]) {
+  test(`registration is refused on a hello ${label}`, async (t) => {
+    const server = await createMessagingServer(signHello);
+    const signed = [];
+    const buyer = peer(server.url, BUYER, {
+      signFn: (message) => {
+        signed.push(message);
+        return SIGNATURE;
+      },
+    });
+    t.after(async () => {
+      buyer.disconnect();
+      await server.close();
+    });
+    await assert.rejects(buyer.connect(), /not signed by the node key it names/);
+    assert.deepEqual(signed, []);
+    assert.equal(buyer.isConnected, false);
+  });
+}
 
 test("a node that sends no hello is closed and not retried by connect", async (t) => {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });

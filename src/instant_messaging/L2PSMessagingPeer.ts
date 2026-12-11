@@ -28,11 +28,56 @@ import type {
     StoredMessage,
     HelloFrame,
 } from "./l2ps_types"
-import { historyProofMessage, registerProofMessage } from "./proofs"
+import nacl from "tweetnacl"
+import {
+    HELLO_NONCE_PARAM,
+    helloProofMessage,
+    historyProofMessage,
+    registerProofMessage,
+} from "./proofs"
 import { messagingServerUrl } from "./serverUrl"
 
 const HEX_KEY = /^(?:0x|0X)?[0-9a-fA-F]{64,256}$/
 const SESSION = /^[0-9a-f]{64}$/
+const ED25519_KEY = /^(?:0x|0X)?[0-9a-fA-F]{64}$/
+const ED25519_SIGNATURE = /^(?:0x|0X)?[0-9a-fA-F]{128}$/
+
+function hexBytes(value: string): Uint8Array {
+    const digits = value.startsWith("0x") || value.startsWith("0X") ? value.slice(2) : value
+    return Uint8Array.from(digits.match(/../g) ?? [], byte => parseInt(byte, 16))
+}
+
+function randomHex(bytes: number): string {
+    const buf = new Uint8Array(bytes)
+    crypto.getRandomValues(buf)
+    return Array.from(buf, b => b.toString(16).padStart(2, "0")).join("")
+}
+
+/**
+ * Whether `hello` is signed by the ed25519 node key it names, over our nonce.
+ * Unsigned or signed otherwise, its node key is only a claim.
+ */
+export function helloSignedByNode(payload: HelloFrame["payload"], nonce: string): boolean {
+    const signature = payload.signature
+    if (
+        !signature ||
+        signature.type !== "ed25519" ||
+        typeof signature.data !== "string" ||
+        !ED25519_SIGNATURE.test(signature.data) ||
+        !ED25519_KEY.test(payload.nodeKey)
+    ) {
+        return false
+    }
+    try {
+        return nacl.sign.detached.verify(
+            new TextEncoder().encode(helloProofMessage(payload.nodeKey, payload.session, nonce)),
+            hexBytes(signature.data),
+            hexBytes(payload.nodeKey),
+        )
+    } catch {
+        return false
+    }
+}
 const MAX_STRING = 4_096
 const MAX_L2PS_UID = 512
 
@@ -153,7 +198,9 @@ export class L2PSMessagingPeer {
     private onlinePeers: Set<string> = new Set()
     private messageQueue: OutgoingFrame[] = []
     /** The current socket's hello: the node key and session its proofs name. */
-    private hello: { nodeKey: string; session: string } | null = null
+    private hello: { nodeKey: string; session: string; signed: boolean } | null = null
+    /** The nonce the current socket asked the node to sign its hello over. */
+    private helloNonce = ""
     private helloWaiters: Array<() => void> = []
 
     // Reconnection
@@ -310,6 +357,9 @@ export class L2PSMessagingPeer {
 
         const hello = this.hello
         if (!hello) throw new Error("Not registered. Call connect() first.")
+        if (!hello.signed) {
+            throw new Error(`The node's hello is not signed by the node key it names (${hello.nodeKey})`)
+        }
         const timestamp = Date.now()
         const proofString = historyProofMessage(hello.nodeKey, hello.session, this.config.l2psUid, peerKey, timestamp)
         const proof = await signProof(this.config.signFn, proofString)
@@ -430,7 +480,10 @@ export class L2PSMessagingPeer {
 
     private connectWebSocket(): void {
         const previous = this.ws
-        const socket = new WebSocket(this.config.serverUrl)
+        this.helloNonce = randomHex(16)
+        const url = new URL(this.config.serverUrl)
+        url.searchParams.set(HELLO_NONCE_PARAM, this.helloNonce)
+        const socket = new WebSocket(url.toString())
         this.ws = socket
         this.hello = null
         this.notifyConnectionState("reconnecting")
@@ -540,7 +593,10 @@ export class L2PSMessagingPeer {
     // ─── Private: Registration ───────────────────────────────────
 
     private async register(): Promise<RegisteredResponse["payload"]> {
-        const { nodeKey, session } = await this.waitForHello(10000)
+        const { nodeKey, session, signed } = await this.waitForHello(10000)
+        if (!signed) {
+            throw new Error(`The node's hello is not signed by the node key it names (${nodeKey})`)
+        }
         const pinned = this.config.nodeKey
         if (pinned !== undefined && canonicalKey(pinned) !== canonicalKey(nodeKey)) {
             throw new Error(`Connected node key ${nodeKey} is not the configured node key ${pinned}`)
@@ -573,7 +629,9 @@ export class L2PSMessagingPeer {
     }
 
     /** The current socket's hello, waiting for it up to `timeoutMs`. */
-    private waitForHello(timeoutMs: number): Promise<{ nodeKey: string; session: string }> {
+    private waitForHello(
+        timeoutMs: number,
+    ): Promise<{ nodeKey: string; session: string; signed: boolean }> {
         return new Promise((resolve, reject) => {
             const check = () => {
                 if (!this.hello) return false
@@ -718,7 +776,11 @@ export class L2PSMessagingPeer {
         switch (frame.type) {
             case "hello": {
                 const p = frame.payload as HelloFrame["payload"]
-                this.hello = { nodeKey: p.nodeKey, session: p.session }
+                this.hello = {
+                    nodeKey: p.nodeKey,
+                    session: p.session,
+                    signed: helloSignedByNode(p, this.helloNonce),
+                }
                 this.helloWaiters.slice().forEach(w => w())
                 break
             }

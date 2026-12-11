@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Breaking
+- L2PS messaging clients (`L2PSMessagingPeer` and `@demosnetwork/demos-native`)
+  require the node's `hello` to be signed by the node key it names. Each
+  connection puts a fresh 32-hex-digit nonce in its URL (`?hello=<nonce>`);
+  the node signs `l2ps-im:v2:hello:{nodeKey}:{session}:{nonce}` with its
+  identity key, and the client verifies it (ed25519) before it signs any
+  register or history proof. A node without the signed hello is refused, so
+  these clients need a node that sends it.
 - L2PS inner transactions are signed under the subnet's own domain by
   default. `buildSettledL2PSTransfer` signs over
   `demos-l2ps:v1:<chainId>:<l2psUid>:<hash>` when the node is past

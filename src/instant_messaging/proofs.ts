@@ -45,3 +45,14 @@ export function historyProofMessage(
 ): string {
     return `${PROOF_DOMAIN}:history:${fields([nodeKey, session, l2psUid, peerKey], timestamp)}`
 }
+
+/** Query parameter carrying the client's nonce for the node's signed `hello`. */
+export const HELLO_NONCE_PARAM = "hello"
+
+/**
+ * The string a node signs in `hello` with the key it names, over the client's
+ * nonce: proof that the key is the node's, not a claim.
+ */
+export function helloProofMessage(nodeKey: string, session: string, nonce: string): string {
+    return `${PROOF_DOMAIN}:hello:${nodeKey}:${session}:${nonce}`
+}
