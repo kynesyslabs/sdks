@@ -3,8 +3,8 @@ import {
     historyProofMessage,
     registerProofMessage,
 } from "@/instant_messaging/proofs"
+import { NODE, signedHello } from "./signedHello"
 
-const NODE = "ee".repeat(32)
 const SESSION = "5e".repeat(32)
 const KEY = "ab".repeat(32)
 const PEER = "cc".repeat(32)
@@ -96,7 +96,10 @@ describe("L2PSMessagingPeer config and proof-field validation", () => {
             signFn: () => "cd".repeat(64),
         })
         ;(peer as unknown as { connectWebSocket: () => void }).connectWebSocket()
-        expect(opened).toEqual(["wss://remote.example:3006/"])
+        // The canonical href, with the nonce the node signs its hello over
+        const nonce = (peer as unknown as { helloNonce: string }).helloNonce
+        expect(nonce).toMatch(/^[0-9a-f]{32}$/)
+        expect(opened).toEqual([`wss://remote.example:3006/?hello=${nonce}`])
     })
 
     it("refuses ':' in l2psUid and non-Ed25519 publicKey at construction", () => {
@@ -141,7 +144,7 @@ describe("L2PSMessagingPeer config and proof-field validation", () => {
         internals.waitForResponse = async () => ({ onlinePeers: [] })
         internals.handleFrame({
             type: "hello",
-            payload: { nodeKey: NODE, session: SESSION, proofDomain: "l2ps-im:v2" },
+            payload: signedHello(SESSION, (peer as any).helloNonce),
             timestamp: 1,
         })
         internals._isRegistered = true
@@ -177,7 +180,7 @@ describe("L2PSMessagingPeer config and proof-field validation", () => {
             internals.waitForResponse = async () => ({ onlinePeers: [] })
             internals.handleFrame({
                 type: "hello",
-                payload: { nodeKey: NODE, session: SESSION, proofDomain: "l2ps-im:v2" },
+                payload: signedHello(SESSION, (peer as any).helloNonce),
                 timestamp: 1,
             })
             await internals.register()
@@ -222,7 +225,7 @@ describe("L2PSMessagingPeer config and proof-field validation", () => {
             internals.waitForResponse = async () => ({ onlinePeers: [] })
             internals.handleFrame({
                 type: "hello",
-                payload: { nodeKey: NODE, session: SESSION, proofDomain: "l2ps-im:v2" },
+                payload: signedHello(SESSION, (peer as any).helloNonce),
                 timestamp: 1,
             })
             await internals.register()
@@ -265,7 +268,7 @@ describe("messaging proofs and transport", () => {
             internals.sendFrame = frame => frames.push(frame)
             internals.handleFrame({
                 type: "hello",
-                payload: { nodeKey: NODE, session: SESSION, proofDomain: "l2ps-im:v2" },
+                payload: signedHello(SESSION, (peer as any).helloNonce),
                 timestamp: 1,
             })
             internals._isRegistered = true

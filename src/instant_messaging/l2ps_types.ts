@@ -131,6 +131,11 @@ export interface HelloFrame extends ProtocolFrame<"hello"> {
         session: string
         /** "l2ps-im:v2" */
         proofDomain: string
+        /**
+         * The node key's signature of `helloProofMessage(nodeKey, session, nonce)`,
+         * over the nonce the client put in its URL. See proofs.ts.
+         */
+        signature?: { type: string; data: string }
     }
 }
 

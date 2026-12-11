@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createPublicKey, verify as cryptoVerify } from "node:crypto";
+import { createPublicKey, generateKeyPairSync, sign as cryptoSign, verify as cryptoVerify } from "node:crypto";
 import { once } from "node:events";
 import { WebSocketServer } from "ws";
 
@@ -13,7 +13,9 @@ const ADDRESS =
 const HASH = "ab".repeat(32);
 const CHAIN_ID = 4242;
 const SUBNET = "subnet_a";
-const NODE_KEY = "0x" + "ee".repeat(32);
+const nodeKeys = generateKeyPairSync("ed25519");
+const NODE_KEY =
+  "0x" + Buffer.from(nodeKeys.publicKey.export({ format: "jwk" }).x as string, "base64url").toString("hex");
 const SESSION = "5e".repeat(32);
 const PEER_KEY = "22".repeat(32);
 
@@ -60,10 +62,17 @@ describe("demos-native signMessage protocol preimage guard", () => {
     const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await once(server, "listening");
 
-    server.on("connection", (socket) => {
+    server.on("connection", (socket, request) => {
+      const nonce = new URL(request.url ?? "/", "ws://node").searchParams.get("hello");
+      const helloProof = Buffer.from(`l2ps-im:v2:hello:${NODE_KEY}:${SESSION}:${nonce}`);
       socket.send(JSON.stringify({
         type: "hello",
-        payload: { nodeKey: NODE_KEY, session: SESSION, proofDomain: "l2ps-im:v2" },
+        payload: {
+          nodeKey: NODE_KEY,
+          session: SESSION,
+          proofDomain: "l2ps-im:v2",
+          signature: { type: "ed25519", data: cryptoSign(null, helloProof, nodeKeys.privateKey).toString("hex") },
+        },
         timestamp: Date.now(),
       }));
       socket.on("message", (raw) => {

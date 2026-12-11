@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createPublicKey, randomBytes, verify } from "node:crypto";
 
 import WebSocket, { type RawData } from "ws";
 
@@ -81,8 +81,9 @@ export interface L2PSMessagingConfig {
   baseReconnectDelayMs?: number;
   /**
    * The node's identity key (hex), when known. Registration is refused on a
-   * node whose hello names another key. The hello is the node's claim; only
-   * TLS to the right host proves who answers.
+   * node whose hello names another key. The node signs its hello over a
+   * fresh nonce of ours, so the key is proven, not claimed; TLS to the right
+   * host still decides who carries the connection.
    */
   nodeKey?: string;
 }
@@ -145,6 +146,47 @@ const PROOF_DOMAIN = "l2ps-im:v2";
 
 function canonicalNodeKey(key: string): string {
   return (key.startsWith("0x") || key.startsWith("0X") ? key.slice(2) : key).toLowerCase();
+}
+/** Query parameter carrying our nonce for the node's signed hello. */
+const HELLO_NONCE_PARAM = "hello";
+const ED25519_KEY = /^(?:0x|0X)?[0-9a-fA-F]{64}$/;
+const ED25519_SIGNATURE = /^(?:0x|0X)?[0-9a-fA-F]{128}$/;
+const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+
+/**
+ * Whether the hello is signed by the ed25519 node key it names, over our
+ * nonce. Without that its node key is only a claim, and a server that merely
+ * names another node's key would collect proofs for that node.
+ */
+function helloSignedByNode(payload: Record<string, unknown>, nonce: string): boolean {
+  const { nodeKey, session, signature } = payload;
+  if (
+    typeof nodeKey !== "string" ||
+    typeof session !== "string" ||
+    !ED25519_KEY.test(nodeKey) ||
+    !signature ||
+    typeof signature !== "object" ||
+    (signature as Record<string, unknown>).type !== "ed25519"
+  ) {
+    return false;
+  }
+  const data = (signature as Record<string, unknown>).data;
+  if (typeof data !== "string" || !ED25519_SIGNATURE.test(data)) return false;
+  try {
+    const key = createPublicKey({
+      key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(canonicalNodeKey(nodeKey), "hex")]),
+      format: "der",
+      type: "spki",
+    });
+    return verify(
+      null,
+      Buffer.from(`${PROOF_DOMAIN}:hello:${nodeKey}:${session}:${nonce}`),
+      key,
+      Buffer.from(canonicalNodeKey(data), "hex"),
+    );
+  } catch {
+    return false;
+  }
 }
 const BASE64 = /^(?:[A-Za-z\d+/]{4})*(?:[A-Za-z\d+/]{2}==|[A-Za-z\d+/]{3}=)?$/;
 const MAX_STRING = 4_096;
@@ -354,7 +396,9 @@ export class L2PSMessagingPeer {
   readonly #nodeKey: string | undefined;
 
   /** The current socket's hello: the node key and session its proofs name. */
-  #hello: { nodeKey: string; session: string } | undefined;
+  #hello: { nodeKey: string; session: string; signed: boolean } | undefined;
+  /** The nonce the current socket asked the node to sign its hello over. */
+  #helloNonce = "";
   #helloWaiter: (() => void) | undefined;
   #socket: WebSocket | undefined;
   #connectPromise: Promise<RegisteredPayload> | undefined;
@@ -498,8 +542,8 @@ export class L2PSMessagingPeer {
       MAX_HISTORY_LIMIT,
       "history limit",
     );
-    const hello = this.#hello;
-    if (!hello) throw new Error("Not registered. Call connect() first.");
+    if (!this.#hello) throw new Error("Not registered. Call connect() first.");
+    const hello = this.#provenHello(this.#hello);
     const timestamp = Date.now();
     const proof = await this.#signature(
       `${PROOF_DOMAIN}:history:${hello.nodeKey}:${hello.session}:${this.#l2psUid}:${remote}:${timestamp}`,
@@ -578,7 +622,10 @@ export class L2PSMessagingPeer {
       this.#socket.close();
     }
     this.#notifyConnection(reconnecting ? "reconnecting" : "disconnected");
-    const socket = new WebSocket(this.#serverUrl);
+    this.#helloNonce = randomBytes(16).toString("hex");
+    const url = new URL(this.#serverUrl);
+    url.searchParams.set(HELLO_NONCE_PARAM, this.#helloNonce);
+    const socket = new WebSocket(url.toString());
     this.#socket = socket;
     this.#hello = undefined;
     // Before open: the node sends its hello as soon as the socket opens.
@@ -639,11 +686,19 @@ export class L2PSMessagingPeer {
     }
   }
 
-  async #register(socket: WebSocket): Promise<RegisteredPayload> {
-    const { nodeKey, session } = await this.#waitForHello(socket);
-    if (this.#nodeKey !== undefined && canonicalNodeKey(nodeKey) !== this.#nodeKey) {
-      throw new Error(`Connected node key ${nodeKey} is not the configured node key`);
+  /** The hello, once it is signed by the key it names and that key is the configured one. */
+  #provenHello(hello: { nodeKey: string; session: string; signed: boolean }) {
+    if (!hello.signed) {
+      throw new Error(`The node's hello is not signed by the node key it names (${hello.nodeKey})`);
     }
+    if (this.#nodeKey !== undefined && canonicalNodeKey(hello.nodeKey) !== this.#nodeKey) {
+      throw new Error(`Connected node key ${hello.nodeKey} is not the configured node key`);
+    }
+    return hello;
+  }
+
+  async #register(socket: WebSocket): Promise<RegisteredPayload> {
+    const { nodeKey, session } = this.#provenHello(await this.#waitForHello(socket));
     const timestamp = Date.now();
     const proof = await this.#signature(
       `${PROOF_DOMAIN}:register:${nodeKey}:${session}:${this.#l2psUid}:${this.#publicKey}:${timestamp}`,
@@ -673,7 +728,7 @@ export class L2PSMessagingPeer {
     return result as unknown as RegisteredPayload;
   }
 
-  #waitForHello(socket: WebSocket): Promise<{ nodeKey: string; session: string }> {
+  #waitForHello(socket: WebSocket): Promise<{ nodeKey: string; session: string; signed: boolean }> {
     return new Promise((resolve, reject) => {
       const done = (): void => {
         clearTimeout(timer);
@@ -758,12 +813,14 @@ export class L2PSMessagingPeer {
 
   #handleNotification(frame: IncomingFrame): void {
     if (frame.type === "hello") {
+      // One hello per socket: a later one would swap the key and session proofs name
+      if (this.#hello) return;
       const { nodeKey, session } = frame.payload;
       if (typeof nodeKey !== "string" || !NODE_KEY.test(nodeKey) || typeof session !== "string" || !SESSION.test(session)) {
         this.#emitError({ code: "INVALID_MESSAGE", message: "Invalid L2PS hello" });
         return;
       }
-      this.#hello = { nodeKey, session };
+      this.#hello = { nodeKey, session, signed: helloSignedByNode(frame.payload, this.#helloNonce) };
       this.#helloWaiter?.();
       return;
     }

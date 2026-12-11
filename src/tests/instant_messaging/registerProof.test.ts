@@ -1,11 +1,12 @@
+import nacl from "tweetnacl"
 import { L2PSMessagingPeer } from "@/instant_messaging/L2PSMessagingPeer"
+import { NODE, signedHello } from "./signedHello"
 
 /**
  * Every proof names the node key and session from the connection's hello and
  * the subnet, so a proof seen on one node, session or subnet registers nothing
  * elsewhere.
  */
-const NODE = "ee".repeat(32)
 const SESSION = "5e".repeat(32)
 const KEY = "ab".repeat(32)
 
@@ -25,8 +26,16 @@ function peer(nodeKey?: string) {
     const internals = p as any
     internals.sendFrame = (frame: any) => frames.push(frame)
     internals.waitForResponse = async () => ({ onlinePeers: [], messages: [], hasMore: false })
+    // Signed by the test node over this peer's nonce unless the payload says otherwise
     const hello = (payload: Record<string, unknown>) =>
-        internals.handleFrame({ type: "hello", payload: { proofDomain: "l2ps-im:v2", ...payload }, timestamp: 1 })
+        internals.handleFrame({
+            type: "hello",
+            payload: {
+                ...signedHello(String(payload.session), internals.helloNonce, String(payload.nodeKey)),
+                ...payload,
+            },
+            timestamp: 1,
+        })
     return { internals, signed, frames, hello }
 }
 
@@ -50,6 +59,23 @@ describe("L2PSMessagingPeer proofs", () => {
         const other = "cc".repeat(32)
         await internals.history(other)
         expect(signed[1]).toBe(`l2ps-im:v2:history:${NODE}:${SESSION}:subnet_1:${other}:${frames[1].timestamp}`)
+    })
+
+    it("keeps the socket's first hello: a later one does not change what proofs name", async () => {
+        const { internals, signed, frames, hello } = peer()
+        hello({ nodeKey: NODE, session: SESSION })
+        await internals.register()
+        const other = nacl.sign.keyPair()
+        const otherKey = Buffer.from(other.publicKey).toString("hex")
+        const otherSession = "6f".repeat(32)
+        internals.handleFrame({
+            type: "hello",
+            payload: signedHello(otherSession, internals.helloNonce, otherKey, other.secretKey),
+            timestamp: 2,
+        })
+        const peerKey = "cc".repeat(32)
+        await internals.history(peerKey)
+        expect(signed[1]).toBe(`l2ps-im:v2:history:${NODE}:${SESSION}:subnet_1:${peerKey}:${frames[1].timestamp}`)
     })
 
     it("refuses to register on a node that is not the configured one", async () => {
@@ -97,6 +123,32 @@ describe("L2PSMessagingPeer proofs", () => {
         await expect(attempt).rejects.toThrow("is not the configured node key")
         expect(later.close).not.toHaveBeenCalled()
         expect(internals.ws).toBe(later)
+    })
+
+    describe("signs nothing for a hello not signed by the node key it names", () => {
+        const otherNode = require("tweetnacl").sign.keyPair()
+        const cases: Array<[string, (nonce: string) => Record<string, unknown>]> = [
+            ["unsigned", () => ({ nodeKey: NODE, session: SESSION, signature: undefined })],
+            ["signed over another nonce", () => signedHello(SESSION, "0".repeat(32))],
+            ["signed for another session", nonce => ({ ...signedHello("6f".repeat(32), nonce), session: SESSION })],
+            ["signed by another key", nonce => signedHello(SESSION, nonce, NODE, otherNode.secretKey)],
+            ["of another signature type", nonce => {
+                const payload = signedHello(SESSION, nonce)
+                return { ...payload, signature: { ...payload.signature, type: "ml-dsa" } }
+            }],
+        ]
+        for (const [label, payload] of cases) {
+            it(label, async () => {
+                const { internals, signed, frames, hello } = peer()
+                hello(payload(internals.helloNonce))
+
+                await expect(internals.register()).rejects.toThrow("not signed by the node key")
+                internals._isRegistered = true
+                await expect(internals.history(KEY)).rejects.toThrow("not signed by the node key")
+                expect(signed).toHaveLength(0)
+                expect(frames).toHaveLength(0)
+            })
+        }
     })
 
     it("ignores a malformed hello", async () => {
