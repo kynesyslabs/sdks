@@ -13,7 +13,7 @@ function peer(nodeKey?: string) {
     const signed: string[] = []
     const frames: any[] = []
     const p = new L2PSMessagingPeer({
-        serverUrl: "ws://unused",
+        serverUrl: "ws://127.0.0.1:3006",
         publicKey: KEY,
         l2psUid: "subnet_1",
         signFn: message => {
