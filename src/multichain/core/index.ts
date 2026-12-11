@@ -26,6 +26,7 @@ export {
     InvalidAmountError,
     InvalidChainAddressError,
     InvalidChainKeyError,
+    UnnamedNetworkError,
 } from './chainErrors'
 
 // SECTION: Chain SDKs
@@ -34,7 +35,8 @@ export type { EvmFeeCaps } from './evm'
 export { IBC } from './ibc'
 export { MULTIVERSX } from './multiversx'
 export { SOLANA } from './solana'
-export { TON } from "./ton"
+export { TON, TON_NETWORK_GLOBAL_ID } from "./ton"
+export type { TonNetwork } from "./ton"
 export { BTC, BTC_DEFAULT_MAX_FEE_RATE, BTC_DEFAULT_MAX_TOTAL_FEE } from "./btc"
 export type { BtcFeeCaps } from "./btc"
 export { APTOS } from './aptos'

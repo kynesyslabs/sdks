@@ -105,7 +105,23 @@ export interface VleiKeyState {
     di?: string
 }
 
+/**
+ * Where `verifyChain` reads credentials and key states. `verifyChain` checks
+ * each credential's SAID against its content, the schema pins, the edges and
+ * the root issuer, but it holds no KELs: it cannot check an issuer's
+ * signature, a TEL entry or a key state's event log. The source does that.
+ * It MUST return only what a KERI agent (KERIA, keripy) has verified:
+ * credentials whose issuer signatures were checked against the issuer's KEL,
+ * `status` from the credential's verified TEL, and key states (including a
+ * delegator `di`) from verified KELs. A source that passes along what a
+ * presenter supplied lets the presenter write any chain.
+ */
 export interface VleiCredentialSource {
+    /**
+     * The source's statement that it returns only agent-verified data, as
+     * above. `verifyChain` refuses a source without it.
+     */
+    readonly authenticatedCredentials: true
     /** Resolve an ACDC by SAID; MUST reject (throw) if it cannot be resolved (fail-closed). */
     getCredential(said: string): Promise<VleiCredential>
     /** Resolve an AID's current key state; may return a single state or an array (KERIA returns [state]). */
@@ -124,6 +140,12 @@ export interface UnsignedVleiAttestation {
     attestationVersion: "1"
     /** The legal entity this attestation backs — becomes the subject's CCI claim. */
     subjectClaim: ClaimReference
+    /**
+     * The LEI the verified chain names (its legal-entity credential, else the
+     * first credential carrying one). Equal to the subject's LEI whenever the
+     * chain names one.
+     */
+    chainLei?: string
     /** The delegated agent AID, when the verdict covers an agent-authority credential. */
     agentClaim?: ClaimReference
     /** The attesting verifier's own `demos:` CCI claim (the key that signs this). */

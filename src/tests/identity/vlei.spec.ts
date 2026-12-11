@@ -14,7 +14,9 @@ import {
     signAttestation,
     txDigest,
     verifyAttestation,
-    verifyChain,
+    verifyChain as verifyChainRaw,
+    acdcSaid,
+    saidify,
     attestationRefFor,
     toVerifyResult,
     signVerifyResult,
@@ -103,20 +105,85 @@ function flow2Creds(variant: EcrVariant): Record<string, VleiCredential> {
     return creds
 }
 
+/**
+ * The fixtures name credentials by short labels ("EleSaid") so tests can edit
+ * them; a real source serves content-addressed ACDCs. `sealed` gives every
+ * credential the SAID its content (with edges pointing at its parents' SAIDs)
+ * yields, computed from the fixtures as they stand at the call. A fixture whose
+ * `sad.d` is not its own label stays mismatched on purpose.
+ */
+function sealed(creds: Record<string, VleiCredential>) {
+    const real = new Map<string, string>()
+    const served = new Map<string, VleiCredential>()
+    const sealing = new Set<string>()
+    const realOf = (label: string): string => {
+        const known = real.get(label)
+        if (known) return known
+        const cred = creds[label]
+        if (!cred || sealing.has(label)) return label
+        sealing.add(label)
+        const e = cred.sad.e
+            ? Object.fromEntries(Object.entries(cred.sad.e).map(([k, edge]) => [k, { ...edge, n: realOf(edge.n) }]))
+            : undefined
+        const sad = { ...cred.sad, ...(e ? { e } : {}) }
+        let said: string
+        if (cred.sad.d === label) {
+            const s = saidify(sad)
+            said = s.d
+            served.set(said, { ...cred, sad: s })
+        } else {
+            said = acdcSaid({ ...sad, d: label })
+            served.set(said, { ...cred, sad })
+        }
+        sealing.delete(label)
+        real.set(label, said)
+        return said
+    }
+    for (const label of Object.keys(creds)) realOf(label)
+    return { realOf, served, labels: new Map([...real].map(([label, said]) => [said, label])) }
+}
+
+const SEAL = Symbol("sealed fixtures")
+
 function mockSource(
     creds: Record<string, VleiCredential>,
     keyStates: Record<string, VleiKeyState> = KEY_STATES,
 ): VleiCredentialSource {
-    return {
-        async getCredential(said) {
-            const c = creds[said]
+    const source = {
+        authenticatedCredentials: true as const,
+        async getCredential(said: string) {
+            const c = sealed(creds).served.get(said)
             if (!c) throw new Error(`mockSource: unresolvable ${said}`)
             return c
         },
-        async getKeyState(a) {
+        async getKeyState(a: string) {
             return keyStates[a]
         },
+        [SEAL]: () => sealed(creds),
     }
+    return source
+}
+
+/** Every SAID in a verdict back to its fixture label, so tests read in labels. */
+function relabel<T>(value: T, labels: Map<string, string>): T {
+    if (typeof value === "string") {
+        let out: string = value
+        for (const [said, label] of labels) out = out.split(said).join(label)
+        return out as T
+    }
+    if (Array.isArray(value)) return value.map(v => relabel(v, labels)) as T
+    if (value && typeof value === "object") {
+        return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, relabel(v, labels)])) as T
+    }
+    return value
+}
+
+/** verifyChain over sealed fixtures, the leaf named and the verdict read by label. */
+const verifyChain: typeof verifyChainRaw = async (source, leaf, root, opts) => {
+    const seal = (source as { [SEAL]?: () => ReturnType<typeof sealed> })[SEAL]?.()
+    if (!seal) return verifyChainRaw(source, leaf, root, opts)
+    const verdict = await verifyChainRaw(source, seal.realOf(leaf), root, opts)
+    return relabel(verdict, seal.labels)
 }
 
 async function newConnectedDemos(): Promise<Demos> {
@@ -1062,4 +1129,128 @@ describe("verifyChain: prototype-named schema SAIDs", () => {
             expect(v.reasons.join(" ")).toMatch(new RegExp(`unpinned/unknown schema ${s}`))
         },
     )
+})
+
+describe("vLEI credential source authentication", () => {
+    it("computes ACDC SAIDs as KERI does", () => {
+        // Values cross-checked against signify-ts Saider.saidify
+        expect(acdcSaid({ d: "", s: "x", i: "y", a: { name: "Ünïcode ☃", n: 1 } })).toBe(
+            "ELUeTZJuy_BlHKMR-Den7MkvbiRIGOisC14tfdw8riqp",
+        )
+        const acdc = saidify({
+            v: "ACDC10JSON000000_",
+            d: "",
+            i: aid("Q"),
+            ri: aid("R"),
+            s: VLEI_SCHEMAS.QVI,
+            a: { d: "", i: aid("L"), dt: "2024-01-01T00:00:00.000000+00:00", LEI: LE_LEI },
+            e: { d: "", qvi: { n: aid("N"), s: "x" } },
+        })
+        expect(acdc.d).toBe("EImKJBu8FWoLgTimgHMiZzJ4T56Ml6k6Nb94fsa2BKwb")
+        expect(acdc.v).toBe("ACDC10JSON0001bb_")
+        expect(acdcSaid(acdc)).toBe(acdc.d)
+    })
+
+    it("refuses a source that does not say it returns agent-verified credentials", async () => {
+        const { authenticatedCredentials: _flag, ...unverified } = mockSource(baseCreds()) as VleiCredentialSource & Record<symbol, unknown>
+        await expect(
+            verifyChainRaw(unverified as unknown as VleiCredentialSource, AA_SAID, GLEIF_ROOT, { timestamp: FIXED_TS }),
+        ).rejects.toThrow(/authenticatedCredentials/)
+    })
+
+    it("refuses credentials whose SAIDs are free text", async () => {
+        const raw: VleiCredentialSource = {
+            authenticatedCredentials: true,
+            async getCredential(said) {
+                const c = baseCreds()[said]
+                if (!c) throw new Error(`unresolvable ${said}`)
+                return c
+            },
+            async getKeyState(a) {
+                return KEY_STATES[a]
+            },
+        }
+        const v = await verifyChainRaw(raw, AA_SAID, GLEIF_ROOT, { proposedTx: IN_SCOPE_TX, timestamp: FIXED_TS })
+        expect(v.ok).toBe(false)
+        expect(v.reasons.join(" ")).toMatch(/content does not match its SAID/)
+    })
+
+    it("refuses a credential edited after its SAID was set", async () => {
+        const seal = sealed(baseCreds())
+        const leSaid = seal.realOf(LE_SAID)
+        const served = new Map(seal.served)
+        const le = served.get(leSaid)!
+        served.set(leSaid, { ...le, sad: { ...le.sad, a: { ...le.sad.a, LEI: "5493001KJTIIGC8Y1R12" } } })
+        const source: VleiCredentialSource = {
+            authenticatedCredentials: true,
+            async getCredential(said) {
+                const c = served.get(said)
+                if (!c) throw new Error(`unresolvable ${said}`)
+                return c
+            },
+            async getKeyState(a) {
+                return KEY_STATES[a]
+            },
+        }
+        const intact = await verifyChainRaw(
+            { ...source, getCredential: async said => seal.served.get(said)! },
+            seal.realOf(AA_SAID),
+            GLEIF_ROOT,
+            { timestamp: FIXED_TS },
+        )
+        expect(intact.ok).toBe(true)
+        const edited = await verifyChainRaw(source, seal.realOf(AA_SAID), GLEIF_ROOT, { timestamp: FIXED_TS })
+        expect(edited.ok).toBe(false)
+        expect(edited.reasons).toContain(`credential ${leSaid} content does not match its SAID (fail-closed)`)
+    })
+
+    it("does not take a key state for another identifier as the agent's", async () => {
+        const v = await verifyChain(
+            mockSource(baseCreds(), { ...KEY_STATES, [AGENT_AID]: { i: aid("Z"), d: "ksZ", di: LE_AID } }),
+            AA_SAID,
+            GLEIF_ROOT,
+            { timestamp: FIXED_TS },
+        )
+        expect(v.ok).toBe(false)
+        expect(v.delegation?.ok).toBe(false)
+        expect(v.reasons.join(" ")).toMatch(/key state returned for/)
+    })
+})
+
+describe("vLEI subject LEI binding", () => {
+    const OTHER_LEI = "5493001KJTIIGC8Y1R12"
+    const attester = "demos:ed25519:0x" + "11".repeat(32) as ClaimReference
+    const ref: AttestationRef = { anchor: { kind: "storage-program", locator: "stor-1" }, contentHash: "00", signer: attester }
+    const passing = () => verifyChain(mockSource(baseCreds()), AA_SAID, GLEIF_ROOT, { timestamp: FIXED_TS })
+    const empty = (ok: boolean): VleiVerdict => ({
+        leaf: AA_SAID, ok, reachedRoot: false, reasons: ok ? [] : ["unresolvable credential (fail-closed)"],
+        chain: [], keyStateDigests: {}, timestamp: FIXED_TS, recordDigest: "rd",
+        unresolved: ok ? [] : ["unresolvable credential (fail-closed)"], contradictions: [],
+    })
+
+    it("refuses an attestation for another legal entity than the chain names", async () => {
+        const v = await passing()
+        expect(v.ok).toBe(true)
+        expect(() => buildAttestation(v, attester, { boundAt: 1, subjectLei: OTHER_LEI })).toThrow(/is not the LEI/)
+        expect(() => toVerifyResult(v, ref, { verifiedAt: 1, subjectLei: OTHER_LEI })).toThrow(/is not the LEI/)
+    })
+
+    it("signs the chain's own LEI as subject and as chainLei", async () => {
+        const v = await passing()
+        const att = buildAttestation(v, attester, { boundAt: 1, subjectLei: LE_LEI })
+        expect(att.subjectClaim).toBe(`vlei:${LE_LEI}`)
+        expect(att.chainLei).toBe(LE_LEI)
+        expect(attestationSigningBytes(att)).not.toEqual(attestationSigningBytes({ ...att, chainLei: OTHER_LEI }))
+        expect(toVerifyResult(v, ref, { verifiedAt: 1, subjectLei: LE_LEI }).identifier).toBe(LE_LEI)
+    })
+
+    it("names the requested LEI only on a failed verdict whose chain names none", () => {
+        const att = buildAttestation(empty(false), attester, { boundAt: 1, subjectLei: OTHER_LEI })
+        expect(att.subjectClaim).toBe(`vlei:${OTHER_LEI}`)
+        expect(att.verified).toBe(false)
+        expect(att.chainLei).toBeUndefined()
+        expect(toVerifyResult(empty(false), ref, { verifiedAt: 1, subjectLei: OTHER_LEI }).decision).not.toBe("pass")
+        expect(() => buildAttestation(empty(true), attester, { boundAt: 1, subjectLei: OTHER_LEI })).toThrow(/passing verdict/)
+        expect(() => toVerifyResult(empty(true), ref, { verifiedAt: 1, subjectLei: OTHER_LEI })).toThrow(/passing verdict/)
+    })
 })

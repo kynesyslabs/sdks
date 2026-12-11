@@ -300,7 +300,7 @@ describe("multichain input guards", () => {
 
         test("rejects empty and zero addresses and non-positive amounts", async () => {
             const words = (await mnemonicNew(24)).join(" ")
-            const chain = new TON("")
+            const chain = new TON("", "testnet")
             await chain.connectWallet(words)
             const good = chain.getAddress()
 
@@ -318,7 +318,7 @@ describe("multichain input guards", () => {
         })
 
         test("rejects an empty mnemonic and signs offline", async () => {
-            const chain = new TON("")
+            const chain = new TON("", "testnet")
             await expect(chain.connectWallet("")).rejects.toBeInstanceOf(
                 InvalidChainKeyError,
             )

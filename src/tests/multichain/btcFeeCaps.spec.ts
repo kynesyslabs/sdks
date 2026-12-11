@@ -28,8 +28,13 @@ async function walletQuoting(...quotes: number[]) {
     await chain.connectWallet(key.toWIF())
     const get = jest.spyOn(axios, "get")
     for (const quote of quotes) get.mockResolvedValueOnce({ data: { "2": quote } })
+    // The endpoint's previous transaction does pay the wallet the listed value
+    const funding = new bitcoin.Transaction()
+    funding.addInput(Buffer.alloc(32, 0xab), 0)
+    funding.addOutput(bitcoin.payments.p2wpkh({ pubkey: Buffer.from(key.publicKey), network: testnet }).output!, 100_000_000)
+    jest.spyOn(chain, "getTxHex").mockResolvedValue(funding.toHex())
     jest.spyOn(chain, "fetchAllUTXOs").mockResolvedValue([
-        { txid: "ab".repeat(32), vout: 0, value: 100_000_000 },
+        { txid: funding.getId(), vout: 0, value: 100_000_000 },
     ])
     jest.spyOn(chain as unknown as { generateChangeAddress: () => Promise<string> }, "generateChangeAddress").mockResolvedValue(
         address(ECPair.fromPrivateKey(Buffer.alloc(32, 0x33)).publicKey),

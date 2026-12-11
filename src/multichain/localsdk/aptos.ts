@@ -14,8 +14,8 @@ import { XmTransactionResult, XmTransactionResponse } from "../core/types/interf
  * Extends the core APTOS class with local-specific functionality
  */
 export class APTOS extends AptosCore implements IDefaultChainLocal {
-    constructor(rpc_url: string = "", network: Network = Network.DEVNET) {
-        super(rpc_url, network)
+    constructor(rpc_url: string = "", network: Network = Network.DEVNET, expectedChainId?: number) {
+        super(rpc_url, network, expectedChainId)
     }
 
     /**

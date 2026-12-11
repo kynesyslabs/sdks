@@ -623,7 +623,7 @@ describe.skip("Individual Sign & Verify", () => {
     })
 
     test("TON", async () => {
-        const instance = await TON.create()
+        const instance = await TON.createForNetwork("", "mainnet")
 
         await instance.connectWallet(wallets.ton.privateKey)
 

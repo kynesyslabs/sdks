@@ -10,11 +10,15 @@
  *   Step 4    TEL revocation per credential, time-of-use, FAIL-CLOSED
  *   Step 5    verdict + recordDigest, plus (optional) authorityScope evaluation
  *
- * The verifier trusts nothing from the presenter: schema SAIDs are pinned
- * (`schemas.ts`) and the chain root must be issued by `trustedRootAid`.
+ * Each credential's SAID is recomputed from its content, schema SAIDs are
+ * pinned (`schemas.ts`) and the chain root must be issued by `trustedRootAid`.
+ * Issuer signatures, TEL status and key-state event logs are NOT checked here:
+ * the injected source must return only what a KERI agent verified (see
+ * `VleiCredentialSource`), and a source that does not say so is refused.
  */
 import { CHAIN_RULES, SCHEMA_NAME_BY_SAID, type SchemaName } from "./schemas"
 import { canonicalDigest } from "./canonical"
+import { hasValidSaid } from "./said"
 import type {
     ChainNode,
     DelegationCheck,
@@ -227,6 +231,11 @@ export async function verifyChain(
     trustedRootAid: string,
     opts: VerifyChainOpts = {},
 ): Promise<VleiVerdict> {
+    if (source?.authenticatedCredentials !== true) {
+        throw new Error(
+            "verifyChain: the credential source must return only KERI-agent-verified credentials and key states and say so with authenticatedCredentials: true",
+        )
+    }
     const reasons: string[] = []
     const chain: ChainNode[] = []
     const keyStateDigests: Record<string, string> = {}
@@ -263,14 +272,18 @@ export async function verifyChain(
             continue
         }
 
-        // Authenticate the credential's own SAID against the key we asked for. A
-        // source that returns a different ACDC than requested (substitution, or a
-        // chain wired to an unrelated credential) must not be trusted — drop it
-        // and do not walk its edges.
-        if (cred.sad.d !== said) {
+        // The returned ACDC must be the one asked for, and its content must
+        // yield that SAID: a different credential (substitution, or a chain
+        // wired to an unrelated one) or edited content is dropped and its
+        // edges are not walked.
+        if (cred?.sad?.d !== said) {
             reasons.push(
-                `credential SAID mismatch: source returned '${cred.sad.d}' for requested '${said}' (fail-closed)`,
+                `credential SAID mismatch: source returned '${cred?.sad?.d}' for requested '${said}' (fail-closed)`,
             )
+            continue
+        }
+        if (!hasValidSaid(cred.sad)) {
+            reasons.push(`credential ${said} content does not match its SAID (fail-closed)`)
             continue
         }
 
@@ -402,6 +415,11 @@ export async function verifyChain(
         // A source may report an unavailable key state by returning nothing
         // rather than throwing; either way nothing has been contradicted yet.
         if (!ks) ksUnresolvable = true
+        // A key state for another identifier says nothing about this agent
+        if (ks?.i !== undefined && ks.i !== aaNode.issuee) {
+            reasons.push(`key state returned for ${ks.i}, not the agent AID ${aaNode.issuee} (fail-closed)`)
+            ks = undefined
+        }
         keyStateDigests[aaNode.issuee] = keyStateDigest(ks)
         const di = ks?.di
         const entityAid = entityLineage?.le?.issuee
