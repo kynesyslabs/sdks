@@ -15,7 +15,7 @@ import { KeyPair, mnemonicToPrivateKey, mnemonicValidate, sign, signVerify } fro
 
 import { IPayOptions, required } from "."
 import { DefaultChain } from "./types/defaultChain"
-import { InvalidAmountError, InvalidChainAddressError, InvalidChainKeyError } from "./chainErrors"
+import { InvalidAmountError, InvalidChainAddressError, InvalidChainKeyError, UnnamedNetworkError } from "./chainErrors"
 import { assertNonEmptySecret, assertRpcReady, rethrowChainGuard, verifyInputWithinBounds } from "./chainGuards"
 import { chainRpcLimits, limitingAxiosAdapter } from "./rpcLimits"
 
@@ -78,14 +78,73 @@ function assertTonAmount(amount: number | string): bigint {
     return nano
 }
 
+export type TonNetwork = "mainnet" | "testnet"
+
+/**
+ * The global id of each TON network. A v5 wallet binds it into its address
+ * and every transfer it signs, so a transfer signed for one network is not
+ * valid on the other.
+ */
+export const TON_NETWORK_GLOBAL_ID: Readonly<Record<TonNetwork, number>> = Object.freeze({
+    mainnet: -239,
+    testnet: -3,
+})
+
+function assertTonNetwork(network: unknown): TonNetwork {
+    if (network !== "mainnet" && network !== "testnet") {
+        throw new UnnamedNetworkError("ton", `Unknown TON network ${String(network)}: use "mainnet" or "testnet"`)
+    }
+    return network
+}
+
 export class TON extends DefaultChain {
     declare provider: TonClient
     declare signer: KeyPair
     declare wallet: WalletContractV5R1
+    /** The network the wallet signs for; a wallet needs it named. */
+    network: TonNetwork | undefined
 
-    constructor(rpc_url: string) {
+    constructor(rpc_url: string, network?: TonNetwork) {
         super(rpc_url)
         this.name = "ton"
+        this.network = network === undefined ? undefined : assertTonNetwork(network)
+    }
+
+    /** Like `TON.create`, for the named network ("mainnet" or "testnet"). */
+    static async createForNetwork<T extends TON>(
+        this: new (rpc_url: string, network?: TonNetwork) => T,
+        rpc_url: string,
+        network: TonNetwork,
+    ): Promise<T> {
+        const instance = new this(rpc_url, network)
+        if (rpc_url) {
+            await instance.connect()
+        }
+        return instance
+    }
+
+    /** Names the network; a connected wallet moves to its address on that network. */
+    setNetwork(network: TonNetwork): void {
+        this.network = assertTonNetwork(network)
+        if (this.signer) {
+            this.wallet = this.walletFor(this.signer.publicKey)
+        }
+    }
+
+    private walletFor(publicKey: Buffer): WalletContractV5R1 {
+        if (this.network === undefined) {
+            throw new UnnamedNetworkError(
+                "ton",
+                "Name the TON network (\"mainnet\" or \"testnet\") before connecting a wallet: " +
+                    "its address and every transfer it signs are bound to one network. " +
+                    "Use TON.createForNetwork(), new TON(rpc, network) or setNetwork().",
+            )
+        }
+        return WalletContractV5R1.create({
+            publicKey,
+            workchain: 0,
+            walletId: { networkGlobalId: TON_NETWORK_GLOBAL_ID[this.network] },
+        })
     }
 
     private _apiKey?: string
@@ -125,11 +184,9 @@ export class TON extends DefaultChain {
     }
 
     async connectWallet(mnemonics: string) {
-        this.signer = await tonKeyPair(mnemonics)
-        this.wallet = WalletContractV5R1.create({
-            publicKey: this.signer.publicKey,
-            workchain: 0,
-        })
+        const signer = await tonKeyPair(mnemonics)
+        this.wallet = this.walletFor(signer.publicKey)
+        this.signer = signer
         return this.wallet
     }
 

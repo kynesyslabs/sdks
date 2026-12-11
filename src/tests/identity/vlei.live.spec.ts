@@ -24,6 +24,7 @@ import {
     type VleiCredential,
     type VleiCredentialSource,
     type VleiKeyState,
+    saidify,
 } from "@/identity/vlei"
 
 const LIVE_RPC = process.env.DEMOS_LIVE_RPC
@@ -35,16 +36,19 @@ const LIVE_MNEMONIC =
 const aid = (c: string) => `E${c.repeat(43)}`
 const GLEIF_ROOT = aid("G"), QVI_AID = aid("Q"), LE_AID = aid("L"), AGENT_AID = aid("A"), OFFICER_AID = aid("O")
 const LE_LEI = "875500ELOZEL05BVXV37", QVI_LEI = "254900OPPU84GM83MG36"
-const QVI_SAID = "EqviSaid", LE_SAID = "EleSaid", AA_SAID = "EaaSaid"
 const IN_SCOPE_TX = { type: "treasury-payment", corridor: "EUR-USD", amount: "250000", currency: "USD", network: "demos-testnet" }
 const AUTHORITY_SCOPE = { transactionTypes: ["treasury-payment"], corridors: ["EUR-USD"], perTransactionLimit: { amount: "1000000", currency: "USD" }, relyingNetworks: ["demos-testnet"] }
-const creds: Record<string, VleiCredential> = {
-    [QVI_SAID]: { sad: { d: QVI_SAID, s: VLEI_SCHEMAS.QVI, i: GLEIF_ROOT, a: { i: QVI_AID, LEI: QVI_LEI } }, status: { s: "0" } },
-    [LE_SAID]: { sad: { d: LE_SAID, s: VLEI_SCHEMAS.LE, i: QVI_AID, a: { i: LE_AID, LEI: LE_LEI }, e: { qvi: { n: QVI_SAID } } }, status: { s: "0" } },
-    [AA_SAID]: { sad: { d: AA_SAID, s: AGENT_AUTHORITY_SCHEMA, i: LE_AID, a: { i: AGENT_AID, authorityScope: AUTHORITY_SCOPE, accountableOfficer: OFFICER_AID }, e: { le: { n: LE_SAID } } }, status: { s: "0" } },
-}
+// Content-addressed like real ACDCs: each SAID is computed from its credential
+const QVI = saidify({ d: "", s: VLEI_SCHEMAS.QVI, i: GLEIF_ROOT, a: { i: QVI_AID, LEI: QVI_LEI } })
+const LE = saidify({ d: "", s: VLEI_SCHEMAS.LE, i: QVI_AID, a: { i: LE_AID, LEI: LE_LEI }, e: { qvi: { n: QVI.d } } })
+const AA = saidify({ d: "", s: AGENT_AUTHORITY_SCHEMA, i: LE_AID, a: { i: AGENT_AID, authorityScope: AUTHORITY_SCOPE, accountableOfficer: OFFICER_AID }, e: { le: { n: LE.d } } })
+const AA_SAID = AA.d
+const creds: Record<string, VleiCredential> = Object.fromEntries(
+    [QVI, LE, AA].map(sad => [sad.d, { sad, status: { s: "0" } }]),
+)
 const KEY_STATES: Record<string, VleiKeyState> = { [GLEIF_ROOT]: { d: "ksG" }, [QVI_AID]: { d: "ksQVI" }, [LE_AID]: { d: "ksLE" }, [AGENT_AID]: { d: "ksA", di: LE_AID } }
 const source: VleiCredentialSource = {
+    authenticatedCredentials: true,
     async getCredential(said) { const c = creds[said]; if (!c) throw new Error(`unresolvable ${said}`); return c },
     async getKeyState(a) { return KEY_STATES[a] },
 }

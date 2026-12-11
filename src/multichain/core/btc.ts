@@ -228,17 +228,69 @@ export class BTC extends DefaultChain {
      */
     generatePrivateKey(seed?: Buffer): string {
         if (seed) {
-            // Generate deterministic key from seed using BIP32
-            // Use the SAME path for both mainnet and testnet (m/84'/0'/0'/0/0)
-            // This matches most BTC wallets
+            // BIP84 receive key 0 of the network's coin type
             const root = bip32.fromSeed(seed, this.network)
-            const path = "m/84'/0'/0'/0/0"
-            const child = root.derivePath(path)
+            const child = root.derivePath(this.receivePath())
             return child.toWIF()
         } else {
             // Generate random key if no seed provided
             const keyPair = ECPair.makeRandom({ network: this.network })
             return keyPair.toWIF()
+        }
+    }
+
+    /**
+     * BIP84 receive key 0: coin type 0' on mainnet, 1' on every test network.
+     * A test-network wallet then never holds the mainnet key, so nothing it
+     * signs can spend a mainnet output: a segwit signature names outputs and
+     * values but no network.
+     */
+    private receivePath(): string {
+        const coinType = this.network.bech32 === bitcoin.networks.bitcoin.bech32 ? 0 : 1
+        return `m/84'/${coinType}'/0'/0/0`
+    }
+
+    /**
+     * Fetches the transaction an endpoint says created `utxo` and refuses the
+     * input unless that transaction has the claimed id and its output pays
+     * `script` the claimed value. The endpoint's list alone proves nothing.
+     */
+    private async assertReportedOutput(
+        utxo: { txid: unknown; vout: unknown; value: unknown },
+        script: Buffer,
+    ): Promise<void> {
+        const { txid, vout, value } = utxo
+        if (
+            typeof txid !== "string" ||
+            !/^[0-9a-f]{64}$/i.test(txid) ||
+            typeof vout !== "number" ||
+            !Number.isSafeInteger(vout) ||
+            vout < 0 ||
+            typeof value !== "number" ||
+            !Number.isSafeInteger(value) ||
+            value <= 0
+        ) {
+            throw new ChainRpcError("btc", "Bitcoin UTXO entry is malformed. Nothing was signed.", "failed")
+        }
+        let previous: bitcoin.Transaction
+        try {
+            previous = bitcoin.Transaction.fromHex((await this.getTxHex(txid)).trim())
+        } catch (error) {
+            rethrowChainGuard(error)
+            throw new ChainRpcError("btc", `Bitcoin transaction ${txid} could not be read. Nothing was signed.`, "failed")
+        }
+        const output = previous.outs[vout]
+        if (
+            previous.getId() !== txid.toLowerCase() ||
+            !output ||
+            Number(output.value) !== value ||
+            !Buffer.from(output.script).equals(script)
+        ) {
+            throw new ChainRpcError(
+                "btc",
+                `Bitcoin UTXO ${txid}:${vout} is not an output of ${value} satoshi to this wallet. Nothing was signed.`,
+                "failed",
+            )
         }
     }
 
@@ -288,8 +340,7 @@ export class BTC extends DefaultChain {
                 // Derive key from mnemonic using BIP84 path (native SegWit)
                 const seed = bip39.mnemonicToSeedSync(secret)
                 const root = bip32.fromSeed(seed, this.network)
-                const path = "m/84'/0'/0'/0/0"
-                const child = root.derivePath(path)
+                const child = root.derivePath(this.receivePath())
                 if (!child.privateKey) {
                     throw new Error("Failed to derive private key from mnemonic.")
                 }
@@ -566,6 +617,7 @@ export class BTC extends DefaultChain {
                 network: this.network,
             })
             const utxoAddress = p2wpkh.address!
+            await this.assertReportedOutput(utxo, p2wpkh.output!)
             inputAddresses.add(utxoAddress) // Save input address
             psbt.addInput({
                 hash: utxo.txid,

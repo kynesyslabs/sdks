@@ -25,15 +25,42 @@ export { attestationCommitment }
 export interface BuildAttestationOpts {
     /** Defaults to Date.now(). Provide for deterministic fixtures. */
     boundAt?: number
-    /** Override the subject LEI if it cannot be read from the chain. */
+    /**
+     * The LEI that was asked about. It must equal the LEI the chain names; it
+     * only names the subject on its own for a failed verdict whose chain names
+     * none.
+     */
     subjectLei?: string
 }
 
-/** Read the legal-entity LEI the attestation is about (prefer the LE node). */
-function subjectLeiFromVerdict(v: VleiVerdict): string | undefined {
-    const le = v.chain.find(n => n.schemaName === "LE")
+/** The LEI the verified chain names (prefer the LE node). */
+export function chainLeiOf(v: VleiVerdict): string | undefined {
+    const le = v.chain.find(n => n.schemaName === "LE" && typeof n.attributes?.LEI === "string")
     const anyLei = v.chain.find(n => typeof n.attributes?.LEI === "string")
     return (le?.attributes?.LEI as string | undefined) ?? (anyLei?.attributes?.LEI as string | undefined)
+}
+
+/**
+ * The subject LEI of a verdict: the chain's own. A requested LEI that differs
+ * is refused, so a chain for one legal entity never backs another; a
+ * requested LEI stands alone only on a failed verdict with no LEI in its chain.
+ */
+export function subjectLeiOf(v: VleiVerdict, requested: string | undefined, caller: string): string {
+    const chainLei = chainLeiOf(v)
+    if (requested !== undefined) {
+        if (typeof requested !== "string" || requested === "") {
+            throw new Error(`${caller}: subjectLei must be a non-empty LEI`)
+        }
+        if (chainLei !== undefined && requested !== chainLei) {
+            throw new Error(`${caller}: subjectLei ${requested} is not the LEI ${chainLei} the verified chain names`)
+        }
+        if (chainLei === undefined && v.ok) {
+            throw new Error(`${caller}: a passing verdict must name its LEI in the chain; subjectLei cannot supply it`)
+        }
+        return requested
+    }
+    if (!chainLei) throw new Error(`${caller}: no LEI found in the verified chain`)
+    return chainLei
 }
 
 /** Compact, digest-only fingerprint of the verified chain (public identifiers). */
@@ -62,8 +89,8 @@ export function buildAttestation(
     if (!isDemosClaim(attesterClaim)) {
         throw new Error(`buildAttestation: attesterClaim must be a "demos:..." ClaimReference, got "${attesterClaim}"`)
     }
-    const lei = opts.subjectLei ?? subjectLeiFromVerdict(v)
-    if (!lei) throw new Error("buildAttestation: no LEI found in the verified chain")
+    const lei = subjectLeiOf(v, opts.subjectLei, "buildAttestation")
+    const chainLei = chainLeiOf(v)
 
     const boundAt = opts.boundAt ?? Date.now()
     if (!Number.isSafeInteger(boundAt) || boundAt < 0) {
@@ -73,6 +100,7 @@ export function buildAttestation(
     const unsigned: UnsignedVleiAttestation = {
         attestationVersion: "1",
         subjectClaim: vleiClaim(lei),
+        ...(chainLei !== undefined ? { chainLei } : {}),
         attesterClaim,
         recordDigest: v.recordDigest,
         chainDigest: chainDigestOf(v),

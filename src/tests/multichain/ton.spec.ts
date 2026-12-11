@@ -11,7 +11,7 @@ describe("TON CHAIN TESTS", () => {
         const endpoint = await getHttpEndpoint({
             network: "testnet",
         })
-        instance = await TON.create(endpoint)
+        instance = await TON.createForNetwork(endpoint, "testnet")
 
         await instance.connect()
         expect(instance.connected).toBe(true)

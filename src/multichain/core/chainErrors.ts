@@ -93,6 +93,18 @@ export class ChainIdMismatchError extends Error {
     }
 }
 
+/** The chain's signatures depend on a network the caller has not named. */
+export class UnnamedNetworkError extends Error {
+    readonly code = "network_unnamed" as const
+    readonly chain: string
+
+    constructor(chain: string, message: string) {
+        super(message)
+        this.name = "UnnamedNetworkError"
+        this.chain = chain
+    }
+}
+
 /** A transaction's fee is over a cap the caller set or the default one. */
 export class FeeCapError extends Error {
     readonly code = "fee_over_cap" as const

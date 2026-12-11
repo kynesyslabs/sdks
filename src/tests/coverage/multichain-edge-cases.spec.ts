@@ -343,10 +343,12 @@ describe("Bitcoin", () => {
         expect(await btc.verifyMessage("other", signature, btc.getLegacyAddress())).toBe(false)
         expect(await btc.verifyMessage(MESSAGE, "@@@", btc.getAddress())).toBe(false)
 
+        // The same mnemonic gives mainnet its own key (BIP84 coin type 0'), so
+        // the testnet key's signature does not verify for the mainnet address.
         const mainnet = new BTC("", BTC.networks.bitcoin)
         await mainnet.connectWallet(MNEMONIC)
-        // Mainnet and testnet share the signed-message prefix, so the same key verifies.
-        expect(await btc.verifyMessage(MESSAGE, signature, mainnet.getAddress())).toBe(true)
+        expect(await btc.verifyMessage(MESSAGE, signature, mainnet.getAddress())).toBe(false)
+        expect(await mainnet.verifyMessage(MESSAGE, await mainnet.signMessage(MESSAGE), mainnet.getAddress())).toBe(true)
 
         const stranger = new BTC("")
         await stranger.connectWallet(stranger.generatePrivateKey())
@@ -453,7 +455,7 @@ describe("TON", () => {
     })
 
     test("requires a valid 24-word mnemonic and formats a non-bounceable address", async () => {
-        const ton = new TON("")
+        const ton = new TON("", "mainnet")
         await expect(ton.connectWallet(words.slice(0, 12).join(" "))).rejects.toThrow(
             "Invalid mnemonic: expected 24 words, got 12",
         )
@@ -481,7 +483,7 @@ describe("TON", () => {
     })
 
     test("signs with the connected key and refuses a disconnected one", async () => {
-        const ton = new TON("")
+        const ton = new TON("", "mainnet")
         await ton.connectWallet(words.join(" "))
         const publicKey = ton.getPublicKey()!
         const signature = await ton.signMessage(MESSAGE)

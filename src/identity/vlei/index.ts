@@ -33,6 +33,7 @@ export {
     canonicalDigest,
 } from "./canonical"
 export { verifyChain, txDigest, type VerifyChainOpts } from "./verify"
+export { acdcSaid, hasValidSaid, saidify } from "./said"
 export {
     buildAttestation,
     signAttestation,

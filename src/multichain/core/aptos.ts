@@ -2,6 +2,7 @@ import {
     Aptos,
     AptosConfig,
     Network,
+    NetworkToChainId,
     Account,
     AccountAddress,
     SimpleTransaction,
@@ -16,7 +17,7 @@ import { DefaultChain } from "./types/defaultChain"
 import { hideSecretFields } from "@/encryption/secretFields"
 import { IPayParams, XmTransactionResponse } from "./types/interfaces"
 import { required } from "./utils"
-import { InvalidChainAddressError, InvalidChainKeyError } from "./chainErrors"
+import { ChainIdMismatchError, InvalidChainAddressError, InvalidChainKeyError } from "./chainErrors"
 import { assertNonEmptySecret, assertPositiveIntegerAmount, assertRpcReady, rethrowChainGuard, verifyInputWithinBounds } from "./chainGuards"
 import { boundedAptosClient } from "./rpcLimits"
 import { XMScript } from "@/types"
@@ -134,12 +135,20 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
     account: Account | null = null
     network: Network
 
-    constructor(rpc_url: string = "", network: Network = Network.DEVNET) {
+    /**
+     * The chain id the caller expects to sign for. Mainnet, testnet and local
+     * have fixed ids; on devnet and custom networks the id comes from the
+     * RPC unless the caller names it here.
+     */
+    expectedChainId: number | undefined
+
+    constructor(rpc_url: string = "", network: Network = Network.DEVNET, expectedChainId?: number) {
         super(rpc_url)
         // The connected Account holds the private key.
         hideSecretFields(this, ["account"])
         this.name = "aptos"
         this.network = network
+        this.expectedChainId = expectedChainId
 
         // Initialize Aptos client with network configuration
         const config = this.aptosConfig(rpc_url)
@@ -507,6 +516,7 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
      */
     async signTransaction(transaction: SimpleTransaction): Promise<string> {
         required(this.account, "Wallet not connected")
+        this.assertSigningChainId(transaction)
 
         try {
             const senderAuthenticator = this.aptos.sign({
@@ -522,6 +532,32 @@ export class APTOS extends DefaultChain implements AptosDefaultChain {
             return uint8ArrayToHex(bufferTx)
         } catch (error) {
             throw new Error(`Failed to sign transaction: ${error}`)
+        }
+    }
+
+    /**
+     * Throws unless the transaction's chain id is the one this instance signs
+     * for: the named id, else the network's fixed id. On devnet and custom
+     * networks without a named id, the RPC's id is taken unless it is the
+     * fixed id of mainnet or testnet, where the signed transaction would be
+     * valid on that network.
+     */
+    protected assertSigningChainId(transaction: SimpleTransaction): void {
+        const chainId = transaction.rawTransaction.chain_id.chainId
+        const fixed = (NetworkToChainId as Record<string, number | undefined>)[this.network]
+        const expected = this.expectedChainId ?? fixed
+        if (expected !== undefined) {
+            if (chainId !== expected) {
+                throw new ChainIdMismatchError(this.name, expected, chainId)
+            }
+            return
+        }
+        if (chainId === NetworkToChainId.mainnet || chainId === NetworkToChainId.testnet) {
+            throw new ChainIdMismatchError(
+                this.name,
+                `a ${this.network} chain id (name it with expectedChainId)`,
+                chainId,
+            )
         }
     }
 

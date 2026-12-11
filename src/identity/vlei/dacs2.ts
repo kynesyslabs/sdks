@@ -29,6 +29,7 @@ import { Demos } from "@/websdk/demosclass"
 import { jcsCanonicalize } from "./jcs"
 import { bytesToHex } from "@/utils/hex"
 import { canonicalDigest } from "./canonical"
+import { subjectLeiOf } from "./attestation"
 import type { AnchorAttestationResult } from "./anchor"
 import type { VleiAttestation, VleiVerdict } from "./types"
 
@@ -120,8 +121,10 @@ function publicData(v: VleiVerdict): Record<string, unknown> {
 export interface ToVerifyResultOpts {
     /**
      * The LEI being vetted — the requested claim identifier (from the listing's
-     * ClaimRequirement). Falls back to the chain's LE node, but on an `error`
-     * decision the chain may be empty, so the caller SHOULD pass it.
+     * ClaimRequirement). It must equal the LEI the chain names, or the result
+     * is refused; it names the result on its own only for a verdict that did
+     * not pass and whose chain names no LEI (an `error` decision may come with
+     * an empty chain), so the caller SHOULD pass it.
      */
     subjectLei?: string
     /** unix ms the authority (KERIA) was queried; defaults to `verifiedAt`. */
@@ -140,8 +143,7 @@ export function toVerifyResult(
     attestation: AttestationRef,
     opts: ToVerifyResultOpts = {},
 ): VerifyResult {
-    const lei = opts.subjectLei ?? verdict.chain.find(n => n.schemaName === "LE")?.attributes?.LEI
-    if (!lei) throw new Error("toVerifyResult: no LEI — pass opts.subjectLei (the claim being vetted)")
+    const lei = subjectLeiOf(verdict, opts.subjectLei, "toVerifyResult")
     const { decision, reason } = decisionOf(verdict)
     const verifiedAt = opts.verifiedAt ?? Date.now()
 

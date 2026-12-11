@@ -3,6 +3,33 @@
 ## Unreleased
 
 ### Breaking
+- `TON` needs its network named before it connects a wallet: pass it to
+  `new TON(rpc, "mainnet" | "testnet")`, use `TON.createForNetwork(rpc,
+  network)`, or call `setNetwork()`. The v5r1 wallet is built with that
+  network's global id (-239 mainnet, -3 testnet), so a testnet wallet has its
+  own address and its transfers are valid only on testnet. A wallet connected
+  with no network named throws `UnnamedNetworkError`.
+- `APTOS` signs only for the chain it was made for: the fixed chain id of
+  mainnet (1) and testnet (2), or the `expectedChainId` passed to the
+  constructor. On devnet or a custom network without one, a transaction for
+  chain id 1 or 2 is refused with `ChainIdMismatchError`.
+- `BTC` derives a mnemonic wallet on testnet and regtest at BIP84 coin type 1'
+  (`m/84'/1'/0'/0/0`), as `generatePrivateKey(seed)` does; mainnet keeps
+  `m/84'/0'/0'/0/0`. A test-network wallet made from a mnemonic now has a new
+  address; funds on the old one stay under the mainnet path.
+- `BTC.preparePay`/`preparePays` sign an input only after the transaction the
+  endpoint names as its source (`getTxHex`) has that id and pays this wallet
+  the listed value at that output. Any other input is refused with
+  `ChainRpcError` and nothing is signed. This adds one request per input.
+- vLEI: `VleiCredentialSource` needs `authenticatedCredentials: true`, the
+  adapter's statement that it returns only credentials, TEL status and key
+  states a KERI agent verified; `verifyChain` throws for a source without it.
+  `verifyChain` also recomputes each credential's SAID from its content and
+  refuses a mismatch, and refuses a key state that names another identifier.
+- vLEI: `buildAttestation` and `toVerifyResult` refuse a `subjectLei` that
+  differs from the LEI the verified chain names, and a passing verdict whose
+  chain names none. The attestation signs the chain's LEI as `chainLei`.
+
 - L2PS messaging clients (`L2PSMessagingPeer` and `@demosnetwork/demos-native`)
   require the node's `hello` to be signed by the node key it names. Each
   connection puts a fresh 32-hex-digit nonce in its URL (`?hello=<nonce>`);
@@ -37,6 +64,10 @@
   message, signature or key past `VERIFY_INPUT_MAX` before decoding it.
 
 ### Added
+- `TON_NETWORK_GLOBAL_ID`, `TonNetwork` and `UnnamedNetworkError` from
+  `@/multichain/core`.
+- vLEI: `acdcSaid`, `hasValidSaid` and `saidify` compute and check ACDC SAIDs
+  (Blake3-256, CESR), as KERI does.
 - `L2PS.decryptTx(tx, { chainId, requireL2psDomain: true })` accepts only an
   inner transaction signed for this subnet.
 - `L2PSMessagingConfig.nodeKey`: registration is refused on a node whose
