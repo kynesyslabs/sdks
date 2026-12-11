@@ -281,6 +281,22 @@ describe("Demos.sign with options.l2ps", () => {
         expect(signer).not.toHaveBeenCalled()
     })
 
+    it("refuses to sign for a subnet other than the one the transaction names", async () => {
+        const demos = await connectedDemos()
+        const signer = jest.spyOn(demos.crypto, "sign")
+        const tx = await nativeTx(demos)
+        tx.content.data = ["native", { nativeOperation: "send", args: [TO, "1"], l2ps_uid: "subnet_B" }] as never
+        const before = structuredClone(tx)
+        await expect(demos.sign(tx, { l2ps: { uid: "subnet_A", chainId: CHAIN_ID } })).rejects.toThrow(
+            "names subnet subnet_B",
+        )
+        expect(tx).toEqual(before)
+        expect(signer).not.toHaveBeenCalled()
+
+        tx.content.data = ["native", { nativeOperation: "send", args: [TO, "1"], l2ps_uid: "subnet_A" }] as never
+        await expect(demos.sign(tx, { l2ps: { uid: "subnet_A", chainId: CHAIN_ID } })).resolves.toBeDefined()
+    })
+
     it("refuses an L2PS target or a node on another chain than the one pinned at connect", async () => {
         const demos = await connectedDemos()
         const internals = demos as unknown as { _expectedChainId?: number }
