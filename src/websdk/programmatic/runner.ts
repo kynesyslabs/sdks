@@ -159,31 +159,36 @@ function confirmedFee(
  * What the signed transaction spends beyond its fee fields, in OS, and
  * whether that is bounded.
  *
- *  - Burns: the balance its signed `gcr_edits` take from the sender and do
- *    not credit to any account (a storage program's size fee, a TLSNotary
- *    fee). A transfer removes and credits the same amount, so it adds
- *    nothing.
- *  - IPFS charges: the signed `custom_charges.ipfs.max_cost_os`, the most
- *    the node may charge. An IPFS operation other than an unpin that signed
- *    no ceiling is unbounded, as is a storage program or a native operation
+ *  - `burnOs`: the balance its signed `gcr_edits` take from the sender and
+ *    do not credit to any account (a storage program's size fee, a
+ *    TLSNotary fee). A transfer, or the node's fee edits, remove and credit
+ *    the same amount, so they add nothing. `removedOs` is everything the
+ *    edits remove from the sender.
+ *  - `ipfsOs`: the signed `custom_charges.ipfs.max_cost_os`, the most the
+ *    node may charge. An IPFS operation other than an unpin that signed no
+ *    ceiling is unbounded, as is a storage program or a native operation
  *    other than a send whose edits are not echoed back.
  */
-function signedCharges(
-    transaction: Transaction | undefined,
-): { chargesOs: bigint; bounded: boolean } {
+function signedCharges(transaction: Transaction | undefined): {
+    burnOs: bigint
+    removedOs: bigint
+    ipfsOs: bigint
+    bounded: boolean
+} {
+    const charges = { burnOs: 0n, removedOs: 0n, ipfsOs: 0n, bounded: true }
     const content = transaction?.content
-    if (!content) return { chargesOs: 0n, bounded: true }
-    let chargesOs = 0n
-    let bounded = true
+    if (!content) return charges
 
     const edits: unknown = content.gcr_edits
     if (Array.isArray(edits)) {
-        chargesOs += burnedOs(edits, content.from_ed25519_address)
+        const flow = senderBalanceFlow(edits, content.from_ed25519_address)
+        charges.removedOs = flow.removedOs
+        charges.burnOs = flow.removedOs > flow.creditedOs ? flow.removedOs - flow.creditedOs : 0n
     } else if (
         content.type === "storageProgram" ||
         (content.type === "native" && !isNativeSend(content))
     ) {
-        bounded = false
+        charges.bounded = false
     }
 
     if (content.type === "ipfs") {
@@ -191,20 +196,23 @@ function signedCharges(
             ?.operation
         const maxCost: unknown = content.custom_charges?.ipfs?.max_cost_os
         if (typeof maxCost === "string" && DECIMAL_INTEGER.test(maxCost)) {
-            chargesOs += BigInt(maxCost)
+            charges.ipfsOs = BigInt(maxCost)
         } else if (operation !== "IPFS_UNPIN") {
-            bounded = false
+            charges.bounded = false
         }
     }
-    return { chargesOs, bounded }
+    return charges
 }
 
 /**
- * Balance the edits remove from `sender` beyond what they credit to any
- * account, in OS. Rollback edits are not applied when a transaction lands,
- * so they are not counted.
+ * What the edits remove from `sender` and what they credit to any account,
+ * in OS. Rollback edits are not applied when a transaction lands, so they
+ * are not counted.
  */
-function burnedOs(edits: unknown[], sender: unknown): bigint {
+function senderBalanceFlow(
+    edits: unknown[],
+    sender: unknown,
+): { removedOs: bigint; creditedOs: bigint } {
     const from = typeof sender === "string" ? sender.toLowerCase() : null
     let removedOs = 0n
     let creditedOs = 0n
@@ -221,22 +229,37 @@ function burnedOs(edits: unknown[], sender: unknown): bigint {
             removedOs += amount
         }
     }
-    return removedOs > creditedOs ? removedOs - creditedOs : 0n
+    return { removedOs, creditedOs }
 }
 
 /**
- * The transaction's whole cost in OS: its fee (`confirmedFee`) plus what it
- * burns or may be charged (`signedCharges`). `complete` is false when a part
- * of it is not reported or not bounded, `bounded` when the charges are not.
+ * The transaction's whole cost in OS, and the part of it beyond the fee
+ * fields (`chargesOs`).
+ *
+ * Under gas-fee separation the node charges the fee through fee edits it
+ * adds to `gcr_edits` (the sender's removal, credited to burn, treasury and
+ * RPC accounts), so the edits remove at least fee + burn and the cost is
+ * both. Before it the fee fields are not charged apart from the edits (the
+ * SDK derives them from the same removals when the node gives no fee), so
+ * counting both would count one balance twice; the larger of the two is
+ * the cost. The signed IPFS ceiling is added either way.
+ *
+ * `complete` is false when a part of the cost is not reported or not
+ * bounded, `bounded` when the charges are not.
  */
 function confirmedCost(
     validityData: RPCResponseWithValidityData,
 ): { feeOs: bigint; chargesOs: bigint; complete: boolean; bounded: boolean } {
     const fee = confirmedFee(validityData)
     const charges = signedCharges(validityData?.response?.data?.transaction)
+    const feeInEdits = fee.feeOs + charges.burnOs <= charges.removedOs
+    let baseOs: bigint
+    if (feeInEdits) baseOs = fee.feeOs + charges.burnOs
+    else baseOs = fee.feeOs > charges.burnOs ? fee.feeOs : charges.burnOs
+    const totalOs = baseOs + charges.ipfsOs
     return {
-        feeOs: fee.feeOs + charges.chargesOs,
-        chargesOs: charges.chargesOs,
+        feeOs: totalOs,
+        chargesOs: totalOs - fee.feeOs,
         complete: fee.complete && charges.bounded,
         bounded: charges.bounded,
     }

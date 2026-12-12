@@ -203,6 +203,8 @@ export interface SignedPeerMessage extends SerializedEncryptedObject {
         clientId: string
         targetId: string
         messageId: string
+        /** When it was signed, ms since the epoch. */
+        sentAt: number
         serializedSignature: string
     }
 }
@@ -223,6 +225,12 @@ export interface MessagingPeerConfig {
      * messages. Off by default.
      */
     trustServerKeyDirectory?: boolean
+    /**
+     * How old a received message may be, in ms (default 7 days). Older ones
+     * are refused, so a message is never accepted again after its id is
+     * forgotten.
+     */
+    maxMessageAgeMs?: number
     /**
      * Optional crypto provider. Pass a connected Demos instance's `crypto`
      * (`demos.crypto`) so signing and encryption use that instance's identity.
@@ -284,9 +292,14 @@ export class MessagingPeer {
     private reconnectTimeout: NodeJS.Timeout | null = null
     private isReconnecting = false
     private pinnedPeers: Map<string, MessagingPeerKeys> = new Map()
-    /** Ids of messages already delivered, so a replayed one is dropped. */
-    private seenMessageIds: Set<string> = new Set()
-    private static readonly MAX_SEEN_MESSAGE_IDS = 10_000
+    /**
+     * Messages delivered within the age window, with when they were sent,
+     * so a replayed one is dropped. Older ones are refused by age instead.
+     */
+    private seenMessages: Map<string, number> = new Map()
+    private static readonly DEFAULT_MAX_MESSAGE_AGE_MS = 7 * 24 * 60 * 60 * 1000
+    /** How far ahead of this clock a sender's may run. */
+    private static readonly MAX_CLOCK_SKEW_MS = 5 * 60 * 1000
 
     constructor(config: MessagingPeerConfig) {
         this.config = { ...config, serverUrl: messagingServerUrl(config.serverUrl) }
@@ -730,12 +743,14 @@ export class MessagingPeer {
             encryptedMessage.encryptedData,
         )
         const messageId = randomMessageId()
+        const sentAt = Date.now()
         const signed = await this.crypto.sign(
             "ml-dsa",
             peerMessagePreimage(
                 this.config.clientId,
                 targetId,
                 messageId,
+                sentAt,
                 serializedCipherText,
                 serializedEncryptedData,
             ),
@@ -749,6 +764,7 @@ export class MessagingPeer {
                 clientId: this.config.clientId,
                 targetId,
                 messageId,
+                sentAt,
                 serializedSignature: serializeUint8Array(signed.signature),
             },
         }
@@ -1147,7 +1163,7 @@ export class MessagingPeer {
     /**
      * The sender a received message is from, or null (reported on onError)
      * when it is not signed by the pinned key of the peer it names, is for
-     * another peer, or was delivered before.
+     * another peer, is older than the age window, or was delivered before.
      * Unsigned messages and unpinned senders pass, under the id the server
      * names, only with `trustServerKeyDirectory`.
      */
@@ -1166,11 +1182,12 @@ export class MessagingPeer {
                 ? serverFromId
                 : refuse("Message carries no sender signature")
         }
-        const { clientId, targetId, messageId, serializedSignature } = sender
+        const { clientId, targetId, messageId, sentAt, serializedSignature } = sender
         if (
             typeof clientId !== "string" ||
             typeof targetId !== "string" ||
             typeof messageId !== "string" ||
+            !Number.isSafeInteger(sentAt) ||
             typeof serializedSignature !== "string"
         ) {
             return refuse("Message sender signature is malformed")
@@ -1196,6 +1213,7 @@ export class MessagingPeer {
                     clientId,
                     targetId,
                     messageId,
+                    sentAt,
                     message.serializedCipherText ?? "",
                     message.serializedEncryptedData ?? "",
                 ),
@@ -1207,15 +1225,20 @@ export class MessagingPeer {
         if (!valid) {
             return refuse(`Message from ${clientId} is not signed by its pinned key`)
         }
+        const now = Date.now()
+        const maxAge =
+            this.config.maxMessageAgeMs ?? MessagingPeer.DEFAULT_MAX_MESSAGE_AGE_MS
+        if (sentAt < now - maxAge || sentAt > now + MessagingPeer.MAX_CLOCK_SKEW_MS) {
+            return refuse(`Message ${messageId} from ${clientId} is outside the accepted age`)
+        }
+        for (const [key, seenAt] of this.seenMessages) {
+            if (seenAt < now - maxAge) this.seenMessages.delete(key)
+        }
         const seenKey = clientId + "\u0000" + messageId
-        if (this.seenMessageIds.has(seenKey)) {
+        if (this.seenMessages.has(seenKey)) {
             return refuse(`Message ${messageId} from ${clientId} was delivered before`)
         }
-        this.seenMessageIds.add(seenKey)
-        if (this.seenMessageIds.size > MessagingPeer.MAX_SEEN_MESSAGE_IDS) {
-            const oldest = this.seenMessageIds.values().next().value
-            if (oldest !== undefined) this.seenMessageIds.delete(oldest)
-        }
+        this.seenMessages.set(seenKey, sentAt)
         return clientId
     }
 

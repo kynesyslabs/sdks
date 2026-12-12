@@ -45,9 +45,10 @@ export interface TxConfirmInfo {
     /** Total fee for this transaction, human-readable DEM string. */
     feeDem: string
     /**
-     * The part of `feeOs` beyond the fee fields: the balance the signed
-     * transaction burns (a storage program's size fee, a TLSNotary fee) and
-     * the signed IPFS `custom_charges` ceiling, in OS.
+     * The part of `feeOs` beyond the fee fields, in OS: the balance the
+     * signed transaction burns (a storage program's size fee, a TLSNotary
+     * fee) where the fee fields do not already cover it, and the signed IPFS
+     * `custom_charges` ceiling.
      */
     chargesOs: bigint
     /** False when the fee exceeds the ceiling or a finite cap cannot be checked. */

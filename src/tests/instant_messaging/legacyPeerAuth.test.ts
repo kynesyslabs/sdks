@@ -167,6 +167,51 @@ describe("legacy MessagingPeer key and sender authentication", () => {
         ])
     })
 
+    it("refuses a replay once the message is past the age window, however many came after", async () => {
+        const a = connected("alice", alice, { peerKeys: { bob: bob.keys } })
+        const b = connected("bob", bob, { peerKeys: { alice: alice.keys }, maxMessageAgeMs: 60_000 })
+        const start = Date.now()
+        const now = jest.spyOn(Date, "now").mockReturnValue(start)
+        await a.peer.sendMessage("bob", "pay once")
+        const { message } = lastMessageFrame(a.socket).payload
+        b.socket.receive({ type: "message", payload: { message, fromId: "alice" } })
+        await settle()
+
+        // The id is forgotten once the window passes; the age check refuses it instead
+        now.mockReturnValue(start + 61_000)
+        await a.peer.sendMessage("bob", "later")
+        b.socket.receive({ type: "message", payload: { message: lastMessageFrame(a.socket).payload.message, fromId: "alice" } })
+        await settle()
+        b.socket.receive({ type: "message", payload: { message, fromId: "alice" } })
+        await settle()
+
+        expect(b.received.map(r => r.text)).toEqual(["pay once", "later"])
+        expect(b.errors.map(e => e.details)).toEqual([expect.stringMatching(/outside the accepted age/)])
+    })
+
+    it("refuses a message dated in the future and one whose date was changed", async () => {
+        const a = connected("alice", alice, { peerKeys: { bob: bob.keys } })
+        const b = connected("bob", bob, { peerKeys: { alice: alice.keys } })
+        const start = Date.now()
+        const now = jest.spyOn(Date, "now").mockReturnValue(start + 60 * 60 * 1000)
+        await a.peer.sendMessage("bob", "from the future")
+        const future = lastMessageFrame(a.socket).payload.message
+        now.mockReturnValue(start)
+        b.socket.receive({ type: "message", payload: { message: future, fromId: "alice" } })
+        await a.peer.sendMessage("bob", "now")
+        const current = lastMessageFrame(a.socket).payload.message
+        b.socket.receive({
+            type: "message",
+            payload: { message: { ...current, sender: { ...current.sender, sentAt: start + 1 } }, fromId: "alice" },
+        })
+        await settle()
+        expect(b.received).toEqual([])
+        expect(b.errors.map(e => e.details)).toEqual([
+            expect.stringMatching(/outside the accepted age/),
+            expect.stringMatching(/not signed by its pinned key/),
+        ])
+    })
+
     it("drops a message signed for another recipient", async () => {
         const a = connected("alice", alice, { peerKeys: { carol: bob.keys } })
         await a.peer.sendMessage("carol", "for carol")

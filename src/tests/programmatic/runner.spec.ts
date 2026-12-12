@@ -1095,8 +1095,8 @@ describe("a total_fee on a native operation other than send", () => {
         ["tlsn_store", "number DEM", DEM_FEE],
     ])("%s is ignored for the summed signed fee (%s)", (op, _shape, fee) => {
         const vd = withNativeOperation(nativeSendValidityData(fee, "1"), op)
-        // 2 DEM signed fee + the 1 DEM burn
-        expect(totalFeeOs(vd)).toBe(3n * OS_PER_DEM)
+        // Pre-separation shape: the 1 DEM burn is within the 2 DEM fee fields
+        expect(totalFeeOs(vd)).toBe(2n * OS_PER_DEM)
     })
 
     test("already-confirmed tlsn_request data is not refused and reports the summed fee", async () => {
@@ -1106,16 +1106,16 @@ describe("a total_fee on a native operation other than send", () => {
         )
         const { demos, sign, confirm, broadcast } = makeMockDemos(vd)
 
-        const result = await runProgrammaticTx(demos, vd, { maxFee: 3.5 })
+        const result = await runProgrammaticTx(demos, vd, { maxFee: 2.5 })
 
         expect(sign).not.toHaveBeenCalled()
         expect(confirm).not.toHaveBeenCalled()
         expect(broadcast).toHaveBeenCalledTimes(1)
-        expect(result.feeOs).toBe(3n * OS_PER_DEM)
+        expect(result.feeOs).toBe(2n * OS_PER_DEM)
     })
 
     test("a tlsn_request confirm response's quote does not pass the cap", async () => {
-        // Signed 2 DEM and burns 1; the 1 OS quote would pass a 1.5 DEM cap.
+        // Signed 2 DEM; the 1 OS quote would pass a 1.5 DEM cap.
         const vd = withNativeOperation(
             nativeSendValidityData(OS_FEE, "1"),
             "tlsn_request",
@@ -1131,7 +1131,7 @@ describe("a total_fee on a native operation other than send", () => {
             await runProgrammaticTx(demos, tx, { maxFee: 1.5 })
         } catch (err) {
             expect(err).toBeInstanceOf(FeeCapExceededError)
-            expect((err as FeeCapExceededError).feeOs).toBe(3n * OS_PER_DEM)
+            expect((err as FeeCapExceededError).feeOs).toBe(2n * OS_PER_DEM)
         }
         expect(confirm).toHaveBeenCalledTimes(1)
         expect(broadcast).not.toHaveBeenCalled()
@@ -1254,17 +1254,42 @@ describe("runProgrammaticTx — what a transaction burns or may be charged", () 
         return { type: "balance", operation: "add", isRollback: false, account, txhash: "0xabc", amount }
     }
 
+    /** The node's fee edits under gas-fee separation: the sender's 1 DEM, credited onward. */
+    const feeEdits = () => [burn("1000000000"), credit("600000000", "0x" + "0b".repeat(32)), credit("400000000", "0x" + "07".repeat(32))]
+
     test("counts a storage program's size burn against maxFee and does not broadcast past it", async () => {
         // 1 DEM fee + 10 DEM burned for ~100 KB: 11 DEM against a 5 DEM cap.
-        const vd = confirmedWith({ type: "storageProgram", gcr_edits: [burn(10)] })
+        const vd = confirmedWith({ type: "storageProgram", gcr_edits: [...feeEdits(), burn(10)] })
         const { demos, broadcast } = makeMockDemos(vd)
         await expect(runProgrammaticTx(demos, unsignedTx)).rejects.toBeInstanceOf(FeeCapExceededError)
         expect(broadcast).not.toHaveBeenCalled()
         expect(totalFeeOs(vd)).toBe(11n * OS_PER_DEM)
     })
 
+    test("refuses a burn past the cap when the edits do not carry the fee", async () => {
+        // Before gas-fee separation the fee is not charged apart from the edits
+        const vd = confirmedWith({ type: "storageProgram", gcr_edits: [burn(10)] })
+        const { demos, broadcast } = makeMockDemos(vd)
+        await expect(runProgrammaticTx(demos, unsignedTx)).rejects.toBeInstanceOf(FeeCapExceededError)
+        expect(broadcast).not.toHaveBeenCalled()
+        expect(totalFeeOs(vd)).toBe(10n * OS_PER_DEM)
+    })
+
+    test("does not count a burn twice when the fee fields were derived from it", async () => {
+        // The SDK's fallback fee is the sender's removals: 3 DEM fee for a 3 DEM burn
+        const vd = confirmedWith({
+            type: "storageProgram",
+            gcr_edits: [burn(3)],
+            transaction_fee: { network_fee: 3, rpc_fee: 0, additional_fee: 0, rpc_address: null },
+        })
+        expect(totalFeeOs(vd)).toBe(3n * OS_PER_DEM)
+        const { demos, broadcast } = makeMockDemos(vd)
+        await runProgrammaticTx(demos, unsignedTx)
+        expect(broadcast).toHaveBeenCalledTimes(1)
+    })
+
     test("broadcasts a storage program whose fee and burn fit the cap and reports both", async () => {
-        const vd = confirmedWith({ type: "storageProgram", gcr_edits: [burn("2000000000")] })
+        const vd = confirmedWith({ type: "storageProgram", gcr_edits: [...feeEdits(), burn("2000000000")] })
         const { demos, broadcast } = makeMockDemos(vd)
         let seen: TxConfirmInfo | undefined
         const result = await runProgrammaticTx(demos, unsignedTx, {
@@ -1281,7 +1306,7 @@ describe("runProgrammaticTx — what a transaction burns or may be charged", () 
     })
 
     test("does not count a transfer, which removes and credits the same amount", async () => {
-        const vd = confirmedWith({ type: "d402_payment", gcr_edits: [burn(100), credit(100)] })
+        const vd = confirmedWith({ type: "d402_payment", gcr_edits: [...feeEdits(), burn(100), credit(100)] })
         expect(totalFeeOs(vd)).toBe(1n * OS_PER_DEM)
         const { demos, broadcast } = makeMockDemos(vd)
         await runProgrammaticTx(demos, unsignedTx)

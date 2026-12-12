@@ -66,7 +66,8 @@
   whole cost. `feeOs`/`feeDem` now add what the signed transaction burns (a
   storage program's size fee, a TLSNotary fee) and the signed IPFS
   `custom_charges` ceiling to the fee fields; `TxConfirmInfo.chargesOs` holds
-  that part. Under a finite cap an IPFS add or pin without `customCharges`,
+  that part. Where the edits do not carry the node's fee (before gas-fee
+  separation), the fee and the burn are one balance and the larger counts. Under a finite cap an IPFS add or pin without `customCharges`,
   or a storage program or TLSNotary transaction whose edits the node does not
   echo, is refused instead of broadcast.
 - d402: a resource id containing ` - `, or ending in ` ` or ` -`, is paid with
@@ -78,10 +79,11 @@
   keys or sender names. `sendMessage` encrypts only to keys pinned out of
   band (`peerKeys` config, `pinPeer`; `ownKeys()` returns the keys to share)
   and throws for an unpinned peer; every message carries the sender's ML-DSA
-  signature over sender, recipient, message id and ciphertext. `onMessage`
-  gets a message only when it is signed by the pinned key of the peer it
-  names and addressed to this peer; others are dropped and reported as
-  `UNAUTHENTICATED_MESSAGE`, as are replays. Messages from older SDKs are
+  signature over sender, recipient, message id, send time and ciphertext.
+  `onMessage` gets a message only when it is signed by the pinned key of the
+  peer it names and addressed to this peer; others are dropped and reported
+  as `UNAUTHENTICATED_MESSAGE`, as are replays and messages older than
+  `maxMessageAgeMs` (default 7 days) or dated more than 5 minutes ahead. Messages from older SDKs are
   unsigned and dropped. `trustServerKeyDirectory: true` restores the old,
   unauthenticated behaviour. Decrypted messages are no longer logged.
 - `IBC` checks the fee before signing: the gas the RPC simulates is refused

@@ -14,12 +14,13 @@ trusted with keys or sender names:
     the keys to hand out; `peerKeys` in the config or `peer.pinPeer(id, keys)`
     pins another peer's keys.
 -   `sendMessage` encrypts only to a pinned key and signs every message
-    (sender, recipient, message id and ciphertext) with the sender's ML-DSA
-    key. It throws for a peer that is not pinned.
+    (sender, recipient, message id, send time and ciphertext) with the
+    sender's ML-DSA key. It throws for a peer that is not pinned.
 -   A received message reaches `onMessage` only when it is signed by the
     pinned key of the peer it names and is addressed to this peer. Others are
     dropped and reported on `onError` as `UNAUTHENTICATED_MESSAGE`, as is a
-    message delivered a second time.
+    message delivered a second time or one older than `maxMessageAgeMs`
+    (default 7 days).
 -   `trustServerKeyDirectory: true` restores the old behaviour: keys from the
     server, unsigned messages under the id the server names. The server can
     then read and forge messages.
