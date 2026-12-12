@@ -1,13 +1,16 @@
 import { D402Server, memoNamesResource } from "@/d402/server/D402Server"
+import { d402Memo, d402MemoV1 } from "@/d402/memo"
 import type {
     D402PaymentRequirement,
     D402VerificationResult,
 } from "@/d402/server/types"
 
 /**
- * The memo is `resourceId:<id>`, optionally followed by ` - <description>`.
- * Matching it with `startsWith` compared a prefix rather than the id, so a
- * payment for `user-12` also satisfied a requirement for `user-1`.
+ * The memo names one resource: `resourceId:<id>` (optionally followed by
+ * ` - <description>`) where that form is unambiguous, the versioned
+ * `d402:v1:` memo otherwise. Matching it with `startsWith` compared a prefix
+ * rather than the id, so a payment for `user-12` also satisfied a requirement
+ * for `user-1`.
  */
 const RECIPIENT = "0x" + "ab".repeat(32)
 const PAYER = "0x" + "cd".repeat(32)
@@ -56,8 +59,32 @@ describe("memoNamesResource", () => {
         // A payment for "a - b" must not unlock "a", with or without a description.
         expect(memoNamesResource("resourceId:a - b", "a")).toBe(false)
         expect(memoNamesResource("resourceId:a - b", "a", "Premium")).toBe(false)
-        expect(memoNamesResource("resourceId:a - b", "a - b")).toBe(true)
-        expect(memoNamesResource("resourceId:a - b - Premium", "a - b", "Premium")).toBe(true)
+    })
+
+    it("names one resource per memo: an id with ' - ' and a shorter id with a description", () => {
+        const memo = d402Memo("article-1 - Premium")
+        expect(memoNamesResource(memo, "article-1 - Premium")).toBe(true)
+        expect(memoNamesResource(memo, "article-1", "Premium")).toBe(false)
+        const described = d402Memo("article-1", "Premium")
+        expect(memoNamesResource(described, "article-1", "Premium")).toBe(true)
+        expect(memoNamesResource(described, "article-1 - Premium")).toBe(false)
+        // The legacy string both used to share names neither id with ' - '
+        expect(memoNamesResource("resourceId:article-1 - Premium", "article-1 - Premium")).toBe(false)
+    })
+
+    it("does not let a separator completed across the id end name another resource", () => {
+        // "a -" with "x" and "a" with "- x" both read "resourceId:a - - x" in the legacy form
+        expect(d402Memo("a -", "x")).not.toBe(d402Memo("a", "- x"))
+        expect(memoNamesResource(d402Memo("a", "- x"), "a -", "x")).toBe(false)
+        expect(memoNamesResource(d402Memo("a -", "x"), "a", "- x")).toBe(false)
+        expect(memoNamesResource(d402Memo("a ", "- x"), "a", " - x")).toBe(false)
+    })
+
+    it("builds the legacy memo where it is unambiguous and accepts the versioned one too", () => {
+        expect(d402Memo("user-1", "Premium")).toBe("resourceId:user-1 - Premium")
+        expect(memoNamesResource(d402MemoV1("user-1"), "user-1")).toBe(true)
+        expect(memoNamesResource(d402MemoV1("user-1", "Premium"), "user-1", "Premium")).toBe(true)
+        expect(memoNamesResource(d402MemoV1("user-1", "Other"), "user-1", "Premium")).toBe(false)
     })
 
     it("rejects a description the requirement does not carry", () => {

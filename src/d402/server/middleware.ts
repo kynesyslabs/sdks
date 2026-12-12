@@ -5,6 +5,7 @@
 
 import { D402Server } from './D402Server'
 import type { D402PaymentRequirement } from './types'
+import { d402Memo } from '../memo'
 
 /**
  * Middleware configuration options.
@@ -136,7 +137,7 @@ export function d402Required(options: D402MiddlewareOptions) {
                     details: {
                         expected_recipient: recipient,
                         expected_amount: options.amount,
-                        expected_resource: `resourceId:${options.resourceId}`
+                        expected_resource: d402Memo(options.resourceId, options.description)
                     }
                 })
             }

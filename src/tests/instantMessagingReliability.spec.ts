@@ -80,11 +80,12 @@ describe("MessagingPeer reliability", () => {
         jest.useRealTimers()
     })
 
-    function peer() {
+    function peer(trustServerKeyDirectory = false) {
         return new MessagingPeer({
             serverUrl: "ws://127.0.0.1:9",
             clientId: "alice",
             publicKey: new Uint8Array([1, 2, 3]),
+            trustServerKeyDirectory,
         })
     }
 
@@ -170,7 +171,7 @@ describe("MessagingPeer reliability", () => {
     })
 
     test("invalid JSON and decrypt failures are reported instead of thrown", async () => {
-        const client = peer()
+        const client = peer(true)
         const errors: { type: string; details: string }[] = []
         client.onError(error => errors.push(error))
         ;(client as unknown as { connectWebSocket: () => void }).connectWebSocket()

@@ -795,9 +795,10 @@ describe("D402 payload, header and amount bounds", () => {
     })
 
     it("accepts the bare resource memo when a description is set, and no other description", () => {
-        expect(d402Memo("a - b")).toBe("resourceId:a - b")
-        expect(d402Memo("a - b", "")).toBe("resourceId:a - b")
-        expect(d402Memo("a - b", "Premium")).toBe("resourceId:a - b - Premium")
+        // An id with " - " gets the versioned memo: the legacy one would also name "a" + "b - Premium"
+        expect(d402Memo("a - b")).toBe('d402:v1:["a - b"]')
+        expect(d402Memo("a - b", "")).toBe('d402:v1:["a - b"]')
+        expect(d402Memo("a - b", "Premium")).toBe('d402:v1:["a - b","Premium"]')
         expect(memoNamesResource("resourceId:edge-res", "edge-res", "Premium")).toBe(true)
         expect(memoNamesResource("resourceId:edge-res - Premium", "edge-res", "Premium")).toBe(true)
         expect(memoNamesResource("resourceId:edge-res - Other", "edge-res", "Premium")).toBe(false)
@@ -974,7 +975,7 @@ describe("D402 payload, header and amount bounds", () => {
         expect(tx.content.nonce).toBe(8)
         expect(payload.to).toBe(PAYEE)
         expect(payload.amount).toBe(huge)
-        expect(payload.memo).toBe("resourceId:a - b - Premium")
+        expect(payload.memo).toBe('d402:v1:["a - b","Premium"]')
         expect(calls.nonce).toBe(1)
 
         const pinned = await client.createPayment(requirement(), { nonce: 0 })
