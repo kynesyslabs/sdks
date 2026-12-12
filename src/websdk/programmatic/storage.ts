@@ -21,7 +21,8 @@ export function createStorageNamespace(ctx: ProgrammaticContext) {
          * @example
          * ```ts
          * const bytes = new TextEncoder().encode("hello world")
-         * // auto-broadcast within the 5 DEM fee cap:
+         * // auto-broadcast within the 5 DEM fee cap (the size fee the
+         * // store burns counts toward it):
          * await demos.run.storage.store(bytes)
          * // build + confirm only, broadcast later yourself:
          * const r = await demos.run.storage.store(bytes, { confirm: "manual" })

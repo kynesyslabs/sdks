@@ -163,21 +163,34 @@ function with0x(bytes: Uint8Array): string {
 }
 
 const BARE_TX_HASH = /^[0-9a-fA-F]{64}$/;
+/**
+ * Starts of the protocol messages the account key signs bare, as the full
+ * SDK refuses them: transaction preimages, `l2ps-settlement:` (moves the
+ * signer's L1 balance), `dacs-` (identity bindings, agreements and
+ * attestations) and `demos-web2:` (web2 account links).
+ */
 const BARE_PROTOCOL_PREFIXES = [
   "demos-tx:v1:",
   "demos-l2ps:v1:",
   "l2ps-settlement:",
+  "dacs-",
+  "demos-web2:",
 ];
 
+/** The legacy web2 proof string, signed whole. */
+const LEGACY_WEB2_PROOF = "dw2p";
+
 /**
- * Whether a bare signature over `message` would be a Demos transaction
- * signature or an L2PS settlement authorization. Unlike the full SDK, this
- * client signs `l2ps-im:` proofs through `signMessage` for `L2PSMessagingPeer`,
- * so that prefix is not refused here.
+ * Whether a bare signature over `message` would be one the protocol acts on:
+ * a Demos transaction signature, an L2PS settlement authorization, a DACS
+ * binding, agreement or attestation, or a web2 link proof. Unlike the full
+ * SDK, this client signs `l2ps-im:` proofs through `signMessage` for
+ * `L2PSMessagingPeer`, so that prefix is not refused here.
  */
 function isProtocolSigningPreimage(message: string): boolean {
   return (
     BARE_TX_HASH.test(message) ||
+    message === LEGACY_WEB2_PROOF ||
     BARE_PROTOCOL_PREFIXES.some((prefix) => message.startsWith(prefix))
   );
 }
@@ -987,8 +1000,9 @@ export class Demos {
 
   /**
    * Sign an exact UTF-8 protocol proof and return raw lowercase-hex Ed25519.
-   * Refuses transaction signing preimages and L2PS settlement authorizations
-   * unless `raw: true` is passed explicitly.
+   * Refuses transaction signing preimages, L2PS settlement authorizations,
+   * DACS (`dacs-`) and web2 link (`demos-web2:`, `dw2p`) messages unless
+   * `raw: true` is passed explicitly.
    */
   async signMessage(
     message: string,

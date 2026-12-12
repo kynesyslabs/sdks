@@ -25,7 +25,26 @@ import { Secp256k1, Secp256k1Signature } from '@cosmjs/crypto';
 import * as bip39 from "@scure/bip39"
 import * as bip32 from "@scure/bip32"
 import { verifyInputWithinBounds } from "./chainGuards"
-import { ChainDisconnectedError, ChainIdMismatchError } from "./chainErrors"
+import { ChainDisconnectedError, ChainIdMismatchError, FeeCapError } from "./chainErrors"
+import type { StdFee } from '@cosmjs/stargate'
+
+/**
+ * Highest gas limit signed by default. The gas comes from the RPC's
+ * simulation, so this bounds the fee at this many gas units times the gas
+ * price the caller set. A bank send simulates at about 100k gas.
+ */
+export const IBC_DEFAULT_MAX_GAS_LIMIT = 2_000_000
+
+export interface IbcFeeCaps {
+    /** Highest gas limit to sign; null for none. */
+    maxGasLimit: number | null
+    /**
+     * Highest amount of any one fee coin to sign, in that coin's smallest
+     * unit (e.g. uatom); null for none. Without it the fee is bounded by
+     * `maxGasLimit` times the gas price.
+     */
+    maxTotalFee: bigint | null
+}
 
 export class IBC extends DefaultChain implements IBCDefaultChain {
     address: string = ''
@@ -37,6 +56,10 @@ export class IBC extends DefaultChain implements IBCDefaultChain {
     // IBC options
     gasPrice: string = ''
     multiplier: number = 2.0
+    feeCaps: IbcFeeCaps = {
+        maxGasLimit: IBC_DEFAULT_MAX_GAS_LIMIT,
+        maxTotalFee: null,
+    }
 
     /** The chain the caller named; the RPC's report must match it. */
     private expectedChainId: string | undefined
@@ -68,6 +91,11 @@ export class IBC extends DefaultChain implements IBCDefaultChain {
         const instance = new this(rpc_url, chainId)
         await instance.connect(rpc_url)
         return instance
+    }
+
+    /** Sets the fee ceilings checked before every signature; null lifts one. */
+    setFeeCaps(caps: Partial<IbcFeeCaps>) {
+        this.feeCaps = { ...this.feeCaps, ...caps }
     }
 
     /**
@@ -301,13 +329,11 @@ export class IBC extends DefaultChain implements IBCDefaultChain {
             return tx
         })
 
-        // INFO: Estimate the fee for the first tx
-        const fees = await this.estimateTxFee(txs[0])
-
-        // INFO: Since all txs here are similar, set same fee for all
-        txs.forEach((tx) => {
-            tx.fee = fees
-        })
+        // Each tx is simulated on its own: one estimate reused for the batch
+        // would be another transaction's gas.
+        for (const tx of txs) {
+            tx.fee = await this.estimateTxFee(tx)
+        }
 
         // INFO: Sign and return the txs
         return await this.signTransactions(txs)
@@ -364,20 +390,57 @@ export class IBC extends DefaultChain implements IBCDefaultChain {
     }
 
     /**
-     * Estimate the fee for a transaction
+     * Estimate the fee for a transaction: the RPC's simulated gas times the
+     * multiplier, at the caller's gas price. Throws `FeeCapError` when the
+     * RPC reports gas that is not a positive number or a fee over the caps.
      * @param tx The transaction
      * @returns The estimate fee for the transaction
      */
     private async estimateTxFee(tx: IBCTransaction) {
         const signerAddress = this.getAddress()
-        const gasEstimate = await (await this.signingClient()).simulate(
+        const gasEstimate: unknown = await (await this.signingClient()).simulate(
             signerAddress,
             tx.messages,
             tx.memo
         )
+        if (typeof gasEstimate !== 'number' || !Number.isFinite(gasEstimate) || gasEstimate <= 0) {
+            throw new FeeCapError(
+                this.name,
+                `the RPC simulated ${String(gasEstimate)} gas, which is not a positive number. Nothing was signed.`,
+            )
+        }
 
-        const gasLimit = Math.round(gasEstimate * this.multiplier)
-        return calculateFee(gasLimit, this.gasPrice)
+        const gasLimit = Math.ceil(gasEstimate * this.multiplier)
+        const fee = calculateFee(gasLimit, this.gasPrice)
+        this.assertFeeWithinCaps(fee)
+        return fee
+    }
+
+    /**
+     * Throws when `fee` asks for more gas, or any coin of it more, than the
+     * fee caps allow.
+     */
+    private assertFeeWithinCaps(fee: StdFee) {
+        const { maxGasLimit, maxTotalFee } = this.feeCaps
+        if (maxGasLimit !== null) {
+            const gas = /^\d+$/.test(String(fee.gas)) ? BigInt(fee.gas) : null
+            if (gas === null || gas > BigInt(maxGasLimit)) {
+                throw new FeeCapError(
+                    this.name,
+                    `gas limit ${fee.gas} is over the cap of ${maxGasLimit}. Nothing was signed.`,
+                )
+            }
+        }
+        if (maxTotalFee === null) return
+        for (const coin of fee.amount) {
+            const amount = /^\d+$/.test(String(coin.amount)) ? BigInt(coin.amount) : null
+            if (amount === null || amount > maxTotalFee) {
+                throw new FeeCapError(
+                    this.name,
+                    `fee of ${coin.amount}${coin.denom} is over the cap of ${maxTotalFee}. Nothing was signed.`,
+                )
+            }
+        }
     }
 
     async signTransactions(
@@ -389,6 +452,11 @@ export class IBC extends DefaultChain implements IBCDefaultChain {
         if (options?.privateKey) {
             const { privateKey, ...connectOptions } = options
             await this.connectWallet(privateKey, connectOptions)
+        }
+
+        // Every fee is checked before any transaction is signed
+        for (const tx of transactions) {
+            if (tx.fee) this.assertFeeWithinCaps(tx.fee)
         }
 
         const chainId = await this.assertSigningChain()

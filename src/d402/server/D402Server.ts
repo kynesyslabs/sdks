@@ -13,7 +13,7 @@ import type {
 import { demToOs, parseOsString } from '@/denomination'
 import { randomUUID } from 'crypto'
 import { assertTimerDelay, normalizeHexAddress } from '@/utils'
-import { d402Memo } from '../memo'
+import { d402MemoV1, legacyD402Memo, legacyMemoUnambiguous } from '../memo'
 
 /** Deadline for one `getTxByHash` verification request. */
 const D402_FETCH_TIMEOUT_MS = 10_000
@@ -344,21 +344,24 @@ export class D402Server {
 /**
  * Does this memo name exactly this resource?
  *
- * The memo is `resourceId:<id>`, optionally followed by ` - <description>`
- * (see `D402Client.createPayment`). Only the two memos the client builds for
- * this requirement are accepted. Taking any ` - ` suffix as a description
- * matched a prefix, not the id: a payment for `a - b` (an id that itself
- * contains ` - `) or for `user-12` could unlock `a` or `user-1`.
+ * Accepted: the versioned memo of this id, with or without this
+ * requirement's description, and the legacy `resourceId:<id>` forms only
+ * where no other id and description give the same string
+ * (`legacyMemoUnambiguous`). Otherwise one payment would name two resources:
+ * `a - b`, and `a` with the description `b`.
  */
 export function memoNamesResource(
     memo: string,
     resourceId: string,
     description?: string,
 ): boolean {
-    return (
-        memo === d402Memo(resourceId) ||
-        (!!description && memo === d402Memo(resourceId, description))
-    )
+    const accepted = [d402MemoV1(resourceId)]
+    if (description) accepted.push(d402MemoV1(resourceId, description))
+    if (legacyMemoUnambiguous(resourceId)) {
+        accepted.push(legacyD402Memo(resourceId))
+        if (description) accepted.push(legacyD402Memo(resourceId, description))
+    }
+    return accepted.includes(memo)
 }
 
 /**

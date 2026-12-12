@@ -36,13 +36,20 @@ export interface TxConfirmInfo {
     /** Raw validity data from the node (gas operation, reference block, …). */
     validityData: RPCResponseWithValidityData
     /**
-     * Total fee for this transaction, in OS (smallest unit): the node's
+     * Total cost of this transaction, in OS (smallest unit): the node's
      * quoted charge (`transaction.attrs.total_fee`) when it gives one,
-     * else the sum of the fee fields (zero when no fee is reported).
+     * else the sum of the fee fields (zero when no fee is reported), plus
+     * `chargesOs`. This is what `maxFee` is checked against.
      */
     feeOs: bigint
     /** Total fee for this transaction, human-readable DEM string. */
     feeDem: string
+    /**
+     * The part of `feeOs` beyond the fee fields: the balance the signed
+     * transaction burns (a storage program's size fee, a TLSNotary fee) and
+     * the signed IPFS `custom_charges` ceiling, in OS.
+     */
+    chargesOs: bigint
     /** False when the fee exceeds the ceiling or a finite cap cannot be checked. */
     withinFeeCap: boolean
     /** Node reference block the tx was confirmed against. */

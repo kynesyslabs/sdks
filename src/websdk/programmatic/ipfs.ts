@@ -79,10 +79,9 @@ export function createIpfsNamespace(ctx: ProgrammaticContext) {
          *
          * @example
          * ```ts
-         * // auto-broadcast within the 5 DEM fee cap:
-         * await demos.run.ipfs.add("hello world", { filename: "hello.txt" })
-         *
-         * // with a signed cost ceiling from a quote:
+         * // the signed cost ceiling from a quote counts toward the 5 DEM
+         * // fee cap; without one the runner refuses to broadcast unless
+         * // `maxFee` is null or a `confirm` callback decides:
          * const quote = await demos.ipfs.quote(bytes.length, "IPFS_ADD")
          * await demos.run.ipfs.add(bytes, {
          *     customCharges: IPFSOperations.quoteToCustomCharges(quote),

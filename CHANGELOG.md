@@ -62,8 +62,46 @@
 - `parseOsString` and `demToOs` refuse text longer than `AMOUNT_TEXT_MAX`
   (130) characters, and every chain's `verifyMessage` returns false for a
   message, signature or key past `VERIFY_INPUT_MAX` before decoding it.
+- Programmatic transactions (`demos.run.*`): `maxFee` is checked against the
+  whole cost. `feeOs`/`feeDem` now add what the signed transaction burns (a
+  storage program's size fee, a TLSNotary fee) and the signed IPFS
+  `custom_charges` ceiling to the fee fields; `TxConfirmInfo.chargesOs` holds
+  that part. Under a finite cap an IPFS add or pin without `customCharges`,
+  or a storage program or TLSNotary transaction whose edits the node does not
+  echo, is refused instead of broadcast.
+- d402: a resource id containing ` - `, or ending in ` ` or ` -`, is paid with
+  the versioned memo `d402:v1:` + JSON `[id]` or `[id, description]`, and the
+  server no longer accepts the legacy `resourceId:` memo for such an id (in
+  that form one payment named two resources). Other ids keep the legacy memo;
+  the server accepts both forms for them.
+- `MessagingPeer` (legacy signaling server) no longer trusts the server for
+  keys or sender names. `sendMessage` encrypts only to keys pinned out of
+  band (`peerKeys` config, `pinPeer`; `ownKeys()` returns the keys to share)
+  and throws for an unpinned peer; every message carries the sender's ML-DSA
+  signature over sender, recipient, message id and ciphertext. `onMessage`
+  gets a message only when it is signed by the pinned key of the peer it
+  names and addressed to this peer; others are dropped and reported as
+  `UNAUTHENTICATED_MESSAGE`, as are replays. Messages from older SDKs are
+  unsigned and dropped. `trustServerKeyDirectory: true` restores the old,
+  unauthenticated behaviour. Decrypted messages are no longer logged.
+- `IBC` checks the fee before signing: the gas the RPC simulates is refused
+  above `feeCaps.maxGasLimit` (default `IBC_DEFAULT_MAX_GAS_LIMIT`, 2,000,000)
+  or when it is not a positive number, and `feeCaps.maxTotalFee` (off by
+  default) caps each fee coin. A caller-built fee passed to
+  `signTransactions` is checked too. `preparePays` simulates every
+  transaction of a batch instead of reusing the first one's fee. Throws
+  `FeeCapError`; `setFeeCaps` changes or lifts the caps.
+- demos-native: `signMessage` also refuses `dacs-`, `demos-web2:` and the
+  exact `dw2p` message, as the full SDK does; pass `{ raw: true }` only for a
+  protocol message you built.
 
 ### Added
+- `IBC_DEFAULT_MAX_GAS_LIMIT` and `IbcFeeCaps` from `@/multichain/core`;
+  `IBC.setFeeCaps`.
+- d402: `d402MemoV1`, `legacyD402Memo` and `legacyMemoUnambiguous` in
+  `src/d402/memo`.
+- `MessagingPeerKeys`, `SignedPeerMessage`, `PEER_MESSAGE_DOMAIN` and
+  `peerMessagePreimage` from `@/instant_messaging`.
 - `TON_NETWORK_GLOBAL_ID`, `TonNetwork` and `UnnamedNetworkError` from
   `@/multichain/core`.
 - vLEI: `acdcSaid`, `hasValidSaid` and `saidify` compute and check ACDC SAIDs

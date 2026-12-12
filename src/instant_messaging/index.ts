@@ -11,11 +11,23 @@ export type {
 } from "./L2PSMessagingPeer"
 export * from "./l2ps_types"
 export { PROOF_DOMAIN, registerProofMessage, historyProofMessage } from "./proofs"
+export { PEER_MESSAGE_DOMAIN, peerMessagePreimage } from "./peerMessageProof"
 
 // FIXME Integrate with l2ps.ts
 
 /**
  * MessagingPeer class for peer-to-peer communication through a signaling server
+ *
+ * Trust: the signaling server routes frames and answers key requests, so it
+ * must not choose whose key a message is encrypted to or whose name a
+ * message arrives under. A peer's keys (`MessagingPeerKeys`: its ML-KEM
+ * encryption key and ML-DSA signing key) are learned out of band and pinned
+ * (`peerKeys` / `pinPeer`). `sendMessage` encrypts only to a pinned key and
+ * signs every message; a received message reaches `onMessage` only when it
+ * is signed by the pinned key of the peer it names, for this peer.
+ * `trustServerKeyDirectory: true` restores the old behaviour, in which the
+ * server can read and forge messages. For new code prefer
+ * `L2PSMessagingPeer`.
  *
  * This class handles:
  * - Connection to signaling server
@@ -164,6 +176,7 @@ import {
     SerializedEncryptedObject,
     SerializedSignedObject,
 } from "@/encryption/unifiedCrypto"
+import { peerMessagePreimage } from "./peerMessageProof"
 
 /**
  * The subset of the unified crypto surface the messaging peer relies on:
@@ -176,10 +189,40 @@ export type MessagingCrypto = Pick<
     "sign" | "encrypt" | "decrypt"
 >
 
+/** A peer's keys, learned out of band (not from the signaling server). */
+export interface MessagingPeerKeys {
+    /** The peer's ML-KEM public key, which messages to it are encrypted to. */
+    encryptionKey: Uint8Array
+    /** The peer's ML-DSA public key, which its messages must be signed with. */
+    signingKey: Uint8Array
+}
+
+/** The sender's signature carried on every message `sendMessage` sends. */
+export interface SignedPeerMessage extends SerializedEncryptedObject {
+    sender: {
+        clientId: string
+        targetId: string
+        messageId: string
+        serializedSignature: string
+    }
+}
+
 export interface MessagingPeerConfig {
     serverUrl: string
     clientId: string
     publicKey: Uint8Array
+    /**
+     * Keys of the peers this peer talks to, by client id, learned out of
+     * band. See `MessagingPeerKeys` and `pinPeer`.
+     */
+    peerKeys?: Record<string, MessagingPeerKeys>
+    /**
+     * Encrypt to whatever key the signaling server reports for an unpinned
+     * peer, and accept unsigned messages or messages from unpinned peers
+     * under the id the server names. The server can then read and forge
+     * messages. Off by default.
+     */
+    trustServerKeyDirectory?: boolean
     /**
      * Optional crypto provider. Pass a connected Demos instance's `crypto`
      * (`demos.crypto`) so signing and encryption use that instance's identity.
@@ -240,12 +283,52 @@ export class MessagingPeer {
     private baseReconnectDelay = 1000 // 1 second
     private reconnectTimeout: NodeJS.Timeout | null = null
     private isReconnecting = false
+    private pinnedPeers: Map<string, MessagingPeerKeys> = new Map()
+    /** Ids of messages already delivered, so a replayed one is dropped. */
+    private seenMessageIds: Set<string> = new Set()
+    private static readonly MAX_SEEN_MESSAGE_IDS = 10_000
 
     constructor(config: MessagingPeerConfig) {
         this.config = { ...config, serverUrl: messagingServerUrl(config.serverUrl) }
         // Use the caller-supplied crypto (e.g. a connected Demos instance's
         // crypto) when provided, otherwise fall back to the global singleton.
         this.crypto = config.crypto ?? unifiedCrypto
+        for (const [peerId, keys] of Object.entries(config.peerKeys ?? {})) {
+            this.pinPeer(peerId, keys)
+        }
+    }
+
+    /**
+     * Pins a peer's keys, learned out of band: messages to it are encrypted
+     * to `encryptionKey`, and its messages must be signed with `signingKey`.
+     */
+    public pinPeer(peerId: string, keys: MessagingPeerKeys): void {
+        if (
+            !(keys?.encryptionKey instanceof Uint8Array) ||
+            keys.encryptionKey.length === 0 ||
+            !(keys.signingKey instanceof Uint8Array) ||
+            keys.signingKey.length === 0
+        ) {
+            throw new TypeError(
+                "pinPeer needs the peer's encryptionKey and signingKey as non-empty Uint8Arrays",
+            )
+        }
+        this.pinnedPeers.set(peerId, {
+            encryptionKey: new Uint8Array(keys.encryptionKey),
+            signingKey: new Uint8Array(keys.signingKey),
+        })
+    }
+
+    /**
+     * This peer's own keys, to hand to the peers that talk to it out of band:
+     * the configured ML-KEM key and the crypto provider's ML-DSA key.
+     */
+    public async ownKeys(): Promise<MessagingPeerKeys> {
+        const proof = await this.crypto.sign("ml-dsa", this.config.publicKey)
+        return {
+            encryptionKey: new Uint8Array(this.config.publicKey),
+            signingKey: new Uint8Array(proof.publicKey as Uint8Array),
+        }
     }
 
     /**
@@ -616,17 +699,23 @@ export class MessagingPeer {
     }
 
     /**
-     * Sends a message to a specific peer
+     * Sends a message to a specific peer, encrypted to its pinned key and
+     * signed with this peer's ML-DSA key. Throws when the peer is not pinned,
+     * unless `trustServerKeyDirectory` is set.
      * @param targetId - The ID of the target peer
      * @param message - The message to send
      */
     public async sendMessage(targetId: string, message: string): Promise<void> {
-        // Get the target peer's public key
-        // REVIEW Error handling if it fails?
-        const targetPublicKey = await this.requestPublicKey(targetId)
+        const pinned = this.pinnedPeers.get(targetId)
+        if (!pinned && !this.config.trustServerKeyDirectory) {
+            throw new Error(
+                `No pinned keys for peer ${targetId}: the signaling server's key directory is not ` +
+                    "authenticated. Pin the peer's keys (pinPeer) or set trustServerKeyDirectory.",
+            )
+        }
+        const targetPublicKey =
+            pinned?.encryptionKey ?? (await this.requestPublicKey(targetId))
 
-        // Encrypt the message using ml-kem-aes
-        // NOTE This assumes that we have already exchanged public keys with the target peer
         const bytesMessage = new TextEncoder().encode(message)
         const encryptedMessage: encryptedObject = await this.crypto.encrypt(
             "ml-kem-aes",
@@ -640,10 +729,28 @@ export class MessagingPeer {
         const serializedEncryptedData = serializeUint8Array(
             encryptedMessage.encryptedData,
         )
-        const serializedEncryptedObject: SerializedEncryptedObject = {
+        const messageId = randomMessageId()
+        const signed = await this.crypto.sign(
+            "ml-dsa",
+            peerMessagePreimage(
+                this.config.clientId,
+                targetId,
+                messageId,
+                serializedCipherText,
+                serializedEncryptedData,
+            ),
+        )
+        // The node forwards `message` as it is, so the signature travels in it
+        const serializedEncryptedObject: SignedPeerMessage = {
             algorithm: "ml-kem-aes",
             serializedCipherText,
             serializedEncryptedData,
+            sender: {
+                clientId: this.config.clientId,
+                targetId,
+                messageId,
+                serializedSignature: serializeUint8Array(signed.signature),
+            },
         }
         // Send the encrypted message to the target peer
         this.sendToServer({
@@ -656,7 +763,10 @@ export class MessagingPeer {
     }
 
     /**
-     * Requests a peer's public key
+     * Requests a peer's public key from the signaling server. The answer is
+     * not authenticated: the server can name a key of its own. Use it only
+     * with `trustServerKeyDirectory`, or check it against a key learned out
+     * of band.
      * @param peerId - The ID of the peer whose public key to request
      * @returns Promise that resolves with the peer's public key
      */
@@ -927,24 +1037,17 @@ export class MessagingPeer {
                     break
                 }
 
-                // NOTE When we receive a message, we need to decrypt it before passing it to the message handlers
-                // This is an async operation, so we need to handle it properly
-                console.log(
-                    "[IM @ " + this.config.clientId + "] Decrypting message:",
+                // Authenticated first, then decrypted; handlers get the
+                // sender the signature names, never one the server names
+                this.authenticatePeerMessage(
+                    serializedEncryptedMessage as Partial<SignedPeerMessage>,
+                    message.payload.fromId,
                 )
-
-                this.crypto
-                    .decrypt(encryptedMessage)
-                    .then(decryptedMessage => {
-                        console.log(
-                            "[IM @ " +
-                                this.config.clientId +
-                                "] Decrypted message: ",
-                            decryptedMessage,
-                        )
-                        // NOTE If something is added here, it will be executed for every message
-                        // Below are the user-defined message handlers (through peer.onMessage)
-                        this.dispatch(decryptedMessage, message.payload.fromId)
+                    .then(async fromId => {
+                        if (fromId === null) return
+                        const decryptedMessage =
+                            await this.crypto.decrypt(encryptedMessage)
+                        this.dispatch(decryptedMessage, fromId)
                     })
                     .catch(error => {
                         this.handleError({
@@ -1041,6 +1144,81 @@ export class MessagingPeer {
     }
 
     /** Passes a frame to the user's handlers and to the response waiters. */
+    /**
+     * The sender a received message is from, or null (reported on onError)
+     * when it is not signed by the pinned key of the peer it names, is for
+     * another peer, or was delivered before.
+     * Unsigned messages and unpinned senders pass, under the id the server
+     * names, only with `trustServerKeyDirectory`.
+     */
+    private async authenticatePeerMessage(
+        message: Partial<SignedPeerMessage>,
+        serverFromId: unknown,
+    ): Promise<string | null> {
+        const refuse = (details: string) => {
+            this.handleError({ type: "UNAUTHENTICATED_MESSAGE", details })
+            return null
+        }
+        const sender = message.sender
+        const trustServer = this.config.trustServerKeyDirectory === true
+        if (!sender || typeof sender !== "object") {
+            return trustServer && typeof serverFromId === "string"
+                ? serverFromId
+                : refuse("Message carries no sender signature")
+        }
+        const { clientId, targetId, messageId, serializedSignature } = sender
+        if (
+            typeof clientId !== "string" ||
+            typeof targetId !== "string" ||
+            typeof messageId !== "string" ||
+            typeof serializedSignature !== "string"
+        ) {
+            return refuse("Message sender signature is malformed")
+        }
+        if (targetId !== this.config.clientId) {
+            return refuse(`Message is for ${targetId}, not this peer`)
+        }
+        if (serverFromId !== clientId) {
+            return refuse(`Message signed by ${clientId} arrived as from ${String(serverFromId)}`)
+        }
+        const pinned = this.pinnedPeers.get(clientId)
+        if (!pinned) {
+            return trustServer
+                ? clientId
+                : refuse(`No pinned keys for peer ${clientId}`)
+        }
+        let valid = false
+        try {
+            valid = await unifiedCrypto.verify({
+                algorithm: "ml-dsa",
+                signature: deserializeUint8Array(serializedSignature),
+                message: peerMessagePreimage(
+                    clientId,
+                    targetId,
+                    messageId,
+                    message.serializedCipherText ?? "",
+                    message.serializedEncryptedData ?? "",
+                ),
+                publicKey: pinned.signingKey,
+            })
+        } catch {
+            valid = false
+        }
+        if (!valid) {
+            return refuse(`Message from ${clientId} is not signed by its pinned key`)
+        }
+        const seenKey = clientId + "\u0000" + messageId
+        if (this.seenMessageIds.has(seenKey)) {
+            return refuse(`Message ${messageId} from ${clientId} was delivered before`)
+        }
+        this.seenMessageIds.add(seenKey)
+        if (this.seenMessageIds.size > MessagingPeer.MAX_SEEN_MESSAGE_IDS) {
+            const oldest = this.seenMessageIds.values().next().value
+            if (oldest !== undefined) this.seenMessageIds.delete(oldest)
+        }
+        return clientId
+    }
+
     private dispatch(message: any, fromId: string): void {
         this.messageHandlers.forEach(handler => handler(message, fromId))
         this.responseWaiters.forEach(waiter => waiter(message, fromId))
@@ -1079,4 +1257,11 @@ export class MessagingPeer {
             this.sendToServer(message)
         }
     }
+}
+
+/** 16 random bytes, hex: a message id no other message shares. */
+function randomMessageId(): string {
+    const bytes = new Uint8Array(16)
+    globalThis.crypto.getRandomValues(bytes)
+    return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("")
 }

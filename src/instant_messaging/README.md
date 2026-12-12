@@ -2,12 +2,34 @@
 
 A TypeScript class for peer-to-peer communication through a signaling server with automatic encryption/decryption.
 
+> For new code prefer `L2PSMessagingPeer`.
+
+## Trust model
+
+The signaling server routes frames and answers key requests. It is not
+trusted with keys or sender names:
+
+-   Each peer's keys (`MessagingPeerKeys`: its ML-KEM encryption key and its
+    ML-DSA signing key) are exchanged out of band. `peer.ownKeys()` returns
+    the keys to hand out; `peerKeys` in the config or `peer.pinPeer(id, keys)`
+    pins another peer's keys.
+-   `sendMessage` encrypts only to a pinned key and signs every message
+    (sender, recipient, message id and ciphertext) with the sender's ML-DSA
+    key. It throws for a peer that is not pinned.
+-   A received message reaches `onMessage` only when it is signed by the
+    pinned key of the peer it names and is addressed to this peer. Others are
+    dropped and reported on `onError` as `UNAUTHENTICATED_MESSAGE`, as is a
+    message delivered a second time.
+-   `trustServerKeyDirectory: true` restores the old behaviour: keys from the
+    server, unsigned messages under the id the server names. The server can
+    then read and forge messages.
+
 ## Design Overview
 
 MessagingPeer provides a robust implementation for peer-to-peer communication with the following key features:
 
 -   **WebSocket-based Signaling Server**: Facilitates peer discovery and message routing
--   **Automatic Encryption/Decryption**: Uses ml-kem-aes for secure message exchange
+-   **Automatic Encryption/Decryption**: Uses ml-kem-aes to keys pinned out of band, and ML-DSA signatures on every message
 -   **Connection Management**: Handles connection, disconnection, and automatic reconnection
 -   **Event-Based Architecture**: Uses handlers for different message types and events
 -   **Promise-Based API**: For request-response patterns like peer discovery and public key exchange
@@ -26,9 +48,10 @@ The system consists of:
 
 1. **Connection**: Peer connects to signaling server and registers with public key
 2. **Discovery**: Peer discovers other available peers
-3. **Public Key Exchange**: Peer requests public keys of other peers
+3. **Public Key Exchange**: Peers exchange their keys out of band and pin them
 4. **Message Exchange**:
-    - Sender encrypts message with recipient's public key
+    - Sender encrypts message with recipient's pinned public key and signs it
+    - Recipient checks the signature against the sender's pinned signing key
     - Message is sent through signaling server
     - Recipient decrypts message using their private key
     - Decrypted message is passed to registered handlers
@@ -49,6 +72,8 @@ const peer = new MessagingPeer({
     serverUrl: "wss://your-signaling-server",
     clientId: "your-unique-id",
     publicKey: yourPublicKey, // Your ml-kem public key
+    // Keys of the peers you talk to, learned out of band
+    peerKeys: { "target-peer-id": targetPeerKeys },
 })
 
 // Connect to the server
@@ -169,6 +194,8 @@ const peer = new MessagingPeer({
     serverUrl: "wss://your-signaling-server",
     clientId: "your-unique-id",
     publicKey: yourPublicKey, // Your ml-kem public key
+    // Keys of the peers you talk to, learned out of band
+    peerKeys: { "target-peer-id": targetPeerKeys },
 })
 
 // Connect to the server
@@ -271,7 +298,7 @@ MessagingPeer provides several methods for request-response patterns:
 
 -   **registerAndWait**: Register with the server and wait for confirmation
 -   **discoverPeers**: Discover all connected peers
--   **requestPublicKey**: Request a peer's public key
+-   **requestPublicKey**: Request a peer's public key from the server (not authenticated)
 -   **respondToServer**: Respond to a server question
 
 ## TODO: Future Documentation

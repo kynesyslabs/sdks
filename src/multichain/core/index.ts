@@ -32,7 +32,8 @@ export {
 // SECTION: Chain SDKs
 export { EVM, EVM_DEFAULT_MAX_FEE_PER_GAS, EVM_DEFAULT_MAX_PRIORITY_FEE_PER_GAS, EVM_DEFAULT_MAX_TOTAL_FEE } from './evm'
 export type { EvmFeeCaps } from './evm'
-export { IBC } from './ibc'
+export { IBC, IBC_DEFAULT_MAX_GAS_LIMIT } from './ibc'
+export type { IbcFeeCaps } from './ibc'
 export { MULTIVERSX } from './multiversx'
 export { SOLANA } from './solana'
 export { TON, TON_NETWORK_GLOBAL_ID } from "./ton"

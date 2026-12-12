@@ -36,6 +36,14 @@ describe("demos-native signMessage protocol preimage guard", () => {
       `demos-tx:v1:malformed`,
       `demos-l2ps:v1:malformed`,
       `l2ps-settlement:v1:${CHAIN_ID}:${SUBNET}:${HASH}`,
+      `demos-web2:v1:github:someone:${ADDRESS}`,
+      `dacs-domain:v1:example.com:${ADDRESS}`,
+      `dacs-agreement:v1:${HASH}`,
+      `dacs-binding:v1:${HASH}`,
+      `dacs-channelmsg:v1:${HASH}`,
+      `dacs-verifyresult:v1:${HASH}`,
+      `dacs-vlei-attestation:v1:${HASH}`,
+      "dw2p",
     ];
     for (const message of preimages) {
       await expect(demos.signMessage(message)).rejects.toThrow(
@@ -46,6 +54,11 @@ describe("demos-native signMessage protocol preimage guard", () => {
         /^[0-9a-f]{128}$/,
       );
     }
+  });
+
+  it("still signs a message that only contains the web2 proof word", async () => {
+    const demos = await connectedDemos();
+    assert.match(await demos.signMessage("dw2p proof"), /^[0-9a-f]{128}$/);
   });
 
   it("still signs ordinary messages byte-for-byte", async () => {

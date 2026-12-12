@@ -155,9 +155,99 @@ function confirmedFee(
     }
 }
 
-/** Total fee in OS, or zero when the node did not expose a fee. */
+/**
+ * What the signed transaction spends beyond its fee fields, in OS, and
+ * whether that is bounded.
+ *
+ *  - Burns: the balance its signed `gcr_edits` take from the sender and do
+ *    not credit to any account (a storage program's size fee, a TLSNotary
+ *    fee). A transfer removes and credits the same amount, so it adds
+ *    nothing.
+ *  - IPFS charges: the signed `custom_charges.ipfs.max_cost_os`, the most
+ *    the node may charge. An IPFS operation other than an unpin that signed
+ *    no ceiling is unbounded, as is a storage program or a native operation
+ *    other than a send whose edits are not echoed back.
+ */
+function signedCharges(
+    transaction: Transaction | undefined,
+): { chargesOs: bigint; bounded: boolean } {
+    const content = transaction?.content
+    if (!content) return { chargesOs: 0n, bounded: true }
+    let chargesOs = 0n
+    let bounded = true
+
+    const edits: unknown = content.gcr_edits
+    if (Array.isArray(edits)) {
+        chargesOs += burnedOs(edits, content.from_ed25519_address)
+    } else if (
+        content.type === "storageProgram" ||
+        (content.type === "native" && !isNativeSend(content))
+    ) {
+        bounded = false
+    }
+
+    if (content.type === "ipfs") {
+        const operation = (content.data as [string, { operation?: unknown }] | undefined)?.[1]
+            ?.operation
+        const maxCost: unknown = content.custom_charges?.ipfs?.max_cost_os
+        if (typeof maxCost === "string" && DECIMAL_INTEGER.test(maxCost)) {
+            chargesOs += BigInt(maxCost)
+        } else if (operation !== "IPFS_UNPIN") {
+            bounded = false
+        }
+    }
+    return { chargesOs, bounded }
+}
+
+/**
+ * Balance the edits remove from `sender` beyond what they credit to any
+ * account, in OS. Rollback edits are not applied when a transaction lands,
+ * so they are not counted.
+ */
+function burnedOs(edits: unknown[], sender: unknown): bigint {
+    const from = typeof sender === "string" ? sender.toLowerCase() : null
+    let removedOs = 0n
+    let creditedOs = 0n
+    for (const edit of edits as Array<Record<string, unknown> | null>) {
+        if (edit?.type !== "balance" || edit.isRollback === true) continue
+        const amount = feeFieldToOs(edit.amount as number | string | null | undefined)
+        if (edit.operation === "add") {
+            creditedOs += amount
+        } else if (
+            edit.operation === "remove" &&
+            typeof edit.account === "string" &&
+            edit.account.toLowerCase() === from
+        ) {
+            removedOs += amount
+        }
+    }
+    return removedOs > creditedOs ? removedOs - creditedOs : 0n
+}
+
+/**
+ * The transaction's whole cost in OS: its fee (`confirmedFee`) plus what it
+ * burns or may be charged (`signedCharges`). `complete` is false when a part
+ * of it is not reported or not bounded, `bounded` when the charges are not.
+ */
+function confirmedCost(
+    validityData: RPCResponseWithValidityData,
+): { feeOs: bigint; chargesOs: bigint; complete: boolean; bounded: boolean } {
+    const fee = confirmedFee(validityData)
+    const charges = signedCharges(validityData?.response?.data?.transaction)
+    return {
+        feeOs: fee.feeOs + charges.chargesOs,
+        chargesOs: charges.chargesOs,
+        complete: fee.complete && charges.bounded,
+        bounded: charges.bounded,
+    }
+}
+
+/**
+ * Total cost in OS: the fee (zero when the node did not expose one) plus
+ * what the signed transaction burns or may be charged.
+ */
 export function totalFeeOs(validityData: RPCResponseWithValidityData): bigint {
-    return confirmedFee(validityData).feeOs
+    return confirmedCost(validityData).feeOs
 }
 
 /**
@@ -281,7 +371,7 @@ export async function runProgrammaticTx(
     const hash = transaction.hash
     const referenceBlock = validityData.response.data.reference_block
 
-    const { feeOs, complete } = confirmedFee(validityData)
+    const { feeOs, chargesOs, complete, bounded } = confirmedCost(validityData)
     const feeDem = osToDem(feeOs)
     const capOs = resolveCapOs(opts.maxFee)
     const withinFeeCap = capOs === null || (complete && feeOs <= capOs)
@@ -291,6 +381,7 @@ export async function runProgrammaticTx(
         validityData,
         feeOs,
         feeDem,
+        chargesOs,
         withinFeeCap,
         referenceBlock,
     }
@@ -316,6 +407,12 @@ export async function runProgrammaticTx(
         allowed = await mode(info)
     } else {
         // "auto": enforce the fee ceiling loudly.
+        if (!withinFeeCap && !bounded) {
+            throw new Error(
+                "[programmatic-tx] the transaction signs no ceiling for what it may be charged " +
+                    "(an IPFS operation needs customCharges from a quote), so it cannot be checked against maxFee",
+            )
+        }
         if (!withinFeeCap && !complete) {
             throw new Error(
                 "[programmatic-tx] confirm response did not report a fee to check against maxFee",
