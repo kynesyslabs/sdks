@@ -293,8 +293,10 @@ export class MessagingPeer {
     private isReconnecting = false
     private pinnedPeers: Map<string, MessagingPeerKeys> = new Map()
     /**
-     * Messages delivered within the age window, with when they were sent,
-     * so a replayed one is dropped. Older ones are refused by age instead.
+     * Messages delivered, with when they arrived, in arrival order, so a
+     * replayed one is dropped. Each is kept for the age window plus the clock
+     * skew, as long as a replay of it could still pass the age check; older
+     * ones are pruned from the front, so a message costs O(1) on average.
      */
     private seenMessages: Map<string, number> = new Map()
     private static readonly DEFAULT_MAX_MESSAGE_AGE_MS = 7 * 24 * 60 * 60 * 1000
@@ -1231,14 +1233,16 @@ export class MessagingPeer {
         if (sentAt < now - maxAge || sentAt > now + MessagingPeer.MAX_CLOCK_SKEW_MS) {
             return refuse(`Message ${messageId} from ${clientId} is outside the accepted age`)
         }
-        for (const [key, seenAt] of this.seenMessages) {
-            if (seenAt < now - maxAge) this.seenMessages.delete(key)
+        const keepFrom = now - maxAge - MessagingPeer.MAX_CLOCK_SKEW_MS
+        for (const [key, arrivedAt] of this.seenMessages) {
+            if (arrivedAt >= keepFrom) break
+            this.seenMessages.delete(key)
         }
         const seenKey = clientId + "\u0000" + messageId
         if (this.seenMessages.has(seenKey)) {
             return refuse(`Message ${messageId} from ${clientId} was delivered before`)
         }
-        this.seenMessages.set(seenKey, sentAt)
+        this.seenMessages.set(seenKey, now)
         return clientId
     }
 

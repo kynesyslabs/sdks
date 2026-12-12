@@ -189,6 +189,46 @@ describe("legacy MessagingPeer key and sender authentication", () => {
         expect(b.errors.map(e => e.details)).toEqual([expect.stringMatching(/outside the accepted age/)])
     })
 
+    it("keeps a message dated ahead of the receiver's clock until its replay would fail the age check", async () => {
+        const a = connected("alice", alice, { peerKeys: { bob: bob.keys } })
+        const b = connected("bob", bob, { peerKeys: { alice: alice.keys }, maxMessageAgeMs: 60_000 })
+        const start = Date.now()
+        const now = jest.spyOn(Date, "now").mockReturnValue(start + 30_000)
+        await a.peer.sendMessage("bob", "ahead")
+        const { message } = lastMessageFrame(a.socket).payload
+        now.mockReturnValue(start)
+        b.socket.receive({ type: "message", payload: { message, fromId: "alice" } })
+        await settle()
+
+        // Past the window counted from arrival, still inside it counted from the send date
+        now.mockReturnValue(start + 85_000)
+        b.socket.receive({ type: "message", payload: { message, fromId: "alice" } })
+        await settle()
+
+        expect(b.received.map(r => r.text)).toEqual(["ahead"])
+        expect(b.errors.map(e => e.details)).toEqual([expect.stringMatching(/delivered before/)])
+    })
+
+    it("prunes delivered ids from the front only", async () => {
+        const a = connected("alice", alice, { peerKeys: { bob: bob.keys } })
+        const b = connected("bob", bob, { peerKeys: { alice: alice.keys }, maxMessageAgeMs: 60_000 })
+        const seen = (b.peer as unknown as { seenMessages: Map<string, number> }).seenMessages
+        const start = Date.now()
+        const now = jest.spyOn(Date, "now").mockReturnValue(start)
+        for (const text of ["one", "two"]) {
+            await a.peer.sendMessage("bob", text)
+            b.socket.receive({ type: "message", payload: { message: lastMessageFrame(a.socket).payload.message, fromId: "alice" } })
+            await settle()
+        }
+        now.mockReturnValue(start + 10 * 60_000)
+        await a.peer.sendMessage("bob", "three")
+        b.socket.receive({ type: "message", payload: { message: lastMessageFrame(a.socket).payload.message, fromId: "alice" } })
+        await settle()
+
+        expect(b.received.map(r => r.text)).toEqual(["one", "two", "three"])
+        expect(seen.size).toBe(1)
+    })
+
     it("refuses a message dated in the future and one whose date was changed", async () => {
         const a = connected("alice", alice, { peerKeys: { bob: bob.keys } })
         const b = connected("bob", bob, { peerKeys: { alice: alice.keys } })
