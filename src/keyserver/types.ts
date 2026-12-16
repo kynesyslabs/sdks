@@ -96,9 +96,14 @@ export interface OAuthUserInfo {
  * Cryptographic proof that the Key Server performed the verification
  */
 export interface DAHRAttestation {
+    /** Canonical attestation envelope version. Legacy unversioned attestations are rejected. */
+    attestationVersion: "1";
     /** SHA256 hash of the request payload */
     requestHash: string;
-    /** SHA256 hash of the response payload */
+    /**
+     * SHA256 hash of the domain-separated canonical OAuth attestation envelope.
+     * The envelope binds the result user, request hash, and all attestation metadata.
+     */
     responseHash: string;
     /** Ed25519 signature over responseHash */
     signature: {

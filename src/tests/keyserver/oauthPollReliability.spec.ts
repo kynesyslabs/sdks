@@ -30,6 +30,7 @@ const completedBody = {
         verifiedAt: 1,
     },
     attestation: {
+        attestationVersion: "1",
         requestHash: "abc",
         responseHash: "def",
         signature: { type: "Ed25519", data: "sig" },

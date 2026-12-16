@@ -26,11 +26,17 @@
 
 export { KeyServerClient } from "./KeyServerClient";
 export { OAuthError } from "./errors";
-export { verifyAttestation, verifyOAuthAttestation } from "./verification";
+export {
+    createOAuthAttestationResponseHash,
+    OAUTH_ATTESTATION_DOMAIN_PREFIX,
+    verifyAttestation,
+    verifyOAuthAttestation,
+} from "./verification";
 export type { OAuthErrorCode } from "./errors";
 export type {
     VerifyAttestationOptions,
     AttestationVerificationResult,
+    OAuthAttestationClaims,
 } from "./verification";
 export type {
     KeyServerClientConfig,

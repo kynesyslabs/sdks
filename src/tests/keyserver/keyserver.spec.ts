@@ -206,6 +206,7 @@ describe("KeyServerClient", () => {
             };
 
             const mockAttestation: DAHRAttestation = {
+                attestationVersion: "1",
                 requestHash: "abc123",
                 responseHash: "def456",
                 signature: {
@@ -271,6 +272,7 @@ describe("KeyServerClient", () => {
             };
 
             const mockAttestation: DAHRAttestation = {
+                attestationVersion: "1",
                 requestHash: "abc123",
                 responseHash: "def456",
                 signature: { type: "Ed25519", data: "sig789" },
@@ -335,6 +337,7 @@ describe("KeyServerClient", () => {
             };
 
             const mockAttestation: DAHRAttestation = {
+                attestationVersion: "1",
                 requestHash: "abc",
                 responseHash: "def",
                 signature: { type: "Ed25519", data: "sig" },
