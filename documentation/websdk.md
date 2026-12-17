@@ -4,6 +4,10 @@ The web SDK is published as part of `@kynesyslabs/demosdk`.
 
 ```ts
 import { demos } from "@kynesyslabs/demosdk/websdk"
+
+function assert(condition: boolean) {
+    if (!condition) throw new Error("Unexpected SDK state")
+}
 ```
 
 ### Connecting to a node
