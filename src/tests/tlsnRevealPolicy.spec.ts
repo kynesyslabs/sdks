@@ -359,6 +359,28 @@ describe("one exchange per proof", () => {
         }
     })
 
+    it("refuses a response that hides as many bytes as its Content-Length, or hides in an interim block", () => {
+        const sent = request([["authorization", BEARER], ["connection", "close"], ["host", "api.github.com"]])
+        const long = enc(`HTTP/1.1 200 OK\r\nContent-Length: 2\r\nSet-Cookie: s=12\r\n\r\n{}`)
+        expect(twoExchangeRefusal(sent, long, computeRevealRanges(sent, long))).toContain("request a new session")
+        const interim = enc(
+            `HTTP/1.1 103 Early Hints\r\nSet-Cookie: s=1\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: ${BODY.length}\r\n\r\n${BODY}`,
+        )
+        expect(twoExchangeRefusal(sent, interim, computeRevealRanges(sent, interim))).toContain("request a new session")
+    })
+
+    it("counts only the first Connection line, and only an exact close", () => {
+        for (const [first, alone] of [
+            ["close", true],
+            ["CLOSE", true],
+            ["keep-alive, close", false],
+            ["keep-alive", false],
+        ] as const) {
+            const sent = request([["connection", first], ["connection", "close"], ["authorization", BEARER]])
+            expect(twoExchangeRefusal(sent, RESPONSE, computeRevealRanges(sent, RESPONSE)) === null).toBe(alone)
+        }
+    })
+
     it("accepts a request that hides nothing", () => {
         const sent = request([["host", "api.github.com"], ["x-demos-bind", BIND], ["accept", "application/json"]])
         expect(twoExchangeRefusal(sent, RESPONSE, computeRevealRanges(sent, RESPONSE))).toBeNull()

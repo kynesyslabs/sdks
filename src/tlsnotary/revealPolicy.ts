@@ -419,27 +419,12 @@ export function enforceRevealPolicy(
  * hidden credential value only when `Connection: close` comes before it (or
  * the response hides nothing a second response could hide behind). Every
  * spelling is a separate map key but the same header, so the first one
- * written decides: with one hidden credential the order is wrong in about
- * one run in seventeen instead of one in two. Each costs 19 sent bytes.
+ * written decides: with k hidden values the order is wrong in k of 64 + k
+ * runs instead of k of 1 + k. They cost about 1.2 KB of the sent limit.
  */
-export const CONNECTION_CLOSE_SPELLINGS: readonly string[] = [
-    "Connection",
-    "connection",
-    "CONNECTION",
-    "cOnnection",
-    "coNnection",
-    "conNection",
-    "connEction",
-    "conneCtion",
-    "connecTion",
-    "connectIon",
-    "connectiOn",
-    "connectioN",
-    "COnnection",
-    "CoNnection",
-    "CONnection",
-    "ConNection",
-]
+export const CONNECTION_CLOSE_SPELLINGS: readonly string[] = Array.from({ length: 64 }, (_, mask) =>
+    [..."connection"].map((ch, i) => (mask & (1 << i) ? ch.toUpperCase() : ch)).join(""),
+)
 
 /** `headers` with any caller Connection header replaced by Connection: close. */
 export function withConnectionClose(headers: Record<string, string>): Record<string, string> {
@@ -462,19 +447,16 @@ function firstHidden(ranges: Range[], from: number, to: number): number {
     return at < to ? at : -1
 }
 
-const closes = (bytes: Uint8Array, h: HeaderSpan): boolean =>
-    h.name === "connection" &&
-    latin1(bytes, h.value.start, h.value.end)
-        .split(",")
-        .some(option => option.trim().toLowerCase() === "close")
-
 /**
  * Why a node would refuse these ranges as possibly two exchanges, or null.
  * A hidden request value could end the request and carry a second one, and
- * a hidden response value could join two responses. So a response may hide
- * a value only when the request is answered alone (it hides nothing, or
- * reveals `Connection: close` before its first hidden byte) or behind its
- * own revealed `Content-Length`.
+ * a hidden response value could join two responses. The request is answered
+ * alone when it hides nothing, or when its first Connection line reads
+ * exactly `close` and comes before its first hidden byte with no bare CR or
+ * LF before it. Otherwise a final response may hide a value only after its
+ * own revealed Content-Length and fewer bytes than that length (a span
+ * reaching a second response would hold the whole first body); an interim
+ * response may hide nothing. The same rule as the node's httpTranscript.
  */
 export function twoExchangeRefusal(
     sent: Uint8Array | number[],
@@ -483,23 +465,53 @@ export function twoExchangeRefusal(
 ): string | null {
     const sentBytes = sent instanceof Uint8Array ? sent : Uint8Array.from(sent)
     const recvBytes = recv instanceof Uint8Array ? recv : Uint8Array.from(recv)
-    const req = parseHttpMessage(sentBytes)
-    const headEnd = req.headersEnd?.end ?? sentBytes.length
-    const sentHidden = firstHidden(commit.sent, 0, headEnd)
-    const alone =
-        sentHidden < 0 || req.headers.some(h => h.line.end <= sentHidden && closes(sentBytes, h))
-    if (alone || recvBytes.length === 0) return null
+    if (answeredAlone(sentBytes, commit.sent) || recvBytes.length === 0) return null
     for (const res of parseHttpResponses(recvBytes)) {
         const end = res.headersEnd?.end ?? recvBytes.length
         const hidden = firstHidden(commit.recv, res.startLine.start, end)
         if (hidden < 0) continue
-        if (res.headers.some(h => h.line.end <= hidden && h.name === "content-length")) continue
-        return (
-            "a response header value is hidden while the request hides a value before Connection: close " +
-            "(tlsn-wasm chose the header order); a node would refuse this proof, so request a new session"
-        )
+        if (!withinLength(recvBytes, res, commit.recv, hidden, end)) {
+            return (
+                "a response header value is hidden while the request hides a value before Connection: close " +
+                "(tlsn-wasm chose the header order); a node would refuse this proof, so request a new session"
+            )
+        }
     }
     return null
+}
+
+function answeredAlone(sent: Uint8Array, ranges: Range[]): boolean {
+    const req = parseHttpMessage(sent)
+    const hidden = firstHidden(ranges, 0, req.headersEnd?.end ?? sent.length)
+    if (hidden < 0) return true
+    for (const h of req.headers) {
+        if (h.line.end > hidden) return false
+        const text = latin1(sent, h.line.start, h.line.end - 2)
+        if (/[\r\n]/.test(text)) return false
+        if (h.name === "connection") return latin1(sent, h.value.start, h.value.end).toLowerCase() === "close"
+    }
+    return false
+}
+
+function withinLength(bytes: Uint8Array, res: HttpMessageSpans, ranges: Range[], hidden: number, end: number): boolean {
+    const status = statusCode(bytes, res.startLine)
+    if (status === null || status < 200) return false
+    let hiddenBytes = 0
+    for (let at = res.startLine.start; at < end; ) {
+        const next = firstHidden(ranges, at, end)
+        if (next < 0) break
+        const covered = mergeRanges(ranges).find(r => r.start > next && r.start < end)
+        const stop = covered ? covered.start : end
+        hiddenBytes += stop - next
+        at = stop
+    }
+    for (const h of res.headers) {
+        if (h.line.end > hidden) break
+        if (h.name !== "content-length") continue
+        const value = latin1(bytes, h.value.start, h.value.end)
+        return /^[0-9]{1,9}$/.test(value) && hiddenBytes < Number(value)
+    }
+    return false
 }
 
 /**
