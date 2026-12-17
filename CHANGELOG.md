@@ -2,7 +2,27 @@
 
 ## Unreleased
 
-_Nothing unreleased — `main` and npm `latest` are both 4.0.32._
+_No unreleased changes recorded._
+
+## 4.0.33
+
+### Breaking
+- L2PS messaging requires a node that signs its `hello` for each connection
+  (#380). Legacy `MessagingPeer` clients now need pinned peer keys and
+  signed messages by default (#383).
+- Name the network before connecting a TON wallet. Aptos checks the chain
+  ID when signing. BTC testnet and regtest mnemonic wallets now derive a
+  different address; the old address still uses the mainnet path. BTC also
+  checks the source transaction before signing an input (#382).
+- vLEI verification requires an authenticated credential source and checks
+  credential identifiers. Attestations must match the verified LEI (#382).
+- `demos.run.*` applies `maxFee` to the whole cost, including applicable
+  burns and IPFS charges. IBC checks gas and fee caps before signing. d402
+  uses a versioned memo for ambiguous resource IDs (#383).
+- In demos-native, `signMessage` now rejects the `dacs-` and `demos-web2:`
+  prefixes and the exact message `dw2p` by default (#383).
+
+See the detailed notes below for migration options and new helpers.
 
 ## 4.0.32
 
@@ -208,9 +228,9 @@ _Nothing unreleased — `main` and npm `latest` are both 4.0.32._
 ### Fixed
 - Correct the nonce contract and cover the DAHR lag (#118).
 
-## 4.0.18 – 4.0.32 — detailed release notes
+## 4.0.18 – 4.0.33 — detailed release notes
 
-> Expanded notes for the released 4.0.18–4.0.32 line. The per-version summaries
+> Expanded notes for the released 4.0.18–4.0.33 line. The per-version summaries
 > above say which release each change first shipped in; the entries below give
 > the full behaviour and upgrade detail.
 
