@@ -214,6 +214,8 @@ export interface ErrorResponse extends ProtocolFrame<"error"> {
         code: ErrorCode
         message: string
         details?: string
+        /** Suggested wait in milliseconds for RATE_LIMITED or L2PS_BACKLOG_FULL. */
+        retryAfterMs?: number
     }
 }
 

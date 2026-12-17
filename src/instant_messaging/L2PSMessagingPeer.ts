@@ -144,6 +144,19 @@ export type L2PSErrorHandler = (error: ErrorResponse["payload"]) => void
 export type L2PSPeerHandler = (publicKey: string) => void
 export type L2PSConnectionStateHandler = (state: "connected" | "disconnected" | "reconnecting") => void
 
+/** A request the relay refused. The caller decides whether to retry. */
+export class L2PSMessagingError extends Error {
+    readonly code: ErrorCode
+    readonly retryAfterMs?: number
+
+    constructor({ code, message, retryAfterMs }: ErrorResponse["payload"]) {
+        super(message || "Server error")
+        this.name = "L2PSMessagingError"
+        this.code = code
+        if (retryAfterMs !== undefined) this.retryAfterMs = retryAfterMs
+    }
+}
+
 // ─── Internal protocol frame ────────────────────────────────────
 
 interface OutgoingFrame {
@@ -728,7 +741,13 @@ export class L2PSMessagingPeer {
             case "peer_left":
                 return typeof body.publicKey === "string" && body.publicKey.length > 0
             case "error":
-                return typeof body.code === "string" && typeof body.message === "string"
+                return (
+                    typeof body.code === "string" &&
+                    typeof body.message === "string" &&
+                    (body.retryAfterMs === undefined ||
+                        (typeof body.retryAfterMs === "number" &&
+                            Number.isSafeInteger(body.retryAfterMs) && body.retryAfterMs >= 0))
+                )
             default:
                 return true
         }
@@ -771,7 +790,7 @@ export class L2PSMessagingPeer {
             const pending = this.pendingResponses.get(frame.requestId)!
             clearTimeout(pending.timer)
             this.pendingResponses.delete(frame.requestId)
-            pending.reject(new Error((frame.payload as ErrorResponse["payload"])?.message || "Server error"))
+            pending.reject(new L2PSMessagingError(frame.payload as ErrorResponse["payload"]))
             return
         }
 
