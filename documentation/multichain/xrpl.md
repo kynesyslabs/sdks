@@ -53,10 +53,10 @@ console.log(`Address: ${address}`)
 
 ## Getting balance
 
-To get the balance of an account:
+You can read an account's XRP balance without connecting a wallet. Pass `false` as the second argument to request only XRP. By default, `getBalance` returns a list of balances across currencies.
 
 ```ts
-const balance = await instance.getBalance("rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe")
+const balance = await instance.getBalance("rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe", false)
 console.log(`Balance: ${balance} XRP`)
 ```
 
