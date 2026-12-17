@@ -47,7 +47,7 @@
         "micro-ed25519-hdkey": "^0.1.2",
         "near-api-js": "^4.0.4",
         "node-forge": "^1.4.4",
-        "node-seal": "^5.1.7",
+        "node-seal": "^7.1.0",
         "poseidon-lite": "^0.3.0",
         "protobufjs": "^7.6.2",
         "ripple-address-codec": "5.0.1",
@@ -1846,7 +1846,7 @@
 
     "node-releases": ["node-releases@2.0.59", "", {}, "sha512-5qr2okC4ItAI0hG5SaV0HoYMpnM/Y6+Oqr7AmPYy/2uEoGvS+GbSKLeRxSS1uAdu59yz0ouzcuXievSgg///WA=="],
 
-    "node-seal": ["node-seal@5.1.7", "", {}, "sha512-9dlw2CmzC+aqsk9u7LQHrBaov4mbKX3AltmweUa7VT5wYQbwfJPX2VpxDgCH0KttuSBCXf/txmQ2nablcbAMbg=="],
+    "node-seal": ["node-seal@7.1.0", "", {}, "sha512-HYzhTRUssijzXUJG6wGl/JgvVFgxpKLk69LMuXPi+Cm0Zfe878drj2eh8x7ZJxWVUUQZx0/n9/alQY9OPn6FOQ=="],
 
     "normalize-path": ["normalize-path@3.0.0", "", {}, "sha512-6eZs5Ls3WtCisHWp9S2GUy8dqkpGi4BVSz3GaqiE6ezub0512ESztXUwUB6C6IKbQkY2Pnb/mD4WYojCRwcwLA=="],
 
