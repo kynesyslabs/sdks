@@ -369,6 +369,17 @@ describe("one exchange per proof", () => {
         expect(twoExchangeRefusal(sent, interim, computeRevealRanges(sent, interim))).toContain("request a new session")
     })
 
+    it("refuses a hidden value in a response without a body", () => {
+        const sent = request([["authorization", BEARER], ["connection", "close"], ["host", "api.github.com"]])
+        const headSent = enc(new TextDecoder().decode(sent).replace(/^GET /, "HEAD "))
+        const head = enc(`HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nSet-Cookie: s=1\r\n\r\n`)
+        expect(twoExchangeRefusal(headSent, head, computeRevealRanges(headSent, head))).toContain("request a new session")
+        for (const status of ["204 No Content", "304 Not Modified"]) {
+            const recv = enc(`HTTP/1.1 ${status}\r\nContent-Length: 1000\r\nSet-Cookie: s=1\r\n\r\n`)
+            expect(twoExchangeRefusal(sent, recv, computeRevealRanges(sent, recv))).toContain("request a new session")
+        }
+    })
+
     it("counts only the first Connection line, and only an exact close", () => {
         for (const [first, alone] of [
             ["close", true],

@@ -455,8 +455,9 @@ function firstHidden(ranges: Range[], from: number, to: number): number {
  * exactly `close` and comes before its first hidden byte with no bare CR or
  * LF before it. Otherwise a final response may hide a value only after its
  * own revealed Content-Length and fewer bytes than that length (a span
- * reaching a second response would hold the whole first body); an interim
- * response may hide nothing. The same rule as the node's httpTranscript.
+ * reaching a second response would hold the whole first body); a response
+ * without a body (interim, 204, 304, or to HEAD) may hide nothing. The same
+ * rule as the node's httpTranscript.
  */
 export function twoExchangeRefusal(
     sent: Uint8Array | number[],
@@ -466,11 +467,13 @@ export function twoExchangeRefusal(
     const sentBytes = sent instanceof Uint8Array ? sent : Uint8Array.from(sent)
     const recvBytes = recv instanceof Uint8Array ? recv : Uint8Array.from(recv)
     if (answeredAlone(sentBytes, commit.sent) || recvBytes.length === 0) return null
+    const req = parseHttpMessage(sentBytes)
+    const method = latin1(sentBytes, req.startLine.start, req.startLine.end).split(" ", 1)[0].toUpperCase()
     for (const res of parseHttpResponses(recvBytes)) {
         const end = res.headersEnd?.end ?? recvBytes.length
         const hidden = firstHidden(commit.recv, res.startLine.start, end)
         if (hidden < 0) continue
-        if (!withinLength(recvBytes, res, commit.recv, hidden, end)) {
+        if (method === "HEAD" || !withinLength(recvBytes, res, commit.recv, hidden, end)) {
             return (
                 "a response header value is hidden while the request hides a value before Connection: close " +
                 "(tlsn-wasm chose the header order); a node would refuse this proof, so request a new session"
@@ -495,7 +498,8 @@ function answeredAlone(sent: Uint8Array, ranges: Range[]): boolean {
 
 function withinLength(bytes: Uint8Array, res: HttpMessageSpans, ranges: Range[], hidden: number, end: number): boolean {
     const status = statusCode(bytes, res.startLine)
-    if (status === null || status < 200) return false
+    // No body (interim, 204, 304): no length bounds a hidden span.
+    if (status === null || status < 200 || status === 204 || status === 304) return false
     let hiddenBytes = 0
     for (let at = res.startLine.start; at < end; ) {
         const next = firstHidden(ranges, at, end)
