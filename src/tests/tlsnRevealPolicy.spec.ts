@@ -6,8 +6,11 @@ import {
     mergeRanges,
     parseHttpMessage,
     parseHttpResponses,
+    CONNECTION_CLOSE_SPELLINGS,
     TLSN_BIND_HEADER,
+    twoExchangeRefusal,
     withBindHeader,
+    withConnectionClose,
 } from "@/tlsnotary/revealPolicy"
 import type { Range } from "@/tlsnotary/types"
 
@@ -326,5 +329,69 @@ describe("bindHeaderFullyRevealed", () => {
             ["X-Demos-Bind", BIND],
         ])
         expect(bindHeaderFullyRevealed(twice, [{ start: 0, end: twice.length }])).toBe(false)
+    })
+})
+
+describe("one exchange per proof", () => {
+    const orders = permutations(HEADERS)
+    const before = (order: Array<[string, string]>, a: string, b: string) =>
+        order.findIndex(([n]) => n === a) < order.findIndex(([n]) => n === b)
+
+    it("lets the response hide Set-Cookie only when Connection: close precedes every hidden request value", () => {
+        for (const order of orders) {
+            const sent = request(order)
+            const refusal = twoExchangeRefusal(sent, RESPONSE, computeRevealRanges(sent, RESPONSE))
+            const closedFirst = before(order, "connection", "authorization") && before(order, "connection", "cookie")
+            expect(refusal === null).toBe(closedFirst)
+        }
+    })
+
+    it("accepts every order when the response hides nothing or hides behind its Content-Length", () => {
+        const plain = enc(`HTTP/1.1 200 OK\r\nContent-Length: ${BODY.length}\r\n\r\n${BODY}`)
+        const lengthFirst = enc(
+            `HTTP/1.1 200 OK\r\nContent-Length: ${BODY.length}\r\nSet-Cookie: s=1\r\n\r\n${BODY}`,
+        )
+        for (const order of orders) {
+            const sent = request(order)
+            for (const recv of [plain, lengthFirst]) {
+                expect(twoExchangeRefusal(sent, recv, computeRevealRanges(sent, recv))).toBeNull()
+            }
+        }
+    })
+
+    it("refuses a response that hides as many bytes as its Content-Length, or hides in an interim block", () => {
+        const sent = request([["authorization", BEARER], ["connection", "close"], ["host", "api.github.com"]])
+        const long = enc(`HTTP/1.1 200 OK\r\nContent-Length: 2\r\nSet-Cookie: s=12\r\n\r\n{}`)
+        expect(twoExchangeRefusal(sent, long, computeRevealRanges(sent, long))).toContain("request a new session")
+        const interim = enc(
+            `HTTP/1.1 103 Early Hints\r\nSet-Cookie: s=1\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: ${BODY.length}\r\n\r\n${BODY}`,
+        )
+        expect(twoExchangeRefusal(sent, interim, computeRevealRanges(sent, interim))).toContain("request a new session")
+    })
+
+    it("counts only the first Connection line, and only an exact close", () => {
+        for (const [first, alone] of [
+            ["close", true],
+            ["CLOSE", true],
+            ["keep-alive, close", false],
+            ["keep-alive", false],
+        ] as const) {
+            const sent = request([["connection", first], ["connection", "close"], ["authorization", BEARER]])
+            expect(twoExchangeRefusal(sent, RESPONSE, computeRevealRanges(sent, RESPONSE)) === null).toBe(alone)
+        }
+    })
+
+    it("accepts a request that hides nothing", () => {
+        const sent = request([["host", "api.github.com"], ["x-demos-bind", BIND], ["accept", "application/json"]])
+        expect(twoExchangeRefusal(sent, RESPONSE, computeRevealRanges(sent, RESPONSE))).toBeNull()
+    })
+
+    it("sends Connection: close under every spelling, replacing the caller's", () => {
+        const headers = withConnectionClose({ Accept: "application/json", connection: "keep-alive", CONNECTION: "x" })
+        expect(headers.Accept).toBe("application/json")
+        const connection = Object.entries(headers).filter(([n]) => n.toLowerCase() === "connection")
+        expect(connection.map(([n]) => n).sort()).toEqual([...CONNECTION_CLOSE_SPELLINGS].sort())
+        expect(new Set(connection.map(([, v]) => v))).toEqual(new Set(["close"]))
+        expect(new Set(CONNECTION_CLOSE_SPELLINGS).size).toBe(CONNECTION_CLOSE_SPELLINGS.length)
     })
 })
