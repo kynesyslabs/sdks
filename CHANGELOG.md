@@ -2,7 +2,27 @@
 
 ## Unreleased
 
-_Nothing unreleased — `main` and npm `latest` are both 4.0.32._
+_Nothing unreleased — `main` and npm `latest` are both 4.0.34._
+
+## 4.0.34
+
+### Fixed
+- TLSNotary: a proof attests one HTTP exchange. The request sends
+  `Connection: close` so that it precedes hidden credential headers, and the
+  SDK refuses reveal ranges a node would refuse (a hidden response value not
+  bounded by its own revealed `Content-Length`, or in a response without a
+  body) before notarising, asking for a new session (#402, #403).
+- Exports `CONNECTION_CLOSE_SPELLINGS`, `withConnectionClose` and
+  `twoExchangeRefusal`.
+
+## 4.0.33
+
+### Fixed
+- Messaging requires the node's signed hello (#380).
+- Multichain and vLEI: signers are bound to their network and the vLEI
+  attester to its chain (#382).
+- Whole-cost fee cap, unambiguous d402 memo, pinned messaging keys, IBC fee
+  caps and a native sign guard (#383).
 
 ## 4.0.32
 
