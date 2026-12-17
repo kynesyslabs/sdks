@@ -414,6 +414,95 @@ export function enforceRevealPolicy(
 }
 
 /**
+ * Spellings of `Connection: close` the SDK sends. tlsn-wasm writes request
+ * headers in HashMap order, which differs per run, and a node accepts a
+ * hidden credential value only when `Connection: close` comes before it (or
+ * the response hides nothing a second response could hide behind). Every
+ * spelling is a separate map key but the same header, so the first one
+ * written decides: with one hidden credential the order is wrong in about
+ * one run in seventeen instead of one in two. Each costs 19 sent bytes.
+ */
+export const CONNECTION_CLOSE_SPELLINGS: readonly string[] = [
+    "Connection",
+    "connection",
+    "CONNECTION",
+    "cOnnection",
+    "coNnection",
+    "conNection",
+    "connEction",
+    "conneCtion",
+    "connecTion",
+    "connectIon",
+    "connectiOn",
+    "connectioN",
+    "COnnection",
+    "CoNnection",
+    "CONnection",
+    "ConNection",
+]
+
+/** `headers` with any caller Connection header replaced by Connection: close. */
+export function withConnectionClose(headers: Record<string, string>): Record<string, string> {
+    const out: Record<string, string> = {}
+    for (const [name, value] of Object.entries(headers)) {
+        if (name.toLowerCase() !== "connection") out[name] = value
+    }
+    for (const name of CONNECTION_CLOSE_SPELLINGS) out[name] = "close"
+    return out
+}
+
+function firstHidden(ranges: Range[], from: number, to: number): number {
+    let at = from
+    for (const r of mergeRanges(ranges)) {
+        if (r.end <= at) continue
+        if (r.start > at) break
+        at = r.end
+        if (at >= to) return -1
+    }
+    return at < to ? at : -1
+}
+
+const closes = (bytes: Uint8Array, h: HeaderSpan): boolean =>
+    h.name === "connection" &&
+    latin1(bytes, h.value.start, h.value.end)
+        .split(",")
+        .some(option => option.trim().toLowerCase() === "close")
+
+/**
+ * Why a node would refuse these ranges as possibly two exchanges, or null.
+ * A hidden request value could end the request and carry a second one, and
+ * a hidden response value could join two responses. So a response may hide
+ * a value only when the request is answered alone (it hides nothing, or
+ * reveals `Connection: close` before its first hidden byte) or behind its
+ * own revealed `Content-Length`.
+ */
+export function twoExchangeRefusal(
+    sent: Uint8Array | number[],
+    recv: Uint8Array | number[],
+    commit: CommitRanges,
+): string | null {
+    const sentBytes = sent instanceof Uint8Array ? sent : Uint8Array.from(sent)
+    const recvBytes = recv instanceof Uint8Array ? recv : Uint8Array.from(recv)
+    const req = parseHttpMessage(sentBytes)
+    const headEnd = req.headersEnd?.end ?? sentBytes.length
+    const sentHidden = firstHidden(commit.sent, 0, headEnd)
+    const alone =
+        sentHidden < 0 || req.headers.some(h => h.line.end <= sentHidden && closes(sentBytes, h))
+    if (alone || recvBytes.length === 0) return null
+    for (const res of parseHttpResponses(recvBytes)) {
+        const end = res.headersEnd?.end ?? recvBytes.length
+        const hidden = firstHidden(commit.recv, res.startLine.start, end)
+        if (hidden < 0) continue
+        if (res.headers.some(h => h.line.end <= hidden && h.name === "content-length")) continue
+        return (
+            "a response header value is hidden while the request hides a value before Connection: close " +
+            "(tlsn-wasm chose the header order); a node would refuse this proof, so request a new session"
+        )
+    }
+    return null
+}
+
+/**
  * Whether the bind header line is revealed in full, CRLF included. Exposed
  * so callers and tests can check a commit the same way a node does.
  */

@@ -36,7 +36,9 @@ import {
     buildBindValue,
     computeRevealRanges,
     enforceRevealPolicy,
+    twoExchangeRefusal,
     withBindHeader,
+    withConnectionClose,
 } from "./revealPolicy"
 import type {
     Prover as TProver,
@@ -266,6 +268,9 @@ export class TLSNotary {
                 : computeRevealRanges(sent, recv, {
                       revealResponseBody: request.revealResponseBody,
                   })
+            // Before notarisation: a proof a node refuses is not worth the wait.
+            const refusal = twoExchangeRefusal(sent, recv, commitRanges)
+            if (refusal) throw new Error(`TLSNotary: ${refusal}`)
 
             // Step 8: Notarize
             status("Generating attestation (this may take a moment)...")
@@ -401,10 +406,10 @@ export class TLSNotary {
      * instance is bound to a sender and a `tlsn_request`.
      */
     private requestHeaders(request: AttestRequest): Record<string, string> {
-        const headers: Record<string, string> = {
+        const headers = withConnectionClose({
             Accept: "application/json",
             ...request.headers,
-        }
+        })
         return this.config.binding
             ? withBindHeader(headers, buildBindValue(this.config.binding))
             : headers
