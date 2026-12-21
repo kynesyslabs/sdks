@@ -1,9 +1,8 @@
-import { Transaction, parseEther } from "ethers"
+import { Transaction, Wallet, parseEther } from "ethers"
 
 import { EVM } from "@/multichain/localsdk"
 import { getSampleTranfers, verifyNumberOrder } from "../utils"
 import { legacySeed } from "../utils/legacySeed"
-import { wallets } from "../utils/wallets"
 import chainProviders from "./chainProviders"
 import { Demos, prepareXMPayload, prepareXMScript } from "@/websdk"
 import { testSecret } from "@/tests/utils/testSecrets"
@@ -13,7 +12,11 @@ describe("EVM CHAIN TESTS", () => {
 
     beforeAll(async () => {
         const connected = await instance.connect()
-        await instance.connectWallet(wallets.evm.privateKey)
+        // These cases only sign and read the nonce, so any key works; a fresh
+        // one keeps CI free of committed or stored secrets.
+        await instance.connectWallet(
+            process.env.DEMOS_TEST_EVM_PRIVATE_KEY ?? Wallet.createRandom().privateKey,
+        )
 
         expect(connected).toBe(true)
     })
