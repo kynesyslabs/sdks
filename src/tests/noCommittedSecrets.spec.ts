@@ -43,6 +43,11 @@ const PATTERNS: { kind: string; re: RegExp }[] = [
     },
     // NEAR-style prefixed keys
     { kind: "prefixed key", re: new RegExp(`["'\`](?:ed25519|secp256k1):${BASE58}{40,}["'\`]`, "g") },
+    // Raw key bytes written as a number list and handed to a key constructor
+    {
+        kind: "byte-array key",
+        re: /(?:fromSecretKey|fromSeed|secret_?key|private_?key)\s*[:=(]\s*(?:\w+\.from\(|new \w+\()?\s*\[\s*(?:\d{1,3}\s*,\s*){31,}/gi,
+    },
     // Hex keys handed to a private-key name or a wallet/login call
     {
         kind: "hex private key",

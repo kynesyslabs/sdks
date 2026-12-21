@@ -21,7 +21,7 @@ describe("NEAR CHAIN TESTS", () => {
         await instance.connectWallet(
             testSecret("DEMOS_TEST_NEAR_PRIVATE_KEY"),
             {
-                accountId: "cwilvx.testnet",
+                accountId: testSecret("DEMOS_TEST_NEAR_ACCOUNT_ID"),
                 networkId: "testnet",
             },
         )
