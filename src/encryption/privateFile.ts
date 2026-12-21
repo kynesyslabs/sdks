@@ -79,19 +79,15 @@ export async function writePrivateFile(
 
     const handle = await fsp.open(tmp, flags, OWNER_ONLY)
     try {
-        // The umask can only narrow the creation mode; set it explicitly anyway
-        // so the result does not depend on the process environment.
-        await handle.chmod(OWNER_ONLY)
-        await handle.writeFile(data)
-        await handle.sync()
-    } catch (err) {
-        await handle.close().catch(() => undefined)
-        await fsp.unlink(tmp).catch(() => undefined)
-        throw err
-    }
-    await handle.close()
-
-    try {
+        try {
+            // The umask can only narrow the creation mode; set it explicitly
+            // anyway so the result does not depend on the process environment.
+            await handle.chmod(OWNER_ONLY)
+            await handle.writeFile(data)
+            await handle.sync()
+        } finally {
+            await handle.close()
+        }
         await fsp.rename(tmp, target)
     } catch (err) {
         await fsp.unlink(tmp).catch(() => undefined)

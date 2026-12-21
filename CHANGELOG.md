@@ -10,6 +10,11 @@
   directory the process cannot write to; previously such writes followed the
   link or kept the old permissions. On Windows the mode does not apply: keep
   key files in a directory only the current user can read.
+  Callers that saved through a symlinked key path, over a file owned by
+  another user (for example root in a container over a host user's file), into
+  a directory they cannot write, or onto a single-file bind mount (the rename
+  fails with EBUSY) now get an error: save to a regular file in a writable
+  directory you own.
 - Test suite: committed test wallets removed. Networked specs read their
   wallets from `DEMOS_TEST_*` environment variables
   (`src/tests/utils/testSecrets.ts`); offline specs use public BIP-39 vectors.

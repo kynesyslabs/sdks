@@ -42,7 +42,7 @@ To perform token transfers or other transactions, you need to connect your walle
 
 ```ts
 await instance.connectWallet(
-    "ed25519:4QRNiJk7A584sU3aV1xhqdbdairYJybjHJq9z78s7ntw2JVeBYybZ4r4Ec",
+    "ed25519:<your base58 secret key>",
     {
         accountId: "cwilvx.testnet",
     },

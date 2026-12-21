@@ -3,10 +3,11 @@ import { readFileSync } from "fs"
 import { wordlist } from "@scure/bip39/wordlists/english.js"
 
 /**
- * Test wallets used to be committed in the specs (GHSA-jxf7-fwj5-pv89), and a
- * committed secret is public for good. Networked specs now read their wallets
+ * Test wallets used to be committed in the specs, and a committed secret is
+ * public for good. Networked specs now read their wallets
  * from the environment (utils/testSecrets.ts); offline specs use public test
- * vectors. This spec fails when a secret-looking literal comes back.
+ * vectors. This spec fails when a secret-looking literal comes back in the
+ * tests, docs, examples or scripts.
  *
  * Add a value to PUBLIC_VECTORS only when it is a published test vector.
  */
@@ -40,6 +41,8 @@ const PATTERNS: { kind: string; re: RegExp }[] = [
         kind: "base58 secret key",
         re: new RegExp(`(?:secret_?key|private_?key|keypair)\\s*[:=(]?\\s*["'\`]${BASE58}{86,88}["'\`]`, "gi"),
     },
+    // NEAR-style prefixed keys
+    { kind: "prefixed key", re: new RegExp(`["'\`](?:ed25519|secp256k1):${BASE58}{40,}["'\`]`, "g") },
     // Hex keys handed to a private-key name or a wallet/login call
     {
         kind: "hex private key",
@@ -48,11 +51,11 @@ const PATTERNS: { kind: string; re: RegExp }[] = [
 ]
 
 function testFiles(): string[] {
-    return execFileSync("git", ["ls-files", "src/tests", "packages/*/test"], {
+    return execFileSync("git", ["ls-files", "src/tests", "packages/*/test", "documentation", "examples", "scripts"], {
         encoding: "utf8",
     })
         .split("\n")
-        .filter(file => /\.(ts|js|mjs|cjs|json)$/.test(file))
+        .filter(file => /\.(ts|js|mjs|cjs|json|md)$/.test(file))
         .filter(file => !file.endsWith("noCommittedSecrets.spec.ts"))
 }
 
@@ -61,7 +64,7 @@ function isRepeatedByte(hex: string): boolean {
     return /^([0-9a-f]{2})\1+$/i.test(body)
 }
 
-describe("no committed wallet secrets in tests", () => {
+describe("no committed wallet secrets", () => {
     const files = testFiles()
 
     it("scans the test tree", () => {

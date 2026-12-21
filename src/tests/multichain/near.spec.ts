@@ -6,6 +6,7 @@ import {
 } from "@near-js/transactions"
 import bigInt from "big-integer"
 import { getSampleTranfers, verifyNumberOrder } from "../utils"
+import { testSecret } from "@/tests/utils/testSecrets"
 
 describe("NEAR CHAIN TESTS", () => {
     let instance: NEAR
@@ -18,7 +19,7 @@ describe("NEAR CHAIN TESTS", () => {
         )
 
         await instance.connectWallet(
-            "ed25519:4QRNiJk7A584sU3aV1xhqdbdairYJybjHwo8h6F2advriyVu2JMoz319HK5dKAGJq9z78s7ntw2JVeBYybZ4r4Ec",
+            testSecret("DEMOS_TEST_NEAR_PRIVATE_KEY"),
             {
                 accountId: "cwilvx.testnet",
                 networkId: "testnet",
