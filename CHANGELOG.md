@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+_Nothing unreleased — `main` and npm `latest` are both 4.0.35._
+
+## 4.0.35
+
 ### Security
 - `Wallet.save`, `Cryptography.save` and `Cryptography.saveEncrypted` write
   key files owner-only (`0600`) whatever the umask or the old file's mode, via
@@ -18,7 +22,7 @@
 - Test suite: committed test wallets removed. Networked specs read their
   wallets from `DEMOS_TEST_*` environment variables
   (`src/tests/utils/testSecrets.ts`); offline specs use public BIP-39 vectors.
-  `noCommittedSecrets.spec.ts` fails if a secret-looking literal returns.
+  `noCommittedSecrets.spec.ts` fails if a secret-looking literal returns (#404).
   Treat every wallet that was ever committed here as public: never fund or
   reuse it.
 
