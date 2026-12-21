@@ -21,6 +21,7 @@ import chainProviders from "../multichain/chainProviders"
 import { wallets } from "../utils/wallets"
 import { legacySeed } from "../utils/legacySeed"
 import { uint8ArrayToHex } from "@/encryption"
+import { testSecret } from "@/tests/utils/testSecrets"
 
 describe.only("IDENTITIES V2", () => {
     // const rpc = "http://node2.demos.sh:53560"
@@ -31,7 +32,7 @@ describe.only("IDENTITIES V2", () => {
     beforeAll(async () => {
         demos = new Demos()
         await demos.connect(rpc)
-        await demos.connectWallet(legacySeed("polar scale globe beauty stock employ rail exercise goat into sample embark"),
+        await demos.connectWallet(legacySeed(testSecret("DEMOS_TEST_MNEMONIC")),
             // {
             //     algorithm: "falcon",
             //     dual_sign: true,
@@ -41,7 +42,7 @@ describe.only("IDENTITIES V2", () => {
 
     test.skip("EVM Signature verify", async () => {
         const instance = await EVM.create()
-        await instance.connectWallet("24c0de42ea07fb26fd8f77413986c40c9a6fd8bb810c38860b2f7515906b3ef2")
+        await instance.connectWallet(testSecret("DEMOS_TEST_EVM_PRIVATE_KEY"))
 
         const _signature = await instance.signMessage("0xe76a59744d0f6ad28b21aeacbcf20ed968b95ed059b0c70dee30659b71f4005a")
         console.log(_signature)
@@ -228,7 +229,7 @@ describe.skip.each(chains)(
 
             await demos.connect("https://node2.demos.sh")
             await demos.connectWallet(
-                "2befb9016e8a39a6177fe8af8624c763da1a6f51b0e7c6ebc58d62749c5c68d55a6f62c7335deb2672a6217c7594c7af9f0fae0e84358673ba268f6901287928",
+                testSecret("DEMOS_TEST_PRIVATE_KEY"),
             )
         })
 

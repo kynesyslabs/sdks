@@ -9,6 +9,7 @@ import { Demos, prepareXMPayload } from "@/websdk"
 import axios from "axios"
 import { XMScript } from "@/types"
 import { hexToUint8Array, uint8ArrayToHex } from "@/encryption"
+import { testSecret } from "@/tests/utils/testSecrets"
 
 describe.only("APTOS CHAIN TESTS", () => {
     // const rpc = "https://node2.demos.sh"
@@ -22,14 +23,14 @@ describe.only("APTOS CHAIN TESTS", () => {
 
     before(async () => {
         await demos.connect(rpc)
-        await demos.connectWallet("symbol crew island order tumble document grocery art lake olive wall obvious")
+        await demos.connectWallet(testSecret("DEMOS_TEST_MNEMONIC"))
 
         // Connect to Aptos devnet
         const connected = await instance.connect()
         assert.strictEqual(connected, true)
 
         // Create a test wallet
-        fundedAccount = await instance.connectWallet("2EA6FAA54B80FCEB6368EDB0BE7D99F39A8ADC9FAE4286E7ACA801E80FF07787")
+        fundedAccount = await instance.connectWallet(testSecret("DEMOS_TEST_APTOS_PRIVATE_KEY"))
         testAddress = fundedAccount.accountAddress.toString()
 
         // // Fund the account from faucet (devnet only)

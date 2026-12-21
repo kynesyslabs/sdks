@@ -4,6 +4,7 @@ import { Identities } from "@/abstraction"
 import { Demos, DemosWebAuth, hexToUint8Array } from "@/websdk"
 import { sleep } from "@/utils"
 import { requireFundedMnemonic } from "./utils/requireFundedMnemonic"
+import { testSecret } from "@/tests/utils/testSecrets"
 
 describe("Native transactions", () => {
     const mnemonic = requireFundedMnemonic(process.env)
@@ -42,7 +43,7 @@ describe("Native transactions", () => {
         // NOTE: Replace with funded account on PROD
         // await senderWebAuth.login(<private key>)
         await senderWebAuth.login(
-            "0x874626ac0c81016405fb0dcda1007361138e927262e0f21abc771eddc8b2502fccc6ba0c609435a05fdbf236e7df7d60f024ed26c19d8f64b024e6163036247a",
+            testSecret("DEMOS_TEST_PRIVATE_KEY"),
         )
         await recepientWebAuth.create()
 

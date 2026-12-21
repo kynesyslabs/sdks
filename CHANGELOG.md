@@ -2,7 +2,20 @@
 
 ## Unreleased
 
-_Nothing unreleased — `main` and npm `latest` are both 4.0.34._
+### Security
+- `Wallet.save`, `Cryptography.save` and `Cryptography.saveEncrypted` write
+  key files owner-only (`0600`) whatever the umask or the old file's mode, via
+  a flushed temp file renamed into place. They now refuse a target that is a
+  symbolic link, not a regular file, owned by another user or read-only, and a
+  directory the process cannot write to; previously such writes followed the
+  link or kept the old permissions. On Windows the mode does not apply: keep
+  key files in a directory only the current user can read.
+- Test suite: committed test wallets removed. Networked specs read their
+  wallets from `DEMOS_TEST_*` environment variables
+  (`src/tests/utils/testSecrets.ts`); offline specs use public BIP-39 vectors.
+  `noCommittedSecrets.spec.ts` fails if a secret-looking literal returns.
+  Treat every wallet that was ever committed here as public: never fund or
+  reuse it.
 
 ## 4.0.34
 

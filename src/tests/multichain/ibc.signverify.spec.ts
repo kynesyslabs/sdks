@@ -8,9 +8,9 @@ import { IBC } from "@/multichain/core"
  * whole string fails to decode and a valid signature never verifies.
  */
 describe("IBC signMessage / verifyMessage (offline, #322)", () => {
-    // Arbitrary valid secp256k1 private key for local signing only.
+    // Any valid secp256k1 key works; 0x0101..01 is public and signs locally only.
     const privateKey =
-        "c87509a1c067bbde78beb793e6fa76530b6382a4c0241e5e4a9ec0a0f44dc0d3"
+        "01".repeat(32)
     const message = "hello demos"
 
     let instance: IBC

@@ -9,6 +9,7 @@ import {
     prepareXMPayload,
     prepareXMScript,
 } from "@/websdk"
+import { testSecret } from "@/tests/utils/testSecrets"
 
 describe("DEMOS Transaction", () => {
     const mnemonic = requireFundedMnemonic(process.env)
@@ -88,7 +89,7 @@ describe("DEMOS Transaction", () => {
         await demos.connect(rpc)
         await demos.connectWallet(
             legacySeed(
-                "polar scale globe beauty stock employ rail exercise goat into sample embark",
+                testSecret("DEMOS_TEST_MNEMONIC"),
             ),
             {
                 algorithm: "falcon",

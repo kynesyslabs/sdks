@@ -2,8 +2,9 @@ import { Demos } from "@/websdk"
 import { Identities } from "@/abstraction"
 import { legacySeed } from "../utils/legacySeed"
 
+// Public BIP-39 test vector; local signing only.
 const MNEMONIC =
-    "polar scale globe beauty stock employ rail exercise goat into sample embark"
+    "legal winner thank year wave sausage worth useful legal winner thank yellow"
 
 const hexToBytes = (h: string) => {
     const clean = h.replace(/^0x/, "")

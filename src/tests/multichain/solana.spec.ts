@@ -9,6 +9,7 @@ import { legacySeed } from "../utils/legacySeed"
 import { wallets } from "../utils/wallets"
 import chainProviders from "./chainProviders"
 import { Demos, prepareXMPayload, prepareXMScript } from "@/websdk"
+import { testSecret } from "@/tests/utils/testSecrets"
 
 const idl = {
     version: "0.1.0",
@@ -66,7 +67,7 @@ describe("SOLANA CHAIN TESTS", () => {
         await demos.connect("http://localhost:53550")
         await demos.connectWallet(
             legacySeed(
-                "polar scale globe beauty stock employ rail exercise goat into sample embark",
+                testSecret("DEMOS_TEST_MNEMONIC"),
             ),
         )
 
