@@ -1,6 +1,7 @@
 import { Demos } from "@/websdk"
 import { Identities } from "@/abstraction"
 import { legacySeed } from "../utils/legacySeed"
+import { testSecret } from "@/tests/utils/testSecrets"
 
 describe("Web2 Identities", () => {
     // const rpc = "http://node2.demos.sh:53560"
@@ -13,7 +14,7 @@ describe("Web2 Identities", () => {
     beforeAll(async () => {
         await demos.connect(rpc)
         const mnemonic =
-            "polar scale globe beauty stock employ rail exercise goat into sample embark"
+            testSecret("DEMOS_TEST_MNEMONIC")
         await demos.connectWallet(legacySeed(mnemonic))
     })
 

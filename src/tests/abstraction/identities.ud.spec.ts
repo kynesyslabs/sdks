@@ -3,6 +3,7 @@ import { Demos } from "@/websdk"
 import { uint8ArrayToHex } from "@/encryption"
 import { ethers } from "ethers"
 import { legacySeed } from "../utils/legacySeed"
+import { testSecret } from "@/tests/utils/testSecrets"
 
 describe("UNSTOPPABLE DOMAINS IDENTITIES", () => {
     const rpc = "https://node2.demos.sh"
@@ -14,7 +15,7 @@ describe("UNSTOPPABLE DOMAINS IDENTITIES", () => {
         await demos.connect(rpc)
         await demos.connectWallet(
             legacySeed(
-                "polar scale globe beauty stock employ rail exercise goat into sample embark"
+                testSecret("DEMOS_TEST_MNEMONIC")
             )
         )
         identities = new Identities()

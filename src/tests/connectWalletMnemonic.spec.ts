@@ -38,12 +38,11 @@ const FULLWIDTH_FIRST_WORD_LEGACY_ADDRESS =
 const INVALID_128_LEGACY_ADDRESS =
     "0xe309954389d21e72f28ce7fde1cba85ecfd8cce0775f9ed75d862b3e2be81b1c"
 
-// The repo's long-standing spec fixture. Its checksum is invalid, so the
-// specs that use it open its wallet with legacySeed(phrase).
-const FIXTURE_PHRASE =
-    "polar scale globe beauty stock employ rail exercise goat into sample embark"
+// A wordlist phrase with an invalid checksum. Networked specs open their
+// (environment-provided) legacy wallets the same way, with legacySeed(phrase).
+const FIXTURE_PHRASE = Array(12).fill("zoo").join(" ")
 const FIXTURE_LEGACY_ADDRESS =
-    "0xf79f5f69fc01600f8e7e796b05549b088bf7d5dac768d6b0404842a8da283aeb"
+    "0x9bd4b98be97305fabaff42b2807ccb93f7980a7ba8d847f09db00cc5307e8f9b"
 
 // Byte seeds: 32 bytes of 7 and 128 bytes of 9.
 const SHORT_BYTE_SEED_ADDRESS =

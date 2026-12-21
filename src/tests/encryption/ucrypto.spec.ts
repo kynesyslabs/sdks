@@ -157,7 +157,7 @@ describe("Key Generation", () => {
     })
 
     test("should generate Falcon keys", async () => {
-        const seed = "entire vocal party hold witness glimpse damp cat small type whale cry";
+        const seed = "legal winner thank year wave sausage worth useful legal winner thank yellow";
         const mnemonic = bip39.generateMnemonic(wordlist, 128)
 
         const seedBuffer = bip39.mnemonicToSeedSync(seed)

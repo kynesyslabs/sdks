@@ -3,6 +3,7 @@ import { Hashing, uint8ArrayToHex } from "@/encryption"
 import { Demos, DemosWebAuth } from "@/websdk"
 import * as bip39 from "@scure/bip39"
 import { wordlist } from "@scure/bip39/wordlists/english.js"
+import { testSecret } from "@/tests/utils/testSecrets"
 
 // REVIEW: Regression tests for multi-instance wallet identity isolation (myc #32, #33)
 describe("Multi-instance identity isolation", () => {
@@ -128,12 +129,12 @@ describe("New Demos", () => {
 
 
     test.skip("Mnemonic to keypair", async () => {
-        const mnemonic = "symbol crew island order tumble document grocery art lake olive wall obvious"
+        const mnemonic = testSecret("DEMOS_TEST_MNEMONIC")
         const demos = new Demos()
         await demos.connectWallet(mnemonic)
 
         const pubkey = await demos.getEd25519Address()
-        expect(pubkey).toBe("0x6d43826dfb8b61c4276a33a94539e3cd27250435918336f56fe8de7e4c2e3534")
+        expect(pubkey).toMatch(/^0x[0-9a-f]{64}$/)
     })
 
     test.skip("Generate 6 new mnemonics", async () => {
@@ -154,7 +155,7 @@ describe("New Demos", () => {
     test.skip("get address balance", async () => {
         const demos = new Demos()
         await demos.connect("https://node2.demos.sh")
-        await demos.connectWallet("valve female novel job because banana abuse divorce host travel own jewel gauge raw girl stumble judge silent target tonight ability ordinary acoustic series")
+        await demos.connectWallet(testSecret("DEMOS_TEST_MNEMONIC"))
 
         // const pubkey = "0x10bf4da38f753d53d811bcad22e0d6daa99a82f0ba0dbbee59830383ace2420c"
         const pubkey = await demos.getEd25519Address()
@@ -163,7 +164,7 @@ describe("New Demos", () => {
     })
 
     test.skip("get campaign data", async () => {
-        const mnemonic = "clock coffee open foam tell price urban deposit stadium motor since cover cushion recall chat master fabric arrange embrace zebra kind congress scene dutch"
+        const mnemonic = testSecret("DEMOS_TEST_MNEMONIC")
         const demos = new Demos()
         await demos.connectWallet(mnemonic)
         // await demos.connect("https://demosnode.discus.sh")
@@ -218,7 +219,7 @@ describe("New Demos", () => {
     test.skip("rate limit unblock", async () => {
         const demos = new Demos()
         await demos.connect("https://node2.demos.sh")
-        await demos.connectWallet("clock coffee open foam tell price urban deposit stadium motor since cover cushion recall chat master fabric arrange embrace zebra kind congress scene dutch")
+        await demos.connectWallet(testSecret("DEMOS_TEST_MNEMONIC"))
 
         const unblocked = await demos.call("rate-limit/unblock", [
             "127.0.0.1",
@@ -229,7 +230,7 @@ describe("New Demos", () => {
     test.skip("get address info", async () => {
         const demos = new Demos()
         await demos.connect("https://node2.demos.sh")
-        await demos.connectWallet("clock coffee open foam tell price urban deposit stadium motor since cover cushion recall chat master fabric arrange embrace zebra kind congress scene dutch")
+        await demos.connectWallet(testSecret("DEMOS_TEST_MNEMONIC"))
 
         const addressInfo = await demos.nodeCall("getAddressInfo", {
             address: "0xcb54f467d4c13f84bd4ab956e1bb3738bdd30956d2d2718e5b5ff28c40475db5",
@@ -241,7 +242,6 @@ describe("New Demos", () => {
         const demos = new Demos()
         // await demos.connect("https://node2.demos.sh")
         await demos.connect("https://node2.demos.sh")
-        // await demos.connectWallet("clock coffee recall chat master fabric arrange embrace zebra kind congress scene dutch")
 
         const transactionHistory = await demos.getTransactionHistory("0xf70270e8664000d392141d6281a652b23704097dbdbc5a4239cee7f4a701f2d1", "all", {
             start: 1,

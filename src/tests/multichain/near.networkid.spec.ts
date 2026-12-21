@@ -1,3 +1,5 @@
+import bs58 from "bs58"
+import forge from "node-forge"
 import { NEAR } from "@/multichain/core/near"
 
 /**
@@ -10,9 +12,9 @@ import { NEAR } from "@/multichain/core/near"
  * An empty rpc_url is used so create() skips the networked connect() call.
  */
 describe("NEAR networkId handling (offline, #323)", () => {
-    // Valid ed25519 NEAR key used for local key handling only (no network).
+    // A fresh ed25519 key in NEAR's "ed25519:<base58 secret>" form; local only.
     const privateKey =
-        "ed25519:4QRNiJk7A584sU3aV1xhqdbdairYJybjHwo8h6F2advriyVu2JMoz319HK5dKAGJq9z78s7ntw2JVeBYybZ4r4Ec"
+        "ed25519:" + bs58.encode(forge.pki.ed25519.generateKeyPair().privateKey)
     const accountId = "cwilvx.testnet"
 
     test("create() defaults networkId to testnet", async () => {

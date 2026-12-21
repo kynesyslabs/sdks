@@ -20,6 +20,7 @@ import * as bip39 from "@scure/bip39"
 import { HexToForge } from "@/utils/dataManipulation"
 import { Hashing } from "./Hashing"
 import { warnLegacySeedPath } from "./legacySeedWarning"
+import { writePrivateFile } from "./privateFile"
 
 /** Authenticated private-key file: scrypt (N=16384, r=8, p=1) and AES-256-GCM. */
 const ENCRYPTED_KEY_VERSION = 1
@@ -186,13 +187,12 @@ export class Cryptography {
     }
 
     // TODO Eliminate the old legacy compatibility
+    // The file holds the plaintext private key, so it is written owner-only.
     static async save(keypair: forge.pki.KeyPair, path: string, mode = "hex") {
-        const fs = await getFs()
         if (mode === "hex") {
-            let hexPrivKey = Cryptography.saveToHex(keypair.privateKey)
-            await fs.writeFile(path, hexPrivKey)
+            await writePrivateFile(path, Cryptography.saveToHex(keypair.privateKey))
         } else {
-            await fs.writeFile(path, JSON.stringify(keypair.privateKey))
+            await writePrivateFile(path, JSON.stringify(keypair.privateKey))
         }
     }
 
@@ -208,13 +208,12 @@ export class Cryptography {
         path: string,
         password: string,
     ) {
-        const fs = await getFs()
         const safePath = Cryptography.validateFilePath(path)
         const plaintext = privateKeyBytes(keypair.privateKey)
         if (plaintext.length !== ENCRYPTED_KEY_LENGTH) {
             throw new Error("Private key must be 64 bytes")
         }
-        await fs.writeFile(safePath, encryptPrivateKey(plaintext, password), "utf8")
+        await writePrivateFile(safePath, encryptPrivateKey(plaintext, password))
     }
 
     static async loadEncrypted(path: string, password: string) {

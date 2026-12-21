@@ -1,9 +1,6 @@
 import { demos } from "@/websdk"
-import * as forge from "node-forge"
 
 import { DemosWebAuth } from "@/websdk"
-import * as bip39 from "@scure/bip39"
-import { Cryptography } from "@/encryption/Cryptography"
 
 describe("COMMUNICATION TESTS", () => {
     beforeAll(async () => {
@@ -46,38 +43,13 @@ describe("COMMUNICATION TESTS", () => {
         console.log("block:", block)
     })
 
-    test.skip("Mnemonic to seed", async () => {
-        const mnemonic =
-            "property gym walk decorate laundry grab cabin outer artist nest castle vote"
-        // const seed = await bip39.mnemonicToSeed(mnemonic)
-        const keypair = forge.pki.ed25519.generateKeyPair({ seed: mnemonic })
-
-        for (let i = 0; i < 10; i++) {
-            expect(keypair.publicKey.toString("hex")).toBe(
-                "7214cf0d8fdbac210bbdba8ba1cc590cf5028aa177ea506b16e9daf5347605b6",
-            )
-
-            expect(keypair.privateKey.toString("hex")).toBe(
-                "f90782506df22b706aff6673feb0f220b5cfb221e04b84677e2f306ad2684bdd7214cf0d8fdbac210bbdba8ba1cc590cf5028aa177ea506b16e9daf5347605b6",
-            )
-        }
-    })
 
     test.only("demos.connectWallet", async () => {
         const mnemonic =
-            "property gym walk decorate laundry grab cabin outer artist nest castle vote"
+            "legal winner thank year wave sausage worth useful legal winner thank yellow"
 
         const publicKey = await demos.connectWallet(mnemonic)
-        expect(publicKey).toBe('8cdc77be55fa6d91df62cf21079597cdc3fc8125443989ef2d4beae8b8501c4b')
+        expect(publicKey).toBe("0xaac8381cb0f464a48ddb8ef8829829de69ae8236b9318ed481c8d6589b6895bb")
     })
 
-    test.skip("demos.connectWallet", async () => {
-        const mnemonic =
-            "property gym walk decorate laundry grab cabin outer artist nest castle vote"
-
-        const keypair = Cryptography.newFromSeed(mnemonic)
-
-        console.log("privateKey:", keypair.privateKey.toString("hex"))
-        console.log("publicKey:", keypair.publicKey.toString("hex"))
-    })
 })

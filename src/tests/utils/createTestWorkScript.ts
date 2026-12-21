@@ -74,7 +74,7 @@ export default async function createTestWorkScript(): Promise<Transaction> {
 
     const demos = new Demos()
     await demos.connectWallet(
-        "entire vocal party hold witness glimpse damp cat small type whale cry",
+        demos.newMnemonic(),
         { algorithm: "ed25519" },
     )
 

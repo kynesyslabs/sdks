@@ -9,6 +9,7 @@ import { legacySeed } from "../utils/legacySeed"
 import { wallets } from "../utils/wallets"
 import chainProviders from "./chainProviders"
 import { Demos, prepareXMPayload, prepareXMScript } from "@/websdk"
+import { testSecret } from "@/tests/utils/testSecrets"
 
 const idl = {
     version: "0.1.0",
@@ -66,7 +67,7 @@ describe("SOLANA CHAIN TESTS", () => {
         await demos.connect("http://localhost:53550")
         await demos.connectWallet(
             legacySeed(
-                "polar scale globe beauty stock employ rail exercise goat into sample embark",
+                testSecret("DEMOS_TEST_MNEMONIC"),
             ),
         )
 
@@ -96,13 +97,7 @@ describe("SOLANA CHAIN TESTS", () => {
 
         // INFO: Load program owner keypair
         const programOwner = Keypair.fromSecretKey(
-            Buffer.from([
-                47, 72, 142, 251, 130, 2, 4, 156, 56, 97, 212, 198, 50, 46, 70,
-                245, 43, 125, 240, 78, 179, 52, 28, 229, 212, 154, 144, 6, 247,
-                200, 245, 211, 143, 253, 160, 61, 63, 219, 250, 162, 164, 21,
-                93, 84, 108, 116, 173, 98, 47, 131, 133, 196, 173, 179, 131, 66,
-                247, 152, 107, 102, 88, 244, 145, 53,
-            ]),
+            base58.decode(testSecret("DEMOS_TEST_SOLANA_PROGRAM_OWNER_KEY")),
         )
         console.log("programOwner: ", programOwner.publicKey.toBase58())
 
