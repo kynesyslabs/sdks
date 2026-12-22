@@ -50,7 +50,7 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@types/ws": "^8.18.1",
-    "typescript": "^5.9.3"
+    "typescript": "^7.1.2"
   },
   "publishConfig": {
     "access": "public",
