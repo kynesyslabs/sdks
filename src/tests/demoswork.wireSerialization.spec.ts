@@ -52,3 +52,16 @@ test("base operations serialise their step order under id", () => {
     expect(wire.operations[operation.id].id).toEqual([s1.id, s2.id])
     expect(wire.operations[operation.id].order).toEqual([s1.id, s2.id])
 })
+
+test("each base step reaches the node with its own id and empty result object", () => {
+    const steps = [nativeStep(1), nativeStep(2)]
+    const work = new DemosWork()
+    work.push(new BaseOperation(...steps))
+
+    const wire = JSON.parse(JSON.stringify(work.toJSON()))
+    for (const step of steps) {
+        expect(wire.steps[step.id].id).toBe(step.id)
+        expect(wire.steps[step.id].output).toStrictEqual({})
+        expect(wire.steps[step.id].content).toEqual(step.content)
+    }
+})

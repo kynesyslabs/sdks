@@ -62,7 +62,10 @@ export class DemosWork {
             ...this.script,
             operationOrder: [...this.script.operationOrder],
             steps: Object.fromEntries(Object.entries(this.script.steps).map(
-                ([uid, { id, ...step }]) => [uid, step],
+                // The node writes results to step.output[step.id]. Use the
+                // lookup key and a fresh result object, not the builder's
+                // output proxy or results from an imported script.
+                ([uid, step]) => [uid, { ...step, id: uid, output: {} }],
             )),
             operations: Object.fromEntries(Object.entries(this.script.operations).map(
                 ([uid, { id, ...operation }]) => {
