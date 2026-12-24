@@ -347,6 +347,171 @@ describe.each(["http", "fetch"])(
     },
 )
 
+describe.each(["http", "fetch"] as const)("Retry-After over %s", adapter => {
+    const start = Date.UTC(2030, 0, 1)
+    const date = (ms: number) => new Date(start + ms).toUTCString()
+    let interceptor: number
+    let tick: NodeJS.Immediate
+    let onBackoff: () => void
+
+    beforeEach(() => {
+        axios.defaults.adapter = adapter
+        jest.useFakeTimers({
+            now: start,
+            doNotFake: [
+                "nextTick",
+                "queueMicrotask",
+                "setImmediate",
+                "clearImmediate",
+            ],
+        })
+        // Keep socket I/O real. On the turn after Axios rejects, _doPost has
+        // cleared the attempt deadline and armed the actual backoff timer.
+        onBackoff = () => jest.advanceTimersToNextTimer()
+        interceptor = axios.interceptors.response.use(undefined, error => {
+            if (error.response) tick = setImmediate(onBackoff)
+            throw error
+        })
+    })
+
+    afterEach(() => {
+        clearImmediate(tick)
+        axios.interceptors.response.eject(interceptor)
+        jest.useRealTimers()
+    })
+
+    // One failure per entry (undefined omits the header), then a normal reply.
+    async function busyNode(status: number, headers: (string | undefined)[]) {
+        const times: number[] = []
+        const node = await startNode((req, body, res) => {
+            if (req.method !== "POST") return res.writeHead(405).end()
+            const attempt = times.length
+            times.push(Date.now() - start)
+            if (attempt >= headers.length) return answer(req, body, res)
+            const header = headers[attempt]
+            if (header !== undefined) res.setHeader("Retry-After", header)
+            return res.writeHead(status).end()
+        })
+        const demos = new Demos()
+        ;(demos as any).rpc_url = node.url
+        return { demos, times }
+    }
+
+    it("uses seconds, then a date, then resumes backoff", async () => {
+        const { demos, times } = await busyNode(503, [
+            "2",
+            date(5_000),
+            "invalid",
+            undefined,
+        ])
+        await expect(demos.getLastBlockNumber()).resolves.toBe(7)
+        expect(times).toEqual([0, 2_000, 5_000, 6_000, 8_000])
+    })
+
+    it("clamps both header forms to the zero to eight second range", async () => {
+        const { demos, times } = await busyNode(503, [
+            "60",
+            date(60_000),
+            date(1_000),
+            "0",
+        ])
+        await expect(demos.getLastBlockNumber()).resolves.toBe(7)
+        expect(times).toEqual([0, 8_000, 16_000, 16_000, 16_000])
+    })
+
+    it("caps exponential waits even with a custom rpcCall base", async () => {
+        const { demos, times } = await busyNode(503, [undefined, "invalid"])
+        const result = await demos.rpcCall(
+            { method: "nodeCall", params: [{ message: "getLastBlockNumber" }] },
+            false,
+            0,
+            5_000,
+        )
+        expect(result).toEqual(NODE_REPLY)
+        expect(times).toEqual([0, 5_000, 13_000])
+    })
+
+    it("stops after four default waits despite a final Retry-After", async () => {
+        const { demos, times } = await busyNode(503, [
+            undefined,
+            "invalid",
+            undefined,
+            undefined,
+            "1",
+        ])
+        const result = await demos.nodeCall("getLastBlockNumber")
+        expect(result).toMatchObject({
+            result: 500,
+            response: { attempts: 5, cause: { response: { status: 503 } } },
+        })
+        expect(times).toEqual([0, 250, 750, 1_750, 3_750])
+        expect(jest.getTimerCount()).toBe(0)
+    })
+
+    it("cancels the header wait before another POST", async () => {
+        const { demos, times } = await busyNode(503, ["8"])
+        const ctl = new AbortController()
+        const waiting = new Promise<void>(resolve => {
+            onBackoff = resolve
+        })
+        const read = demos.call(
+            "nodeCall",
+            "getLastBlockNumber",
+            {},
+            "",
+            null,
+            null,
+            { signal: ctl.signal },
+        )
+        await Promise.race([waiting, read])
+        jest.advanceTimersByTime(7_999)
+        expect(jest.getTimerCount()).toBe(1)
+        ctl.abort()
+        await expect(read).resolves.toMatchObject({
+            result: 500,
+            response: { cause: { code: "ERR_CANCELED" } },
+        })
+        expect(jest.getTimerCount()).toBe(0)
+        await jest.advanceTimersByTimeAsync(8_000)
+        expect(times).toEqual([0])
+    })
+
+    it.each([400, 429, 500])(
+        "does not retry HTTP %i despite the header",
+        async status => {
+            const { demos, times } = await busyNode(status, ["2"])
+            const result = await demos.nodeCall("getLastBlockNumber")
+            expect(result).toMatchObject({
+                result: 500,
+                response: { attempts: 1, cause: { response: { status } } },
+            })
+            expect(times).toEqual([0])
+            expect(jest.getTimerCount()).toBe(0)
+        },
+    )
+
+    it("does not replay a broadcast-shaped POST on 503", async () => {
+        const { demos, times } = await busyNode(503, ["2"])
+        const log = jest.spyOn(console, "error").mockImplementation(() => {})
+        try {
+            // Only the method and discriminator, no transaction or wallet.
+            const result = await demos.rpcCall({
+                method: "execute",
+                params: [{ extra: "broadcastTx" }],
+            })
+            expect(result.response).toBeInstanceOf(BroadcastOutcomeUnknownError)
+            expect(result.response).toMatchObject({
+                attempts: 1,
+                cause: { response: { status: 503 } },
+            })
+            expect(times).toEqual([0])
+            expect(jest.getTimerCount()).toBe(0)
+        } finally {
+            log.mockRestore()
+        }
+    })
+})
+
 describe("_doPost size cap on an adapter that ignores maxContentLength", () => {
     // The browser XHR adapter does not enforce maxContentLength; it only
     // reports download progress and honours the abort signal. Stand in for it.
