@@ -1,12 +1,44 @@
 import { Transaction } from "@/types"
 import { resolveNonce } from "@/utils"
 import { DemoScript } from "@/types/demoswork"
+import type { Conditional } from "@/types/demoswork/steps"
 
 import { Demos, DemosTransactions } from "@/websdk"
 import executeScript from "./executor"
 import { DemosWorkOperation } from "./operations"
 import { runSanityChecks } from "./validator"
 import { IKeyPair } from "@/websdk/types/KeyPair"
+
+function isRecord(value: unknown): boolean {
+    if (value === null || typeof value !== "object") return false
+    const prototype = Object.getPrototypeOf(value)
+    return prototype === Object.prototype || prototype === null
+}
+
+// Only restore the container toJSON lowered. Nested conditions can be
+// referenced by other conditions without appearing in the top-level order.
+function restoreConditions(
+    value: Map<string, Conditional> | Record<string, Conditional>,
+    order: readonly string[],
+) {
+    if (value instanceof Map) return value
+    if (!isRecord(value)) throw new TypeError("Expected conditions keyed by condition id")
+    const conditions = new Map(Object.entries(value))
+    for (const entry of conditions.values()) {
+        if (
+            !isRecord(entry) ||
+            (entry.operator !== null && typeof entry.operator !== "string") ||
+            !("value_a" in entry) ||
+            !("value_b" in entry)
+        ) {
+            throw new TypeError("Expected a condition record")
+        }
+    }
+    if (!Array.isArray(order) || order.some(id => !conditions.has(id))) {
+        throw new TypeError("Expected every ordered condition to be present")
+    }
+    return conditions
+}
 
 export class DemosWork {
     script: DemoScript = {
@@ -44,7 +76,24 @@ export class DemosWork {
     fromJSON(script: Omit<DemoScript, "operationOrder"> & {
         operationOrder: DemoScript["operationOrder"] | readonly string[]
     }) {
-        this.script = { ...script, operationOrder: new Set(script.operationOrder) }
+        const operations = { ...script.operations }
+        for (const [uid, operation] of Object.entries(operations)) {
+            if (operation.operationType !== "conditional") continue
+
+            // Reverse toJSON's keyed object before validation walks the Map.
+            // The caller may also pass a live builder or frozen saved JSON.
+            const conditions = restoreConditions(operation.conditions, operation.order)
+            if (conditions !== operation.conditions) {
+                operations[uid] = { ...operation, conditions }
+            }
+        }
+        // push() extends both dictionaries. Don't share one with the caller.
+        this.script = {
+            ...script,
+            operations,
+            steps: { ...script.steps },
+            operationOrder: new Set(script.operationOrder),
+        }
         return this
     }
 
