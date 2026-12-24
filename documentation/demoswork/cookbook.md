@@ -200,48 +200,37 @@ work.push(operation)
 
 ## Demoswork to Transaction
 
-To convert a Demoswork object to a transaction, use the `prepareDemosWorkPayload` function.
+Pass the connected `Demos` client, not a keypair, to `prepareDemosWorkPayload`.
+The helper uses the wallet's address, resolves the next nonce and signs the transaction.
+It does not broadcast it.
+
+This example assumes `work` is a `DemosWork` and `rpcUrl` points to your test node.
+It uses a disposable wallet for preparation only. Do not fund it.
 
 ```ts
-import { DemosWebAuth } from "@kynesyslabs/demosdk/websdk"
+import { Demos } from "@kynesyslabs/demosdk/websdk"
 import { prepareDemosWorkPayload } from "@kynesyslabs/demosdk/demoswork"
 
-// ...
-
-// Generating a keypair
-const identity = DemosWebAuth.getInstance()
-await identity.create()
-
-// Creating a transaction
-const tx = await prepareDemosWorkPayload(work, identity.keypair)
+const demos = new Demos()
+await demos.connect(rpcUrl)
+await demos.connectWallet(demos.newMnemonic())
+const tx = await prepareDemosWorkPayload(work, demos)
 ```
+
+If you already have a client [connected to a node](../websdk.md#connecting-to-a-node)
+with the [intended wallet](../websdk.md#connecting-a-wallet), use that client in the
+last line instead of creating another one.
 
 ## Broadcasting the transaction
 
-You can broadcast the transaction using the `confirm` and `broadcast` methods of the `demos` object.
+Before submitting a workflow, check that the target node supports its operations
+and steps. A signed transaction does not prove that a conditional operation or a
+native step can run.
 
-```ts
-import { demos } from "@kynesyslabs/demosdk/websdk"
-
-// ...
-
-// Connecting to the DEMOS network
-const rpc_url = "https://demosnode.discus.sh"
-
-await demos.connect(rpc_url)
-await demos.connectWallet(identity.keypair.privateKey)
-
-// Confirming the transaction
-const validityData = await demos.confirm(tx)
-
-// Broadcasting the transaction
-const res = await demos.broadcast(validityData)
-console.log("res:", res)
-```
-
-This example uses a fresh identity key. Seeded `DemosWebAuth.create(phrase)` is deprecated for new wallets.
-`connectWallet(privateKey)` is a deprecated byte input and prints a one-time warning; it is shown here only for a throwaway key.
-For restoring a wallet from a phrase, see [mnemonic wallet restoration](../websdk.md#connecting-a-wallet).
+For a transaction prepared with the intended wallet, use `const validityData = await demos.confirm(tx)`
+on the same client. Review the returned validity data and fees before deciding
+whether to call `await demos.broadcast(validityData)`. A broadcast response alone
+does not establish that each operation succeeded.
 
 ## Combining conditions
 
