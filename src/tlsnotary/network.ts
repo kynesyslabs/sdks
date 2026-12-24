@@ -15,22 +15,15 @@ export const TLSN_PLACEHOLDER_PREFIX = "FILL:"
 /** Mainnet chain id, from the mainnet genesis `properties.id`. */
 export const TLSN_MAINNET_CHAIN_ID = 8587492
 
-/**
- * Mainnet notary endpoint.
- *
- * PLACEHOLDER: set to the Demos notary URL before the first release that
- * targets mainnet. While it is a placeholder, attesting on mainnet throws.
- */
+/** Mainnet notary endpoint (the `demos-notary-1` instance). */
 export const TLSN_MAINNET_NOTARY_URL: string =
-    "FILL: Demos mainnet notary URL, set after the notary deployment"
+    "https://notary.157-173-111-119.sslip.io"
 
 /**
  * Mainnet notary public keys, as the verifier reports them: 33-byte
  * compressed secp256k1, lowercase hex. The same list as the `notaryKeys` of
- * the mainnet `tlsnVerified` genesis entry (a primary and a cold standby).
- *
- * PLACEHOLDER: filled from the notary key ceremony. A placeholder never
- * matches a presentation, so verification on mainnet fails closed until then.
+ * the mainnet `tlsnVerified` genesis entry (a primary and a cold standby),
+ * from the 2026-12-24 notary key ceremony.
  */
 export const TLSN_MAINNET_NOTARY_KEYS: readonly {
     id: string
@@ -40,12 +33,12 @@ export const TLSN_MAINNET_NOTARY_KEYS: readonly {
     {
         id: "demos-notary-1",
         alg: "k256",
-        hex: "FILL: primary notary public key from the notary key ceremony",
+        hex: "03af40a69bfdcd26f8f715184b948f483273bbd878c8566fe82cc292490e81c7a4",
     },
     {
         id: "demos-notary-standby",
         alg: "k256",
-        hex: "FILL: cold standby notary public key from the notary key ceremony",
+        hex: "037e72d20f348789c3c57ce045ad9f7f8e17b9bc435df185f6444aec3ae27ed0a0",
     },
 ])
 
