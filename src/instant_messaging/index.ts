@@ -1,7 +1,7 @@
 // Legacy signaling server client (port 3005)
 // For L2PS messaging, use L2PSMessagingPeer instead
 
-export { L2PSMessagingPeer } from "./L2PSMessagingPeer"
+export { L2PSMessagingPeer, L2PSMessagingError } from "./L2PSMessagingPeer"
 export type {
     L2PSMessagingConfig,
     L2PSMessageHandler,

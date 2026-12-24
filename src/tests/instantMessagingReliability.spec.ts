@@ -1,5 +1,11 @@
-import { MessagingPeer, L2PSMessagingPeer, type Message } from "@/instant_messaging"
+import {
+    MessagingPeer,
+    L2PSMessagingPeer,
+    L2PSMessagingError,
+    type Message,
+} from "@/instant_messaging"
 import { UnifiedCrypto, unifiedCrypto } from "@/encryption/unifiedCrypto"
+import { signedHello } from "./instant_messaging/signedHello"
 
 /** A minimal crypto provider matching the subset MessagingPeer uses. */
 function fakeCrypto() {
@@ -521,6 +527,65 @@ describe("L2PSMessagingPeer reliability", () => {
         ;(client as unknown as { _isRegistered: boolean })._isRegistered = true
         return socket
     }
+
+    test("a rate-limited history read keeps its retry hint without rejecting another page", async () => {
+        const client = peer()
+        const socket = connect(client)
+        const onError = jest.fn()
+        client.onError(onError)
+        const nonce = new URL(socket.url).searchParams.get("hello")!
+        socket.receive({ type: "hello", payload: signedHello("5e".repeat(32), nonce) })
+
+        const empty = client.history("cc".repeat(32))
+        const limited = client.history("dd".repeat(32))
+        await new Promise(resolve => setImmediate(resolve))
+        const [first, second] = socket.sent.map(raw => JSON.parse(raw).requestId)
+        const refusal = {
+            code: "RATE_LIMITED",
+            message: "Too many active history reads",
+            retryAfterMs: 100,
+        }
+        socket.receive({ type: "error", requestId: second, payload: refusal })
+        socket.receive({
+            type: "history_response",
+            requestId: first,
+            payload: { messages: [], hasMore: false },
+        })
+
+        await expect(empty).resolves.toEqual({ messages: [], hasMore: false })
+        await expect(limited).rejects.toBeInstanceOf(Error)
+        await expect(limited).rejects.toBeInstanceOf(L2PSMessagingError)
+        await expect(limited).rejects.toMatchObject(refusal)
+        expect(onError).not.toHaveBeenCalled()
+        expect(socket.sent).toHaveLength(2)
+    })
+
+    test.each([
+        { code: "QUEUE_FULL", message: "Recipient has too many queued messages" },
+        { code: "L2PS_BACKLOG_FULL", message: "L2PS queue is full, retry later", retryAfterMs: 10_000 },
+    ])("a $code send refusal preserves the relay's optional retry delay", async refusal => {
+        const client = peer()
+        const socket = connect(client)
+        const sent = client.send("cc".repeat(32), { ciphertext: "cipher", nonce: "nonce" }, "h")
+        const { requestId } = JSON.parse(socket.sent[0])
+        socket.receive({ type: "error", requestId, payload: refusal })
+
+        await expect(sent).rejects.toThrow(refusal.message)
+        await expect(sent).rejects.toMatchObject(refusal)
+        if (refusal.retryAfterMs === undefined) {
+            await expect(sent).rejects.not.toMatchObject({ retryAfterMs: expect.anything() })
+        }
+    })
+
+    test("a queued send still resolves with the relay's confirmation", async () => {
+        const client = peer()
+        const socket = connect(client)
+        const sent = client.send("cc".repeat(32), { ciphertext: "cipher", nonce: "nonce" }, "h")
+        const { requestId } = JSON.parse(socket.sent[0])
+        const payload = { messageHash: "h", status: "queued" }
+        socket.receive({ type: "message_queued", requestId, payload })
+        await expect(sent).resolves.toEqual(payload)
+    })
 
     test("a replaced socket close does not drop the live peer or reconnect", () => {
         jest.useFakeTimers()
