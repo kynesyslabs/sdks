@@ -250,6 +250,15 @@ function rejectNodeCallErrorEnvelope(method: string, value: unknown): void {
     )
 }
 
+// A dispatched head read can fail at the RPC layer even with HTTP 200.
+// call("nodeCall", ...) unwraps the reply, leaving only this sentinel.
+function rejectHeadReadError(method: string, value: unknown): void {
+    rejectNodeCallErrorEnvelope(method, value)
+    if (value === "STATE_NOT_READY") {
+        throw new Error(`${method}: STATE_NOT_READY`)
+    }
+}
+
 // TODO WIP modularize this behemoth (see l2psCalls as an example)
 
 /**
@@ -2142,12 +2151,12 @@ export class Demos {
     /**
      * Get the last block number.
      *
-     * @throws When the node answers with a non-200 error envelope
-     * (`{ result: 500 }` on a transport failure) instead of a height.
+     * @throws When the node returns `STATE_NOT_READY` or a non-200 error
+     * envelope instead of a height.
      */
     async getLastBlockNumber(): Promise<number> {
         const value = await this.nodeCall("getLastBlockNumber")
-        rejectNodeCallErrorEnvelope("getLastBlockNumber", value)
+        rejectHeadReadError("getLastBlockNumber", value)
         return value as number
     }
 
@@ -2171,12 +2180,12 @@ export class Demos {
     /**
      * Get the last block hash.
      *
-     * @throws When the node answers with a non-200 error envelope
-     * (`{ result: 500 }` on a transport failure) instead of a hash.
+     * @throws When the node returns `STATE_NOT_READY` or a non-200 error
+     * envelope instead of a hash.
      */
     async getLastBlockHash(): Promise<string | null> {
         const value = await this.nodeCall("getLastBlockHash")
-        rejectNodeCallErrorEnvelope("getLastBlockHash", value)
+        rejectHeadReadError("getLastBlockHash", value)
         return value as string
     }
 
