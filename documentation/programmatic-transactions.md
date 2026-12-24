@@ -58,54 +58,64 @@ interface ProgrammaticTxResult {
     hash: string                  // tx hash
     validityData: RPCResponseWithValidityData
     broadcast?: RPCResponse       // present when broadcasted === true
-    feeOs: bigint                 // total fee in OS (smallest unit)
-    feeDem: string                // total fee, human-readable DEM
+    feeOs: bigint                 // runner total in OS (smallest unit)
+    feeDem: string                // same total in human-readable DEM
 }
 ```
 
 ## The fee ceiling (`maxFee`)
 
-In the default `"auto"` mode the runner broadcasts only if the confirmed fee is
+In the default `"auto"` mode the runner broadcasts only if the runner total is
 within `maxFee` (DEM, default `5`). If it is exceeded, the tx is **signed and
 confirmed but NOT broadcast**, and the runner throws `FeeCapExceededError`
 carrying the fee details — a loud safety net against surprise fees.
 
-The confirmed fee (`feeOs` / `feeDem`) is the fee the node says it will
-charge, `transaction.attrs.total_fee`, when the confirm response carries it
-(native sends on nodes with kynesyslabs/node#1174). It can differ from the
-signed `transaction_fee` fields in either direction, depending on the node's
-forks. Without it (older nodes, other transactions) the runner sums the
-`transaction_fee` fields as before; a `total_fee` on anything other than a
-native send (including other native operations such as `tlsn_request`) is
-ignored, since the node quotes only native sends. A native send's
+`feeOs` and `feeDem` express the same cap calculation in different units
+(1 DEM = 1,000,000,000 OS). Neither is a receipt for a settled debit.
+
+For native sends the fee calculation starts with the node’s quote, when
+available, in `transaction.attrs.total_fee`
+(kynesyslabs/node#1174). The quote is a string in **ledger units**, not a
+display value. These examples isolate unit conversion: both confirmations
+quote 3 DEM and have no balance edits or other charges.
+
+| `osDenomination` | `transaction_fee.network_fee` | `attrs.total_fee` | `feeOs` | `feeDem` |
+| --- | --- | --- | --- | --- |
+| Inactive (DEM) | `1` | `"3"` | `3000000000n` | `"3.0"` |
+| Active (OS) | `"1000000000"` | `"3000000000"` | `3000000000n` | `"3.0"` |
+
+In either case `maxFee: 2.5` stops automatic broadcast, even if the signed
+fee fields sum to only 2 DEM. The quote excludes the amount sent. It covers
+gas alone before `gasFeeSeparation`, gas plus distribution fees with
+`gasFeeSeparation` alone, and only distribution fees when `feeBinding` is
+also active. Don't add gas to the quote.
+
+The runner ignores `total_fee` on anything other than a native send
+(including other native operations such as `tlsn_request`). A native send's
 `total_fee` that is present but not a non-negative base-10 integer string
 (digits only: no sign, hex, spaces, decimal point, exponent or leading zero)
-throws instead. The runner removes
-a `total_fee` left on the transaction by an earlier confirmation before it
-confirms, and ignores a quote whose `attrs.reference_block` is not the
+throws instead. Before confirming, the runner drops any prior `total_fee`.
+It ignores a well-formed quote whose `attrs.reference_block` is not the
 confirmation's `reference_block`. A quote is also refused (`invalid fee
 quote`) when the echoed `transaction_fee.network_fee` is neither a number
 nor a string: the node sends the quote without a unit, and the runner tells
 DEM from OS by that field's type.
 
-On nodes that return `attrs.total_fee` (check
-`r.transaction.attrs?.total_fee !== undefined`), you can send a whole
-balance: confirm a send of an amount the balance covers (for example with
-`confirm: "manual"`, which confirms without broadcasting), subtract its
-`feeOs` from the balance, then send that amount. On other nodes `feeOs` is
-the summed signed fee, which can be lower than the fee the node charges, so
-do not use this recipe there. With
-auto-nonce on (`demos.enableAutoNonce()`), the first confirmation reserves a
-nonce it never broadcasts, so pass the first result's nonce to the final
-send (`{ nonce: r.transaction.content.nonce }`), or call
-`demos.resetNonce()` first. Do not start by confirming the whole balance:
-such a node refuses a native send whose balance does not also cover its fee,
-so `demos.confirm` throws
-`[Confirm] Transaction is not valid` and no `feeOs` comes back. The native
-send fee does not depend on the amount: the node's quote
-(`quoteNativeSendFee` in kynesyslabs/node#1174) is its gas edit plus the
-distribution fees. Confirm again whenever balances, fees or forks may have
-changed, since the quote only holds for the state it was computed on.
+**Why the runner total can exceed the quote.** Consider a 3 DEM transfer
+with a matching 3 DEM quote (1 DEM gas plus 2 DEM distribution fees).
+The SDK generates a 3 DEM removal, a matching credit and a separate
+1 DEM gas removal. The current runner counts the uncredited 1 DEM again
+in this example: the callback sees `feeDem: "4.0"` and
+`chargesOs: 1000000000n`. The runner compares 4 DEM to the cap.
+This does not mean the node charged 4 DEM. The result depends on the edits:
+a 1 DEM transfer with the same quote and gas edit reports 3 DEM instead.
+
+**Sending a whole balance.** Do not calculate a maximum transfer by
+subtracting the runner total from the account balance. Even a matching
+reference block does not make those amounts interchangeable. A quote
+can also cover several payers rather than one account's debit. Use
+`confirm: "manual"` to inspect the specific transaction without broadcasting;
+a smaller probe does not establish the exact cost of a different transfer.
 
 The runner only trusts a native send's quote from a confirmation it made
 itself. If you pass already-confirmed validity data (or a thunk returning
@@ -113,8 +123,7 @@ it) for a native send whose transaction carries `attrs.total_fee`, the
 runner throws without broadcasting: a node without kynesyslabs/node#1174
 echoes the transaction's `attrs`, so that quote may be an earlier one. Pass
 the `Transaction` instead and the runner confirms it. Already-confirmed
-validity data for a native send without a quote is still checked against
-the summed `transaction_fee` fields, as before.
+validity data for a native send without a quote uses the fee breakdown below.
 
 ```ts
 import { FeeCapExceededError } from "@kynesyslabs/demosdk/websdk"
@@ -134,18 +143,23 @@ await demos.run.pay(to, amount, { maxFee: 25 })
 await demos.run.pay(to, amount, { maxFee: null })
 ```
 
-**What `maxFee` covers.** `maxFee` covers only the fee fields in the confirm
-response (`network_fee + rpc_fee + additional_fee`, from `gas_operation.fees`,
-else the transaction's `transaction_fee`). Transaction types that the node
-charges for beyond these (for example the storage burn on a storage
-transaction) can cost more than `maxFee`. If the confirm response carries
-neither, or the reported breakdown omits a fee component, automatic mode
-refuses to broadcast under a finite cap and a confirmation callback receives
-`withinFeeCap: false`. An empty gas fee container permits the transaction fee
-fallback. For a partial breakdown, `feeOs` and `feeDem` report the sum of
-the supplied components. Setting `maxFee` to
-`null` or `Infinity` disables the check. Check the node's
-charges for the transaction type yourself before relying on the cap.
+**What `maxFee` covers.** The runner converts the DEM cap to OS and compares
+it with `feeOs`. Without a usable native send quote, it sums
+`network_fee + rpc_fee + additional_fee` from `gas_operation.fees`, falling
+back to `transaction_fee` if the gas fees are absent or empty.
+
+The total can also include balance removals the runner treats as burns
+and the signed IPFS ceiling (`custom_charges.ipfs.max_cost_os`), which can
+exceed the final IPFS charge. The confirmation callback reports these extras
+as `chargesOs`. For example, a 1 DEM fee plus a separate
+2 DEM storage burn gives `feeDem: "3.0"` and `chargesOs: 2000000000n`.
+Don't add `chargesOs` to `feeOs` again.
+
+If the required fee breakdown is missing or partial, or a charge is unbounded
+(for example, an IPFS add without a signed ceiling), automatic mode refuses
+to broadcast under a finite cap and a callback receives `withinFeeCap: false`.
+The reported total includes only known components in that case. Setting
+`maxFee` to `null` or `Infinity` disables the check.
 
 ## Confirmation strategies (`confirm`)
 
@@ -155,13 +169,13 @@ await demos.run.pay(to, amount)
 
 // 2. manual: build + sign + confirm only, broadcast yourself later
 const r = await demos.run.pay(to, amount, { confirm: "manual" })
-console.log("would cost", r.feeDem, "DEM")
+console.log("runner total", r.feeDem, "DEM")
 await demos.broadcast(r.validityData)
 
 // 3. callback: decide per-transaction from the fee/validity snapshot
 await demos.run.pay(to, amount, {
     confirm: (info) => {
-        console.log(`about to pay ${info.feeDem} DEM in fees`)
+        console.log(`runner total: ${info.feeDem} DEM`)
         return info.withinFeeCap            // return true to broadcast
     },
 })
