@@ -19,7 +19,7 @@ Use **Node.js 20.19.0 or Node.js 22** for both packages. Bun `1.4.4` is the pinn
 
 The packed-ESM workflow installs Node `20.19.0` and `22`, builds, and runs `npm run test:package-esm` (`.github/workflows/package-esm.yml:20-22`, `.github/workflows/package-esm.yml:35-38`). The messaging packed-consumer workflow uses the same two Node versions (`.github/workflows/test.messaging-export.yml:31`, `.github/workflows/test.messaging-export.yml:40`) and then runs `npm run test:messaging-export` (`.github/workflows/test.messaging-export.yml:46-47`). The publish workflow runs on Node `22.18.0` (`.github/workflows/publish.yml:42`). Declared Node types are `@types/node` `^20.19.41` (`package.json:192`).
 
-The root manifest has no `engines` field, so npm will install it on older Node. `README.md:21` still says “Node.js 18.0 or higher.” That line is not what the packed-ESM jobs run. Treat Node 20.19.0 and Node 22 as the supported lines.
+The root package declares `engines.node` as `>=20.19.0` (`package.json:6-8`). Node 20.19.0 and Node 22 are the versions tested by the packed-ESM workflow.
 
 The compiler `target` is `es2020` (`tsconfig.json:13`) with `lib` `es2021` and `DOM` (`tsconfig.json:11`). That is emitted syntax, not a Node version floor.
 
@@ -253,7 +253,7 @@ npm --prefix packages/demos-native run verify:release
 
 ### Consumers
 
-- Run Node `20.19.x` or `22.x`. For `@demosnetwork/demos-native`, `engines` is `>=20.19.0` (`packages/demos-native/package.json:7-9`). For `@kynesyslabs/demosdk`, match the packed-ESM matrix even though the manifest has no `engines` field (`.github/workflows/package-esm.yml:20-22`).
+- Both packages require Node `>=20.19.0` (`package.json:6-8`, `packages/demos-native/package.json:7-9`). Use Node `20.19.0` or `22.x` to match the packed-ESM matrix.
 - Set the consumer `package.json` to `"type": "module"`, and set `module` plus `moduleResolution` to `NodeNext` (Node) or `Bundler` (bundlers).
 - Replace `require()` of either package with `import`. If a file must stay CommonJS, load the package with `await import(...)` inside an async function.
 - Import only specifiers in the tables above. `./xmcore/xrpl`, `./instant-messaging`, `./xm-websdk`, and `./xm-localsdk` are the names that differ from their folders (`package.json:58`, `package.json:63-64`, `package.json:67`).

@@ -29,11 +29,11 @@ const rpc_url = "https://rpc.testnet.near.org"
 const instance = await NEAR.create(rpc_url)
 ```
 
-You can then use the instance to do a read operation on near.
+You can read an account's total balance without connecting a wallet. `getBalance` returns a string in yoctoNEAR (1 NEAR = 10^24 yoctoNEAR), including locked funds.
 
 ```ts
 const balance = await instance.getBalance("cwilvx.testnet")
-console.log(`Balance: ${balance}Ⓝ`)
+console.log(`Balance: ${balance} yoctoNEAR`)
 ```
 
 ### Connecting your wallet

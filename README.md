@@ -18,7 +18,7 @@ does not install the multichain, PQC, bridge or TLSNotary dependency graph.
 
 ## Requirements
 
-- Node.js 18.0 or higher
+- Node.js 20.19.0 or higher
 - TypeScript 5.0 or higher (for TypeScript projects)
 
 ## Installation
@@ -332,7 +332,6 @@ We welcome contributions to the Demos SDK. Please ensure:
 ## Support
 
 - **Issues**: [GitHub Issues](https://github.com/kynesyslabs/sdks/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/kynesyslabs/sdks/discussions)
 - **Security**: For security issues, please email security@kynesys.xyz
 
 ## License

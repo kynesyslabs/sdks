@@ -2,14 +2,13 @@
 
 The crosschain SDKs provide methods for reading blockchain state, creating and signing transactions on supported blockchains.
 
-SDKs can be imported from `@kynesyslabs/demosdk/xm-websdk/` (browser) or `@kynesyslabs/demosdk/xm-localsdk` (node).
+SDKs can be imported from `@kynesyslabs/demosdk/xm-websdk` (browser) or `@kynesyslabs/demosdk/xm-localsdk` (node).
 
 ```ts
-import { EVM, XRPL, MULTIVERSX, IBC, ... } from '@kynesyslabs/demosdk/xm-websdk'
+import { EVM, XRPL, MULTIVERSX, IBC } from '@kynesyslabs/demosdk/xm-websdk'
 
-// or
-
-import { EVM, XRPL, MULTIVERSX, IBC, ... } from '@kynesyslabs/demosdk/xm-localsdk'
+// For Node, use this import instead:
+// import { EVM, XRPL, MULTIVERSX, IBC } from '@kynesyslabs/demosdk/xm-localsdk'
 ```
 
 ### Creating an instance
@@ -19,8 +18,8 @@ Create an SDK instance to interact with the chain.
 ```ts
 const instance = await EVM.create(rpc_url)
 
-// instance is connected to the rpc so you don't need to call .connect
-assert(instance.connected === true)
+// create() attempts to connect. Check the result before using the instance.
+if (!instance.connected) throw new Error("Could not connect to the RPC")
 ```
 
 ### Changing the RPC url
